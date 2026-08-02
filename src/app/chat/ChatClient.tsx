@@ -263,7 +263,7 @@ export function ChatClient({ userName }: { userName: string }) {
                     className={
                       m.role === "user"
                         ? "rounded-2xl rounded-tr-md bg-ink px-4 py-2.5 text-[15px] text-paper text-pretty break-words"
-                        : "rounded-2xl rounded-tl-md bg-paper-2 px-4 py-2.5 text-[15px] text-pretty break-words"
+                        : "rounded-2xl rounded-tl-md bg-paper-2 px-4 py-2.5 text-[15px] text-pretty break-words font-reply"
                     }
                   >
                     {m.text}
@@ -280,7 +280,7 @@ export function ChatClient({ userName }: { userName: string }) {
               </span>
               <div className="max-w-[85%] space-y-1">
                 <span className="mono-label block">jinx</span>
-                <p className="rounded-2xl rounded-tl-md bg-paper-2 px-4 py-2.5 text-[15px] text-ink-2">
+                <p className="rounded-2xl rounded-tl-md bg-paper-2 px-4 py-2.5 text-[15px] text-ink-2 font-reply">
                   <span className="sr-only">jinx is typing</span>
                   <span aria-hidden className="inline-flex gap-1">
                     <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-2 [animation-delay:0ms]" />

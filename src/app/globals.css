@@ -21,6 +21,10 @@
   --font-display: var(--font-geist-sans), "Segoe UI", sans-serif;
   --font-body: var(--font-geist-sans), "Segoe UI", sans-serif;
   --font-label: var(--font-geist-mono), ui-monospace, monospace;
+  /* Chat-reply-only override, not part of the shared design-system family —
+     see AGENTS.md/design.md. Deliberate one-off, requested for the assistant's
+     message text specifically. */
+  --font-reply: var(--font-inter), "Segoe UI", sans-serif;
 
   --space-3xs: 0.25rem;
   --space-2xs: 0.5rem;
@@ -102,6 +106,7 @@
   --font-sans: var(--font-body);
   --font-display: var(--font-display);
   --font-mono: var(--font-label);
+  --font-reply: var(--font-reply);
 }
 
 * {
