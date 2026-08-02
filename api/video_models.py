@@ -29,7 +29,7 @@ from pathlib import Path
 
 import requests
 
-from api.config import COMFYUI_TIMEOUT, COMFYUI_URL
+from api.config import COMFYUI_URL
 
 from api import db
 from api.model_registry import load_registry

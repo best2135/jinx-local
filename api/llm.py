@@ -35,23 +35,6 @@ def _post_local(payload):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def local_llm_status():
-    """Probe the local server. Returns (ok: bool, detail: str) — never raises.
-    Used at startup so the logs say up front whether the local model is live.
-    """
-    try:
-        req = urllib.request.Request(f"{LOCAL_LLM_URL.rstrip('/')}/api/tags")
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-    except Exception as e:
-        return False, f"unreachable ({e})"
-
-    names = [m.get("name", "") for m in body.get("models", [])]
-    if LOCAL_LLM_MODEL not in names:
-        return False, f"model not pulled — server has: {', '.join(names) or 'nothing'}"
-    return True, f"{len(names)} model(s) available"
-
-
 def _call_local(history_turns, latest_message, system_prompt):
     """Call the local Ollama server's chat API. Blocking — wrap in asyncio.to_thread.
     Raises on connection failure, HTTP error, or an empty reply.

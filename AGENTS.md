@@ -7,11 +7,27 @@ This version has breaking changes — APIs, conventions, and file structure may 
 # jinx-web
 
 Next.js (16, App Router, TS, Tailwind v4) frontend + a self-contained FastAPI
-backend (`api/`) for local chat and image/video generation. Fully standalone
-— no dependency on any sibling repo — and fully local: chat only ever calls
-a local Ollama server, image/video generation only ever calls a local
-ComfyUI instance. No cloud LLM/image APIs are called anywhere; there's no
-config path that sends a prompt off this machine.
+backend (`api/`) wrapping multiple local AI models behind one interface:
+chat, image generation, and video generation, plus an archive of past
+generations and a settings page for the assistant's name/system prompt.
+Fully standalone — no dependency on any sibling repo — and fully local: chat
+only ever calls a local Ollama server, image/video generation only ever
+calls a local ComfyUI instance. No cloud LLM/image APIs are called anywhere;
+there's no config path that sends a prompt off this machine. The whole stack
+(`web`, `api`, `ollama`, `comfyui`) ships as one Docker Compose bundle — see
+`compose.yaml` and "Deploy topology" below.
+
+Which image/video *models* are available is data, not code: `api/models/image.json`
+and `api/models/video.json` (loaded by `api/model_registry.py`) list every
+checkpoint the app can drive, each resolved into a ComfyUI workflow by
+`api/image_models.py` / `api/video_models.py`. Adding or swapping a model is
+a JSON edit + dropping the checkpoint into ComfyUI's models folder, not a
+code change — see `api/models/README.md`. Currently: three image models
+(`base` SDXL 1.0 — auto-downloaded by `scripts/install.sh`; `juggernaut`
+Juggernaut XL; `flux` Flux.1 Dev, non-commercial license) and one video model
+(`wan22`, Wan 2.2 14B text-to-video). Ollama's chat model is a single env var
+(`LOCAL_LLM_MODEL` in `api/config.py`), not a registry, since Ollama already
+has its own model management.
 
 Single-tenant, no login: `src/lib/current-user.ts` exports a fixed
 `LOCAL_USER_ID` used everywhere the API needs a user id. This is meant to run
@@ -22,12 +38,18 @@ front of a localhost-only app was judged pure friction, not real security.
 
 ```
 browser → jinx-web (Next.js)
-            └─ Route Handlers (app/api/chat, app/api/image, app/api/video, ...)
+            └─ Route Handlers (app/api/chat[/sessions/[id]], app/api/image,
+               app/api/video[/status/[jobId]][/result/[jobId]],
+               app/api/archive[/[id]][/[id]/file], app/api/settings)
                  → proxy to the local FastAPI service, with X-Internal-Secret header
                                             ↓
                                   api/ (FastAPI, same repo, own venv/container)
-                                            ├─ api/llm.py       → local Ollama only
-                                            └─ api/image_models.py, video_models.py → local ComfyUI only
+                                            ├─ api/llm.py            → local Ollama only (chat)
+                                            ├─ api/image_models.py,
+                                            │  video_models.py       → local ComfyUI only, driven by
+                                            │                          api/model_registry.py + api/models/*.json
+                                            ├─ api/chat_store.py, db.py → SQLite (sessions, messages, generation records)
+                                            └─ api/settings_store.py → assistant name/system prompt
 ```
 
 The browser never talks to FastAPI directly — only this Next.js server does.
@@ -36,6 +58,18 @@ services) is what lets FastAPI trust a request actually came from here, not
 directly from the internet — this is unrelated to user auth (there isn't
 any) and stays even though the login screen doesn't. See `src/lib/api.ts`
 and `api/main.py`.
+
+Video generation is job-based, not request/response like chat/image: `POST
+/video` kicks off a background thread in `video_models.py` and returns a
+`job_id` immediately (a clip takes minutes); the frontend polls
+`/video/status/{job_id}` until `done`/`error`, then fetches
+`/video/result/{job_id}`. `GenerationProvider.tsx`, mounted in the root
+layout (not inside `/image` or `/video`'s own component tree), owns the
+image/video prompt/model/result state precisely so this poll loop — and an
+in-flight image fetch — survive the user navigating away mid-generation.
+Every image and video generation is also persisted server-side
+(`db.record_generation`) and listed on `/archive`, which can re-download or
+delete past results.
 
 ## History
 
@@ -112,13 +146,18 @@ backgrounds. Both defined once in `globals.css`; compose, don't duplicate.
 glyph shown in a neutral `bg-paper-2` badge — no color, no animation. It's
 just a wordmark icon now, not a "character mark" (that was Hum-specific).
 
-**Nav is N1a** (`Header.tsx`) — wordmark left, chat/image links center, a
-theme toggle right, static (no floating-pill/frost-on-scroll complexity).
-Legitimate per the routing table's carve-out: "reach for N1a only when the
-page genuinely has 2 destinations," which this app does. There used to be a
-sign-in/out button on the right too — removed along with Discord OAuth, not
-an oversight. **Footer is Ft2** (`Footer.tsx`) — one static centered line, no
-motion at all.
+**Nav** (`Header.tsx` + `HeaderNav.tsx`) — wordmark left, a theme toggle
+right, static (no floating-pill/frost-on-scroll complexity). The center link
+list now has **5 destinations** (chat / image gen / video gen / archive /
+settings), added as video/archive/settings shipped — it was originally
+justified as N1a specifically because the app "genuinely had 2
+destinations" (chat, image); that justification no longer holds now that
+there are 5, so don't cite the old 2-destination reasoning as a reason to
+keep the current layout unquestioned if you're revisiting nav — re-derive
+it against the routing table for a 5-destination app instead. There used to
+be a sign-in/out button on the right too — removed along with Discord OAuth,
+not an oversight. **Footer is Ft2** (`Footer.tsx`) — one static centered
+line, no motion at all.
 
 **Layout shell** (`layout.tsx`): `body` is `h-dvh overflow-hidden flex-col`;
 `Header` and `Footer` are fixed-size flex siblings, `<main>` is the
