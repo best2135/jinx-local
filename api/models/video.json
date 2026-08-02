@@ -1,0 +1,21 @@
+{
+  "wan22": {
+    "label": "Wan 2.2 14B (text-to-video)",
+    "hint": "standard weights, no fine-tune — ~5s clips at 832×480",
+    "type": "wan22_t2v",
+    "high_noise_unet": "wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+    "low_noise_unet": "wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+    "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "vae_name": "wan_2.1_vae.safetensors",
+    "defaults": {
+      "width": 832,
+      "height": 480,
+      "length": 81,
+      "fps": 16,
+      "steps": 20,
+      "high_noise_steps": 10,
+      "cfg": 5.0,
+      "shift": 8.0
+    }
+  }
+}

@@ -1,0 +1,218 @@
+"""SQLite persistence for chat sessions and the generation archive.
+
+Single-file DB at api/data/jinx.db — matches this app's single-instance scope
+(see chat_store.py's docstring on why a flat JSON store was fine before this).
+No ORM: every other blocking-I/O module in this package (chat_store.py,
+image_models.py, video_models.py) is plain stdlib + asyncio.to_thread, so this
+follows the same shape. Each function opens and closes its own short-lived
+connection rather than sharing one across threads — video jobs run on their
+own threading.Thread, and sqlite3 connections aren't safe to share across
+threads without extra care, so a fresh connection per call sidesteps that
+entirely at negligible cost for this write volume.
+"""
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+
+_DB_FILE = Path(__file__).resolve().parent / "data" / "jinx.db"
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS chat_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT 'New chat',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL REFERENCES chat_sessions(id),
+  role TEXT NOT NULL,
+  message TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS generations (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  model TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON chat_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON chat_messages(session_id);
+CREATE INDEX IF NOT EXISTS idx_generations_user ON generations(user_id);
+"""
+
+
+def _connect() -> sqlite3.Connection:
+    _DB_FILE.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(_DB_FILE)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def init_db():
+    with _connect() as conn:
+        conn.executescript(_SCHEMA)
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+# --- settings ----------------------------------------------------------------
+
+def seed_setting_defaults(defaults: dict[str, str]):
+    """INSERT OR IGNORE so an existing user-edited value is never clobbered
+    on restart — only fills in keys that have never been set."""
+    with _connect() as conn:
+        conn.executemany(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+            list(defaults.items()),
+        )
+
+
+def get_settings(keys: list[str]) -> dict[str, str]:
+    with _connect() as conn:
+        placeholders = ",".join("?" for _ in keys)
+        rows = conn.execute(f"SELECT key, value FROM settings WHERE key IN ({placeholders})", keys).fetchall()
+    return {r["key"]: r["value"] for r in rows}
+
+
+def set_settings(values: dict[str, str]):
+    with _connect() as conn:
+        conn.executemany(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            list(values.items()),
+        )
+
+
+# --- chat sessions ---------------------------------------------------------
+
+def create_session(user_id: str) -> str:
+    session_id = uuid.uuid4().hex
+    now = _now()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO chat_sessions (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (session_id, user_id, "New chat", now, now),
+        )
+    return session_id
+
+
+def list_sessions(user_id: str) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, title, updated_at FROM chat_sessions WHERE user_id = ? ORDER BY updated_at DESC",
+            (user_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _session_owner(conn: sqlite3.Connection, session_id: str) -> str | None:
+    row = conn.execute("SELECT user_id FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
+    return row["user_id"] if row else None
+
+
+def session_owner(session_id: str) -> str | None:
+    with _connect() as conn:
+        return _session_owner(conn, session_id)
+
+
+def get_messages(session_id: str, user_id: str) -> list[dict] | None:
+    with _connect() as conn:
+        if _session_owner(conn, session_id) != user_id:
+            return None
+        rows = conn.execute(
+            "SELECT role, message, created_at FROM chat_messages WHERE session_id = ? ORDER BY id ASC",
+            (session_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def recent_turns(session_id: str, limit: int) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT role, message FROM chat_messages WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+            (session_id, limit),
+        ).fetchall()
+    return [{"role": r["role"], "message": r["message"]} for r in reversed(rows)]
+
+
+def append_turn(session_id: str, role: str, message: str):
+    now = _now()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO chat_messages (session_id, role, message, created_at) VALUES (?, ?, ?, ?)",
+            (session_id, role, message, now),
+        )
+        if role == "USER":
+            first_user_turn = conn.execute(
+                "SELECT COUNT(*) AS c FROM chat_messages WHERE session_id = ? AND role = 'USER'",
+                (session_id,),
+            ).fetchone()["c"] == 1
+            if first_user_turn:
+                title = message.strip()[:40]
+                conn.execute("UPDATE chat_sessions SET title = ? WHERE id = ?", (title, session_id))
+        conn.execute("UPDATE chat_sessions SET updated_at = ? WHERE id = ?", (now, session_id))
+
+
+def delete_session(session_id: str, user_id: str) -> bool:
+    with _connect() as conn:
+        if _session_owner(conn, session_id) != user_id:
+            return False
+        conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
+        conn.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
+    return True
+
+
+# --- generation archive ------------------------------------------------------
+
+def record_generation(user_id: str, kind: str, model: str, prompt: str, file_name: str) -> str:
+    gen_id = uuid.uuid4().hex
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO generations (id, user_id, kind, model, prompt, file_name, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (gen_id, user_id, kind, model, prompt, file_name, _now()),
+        )
+    return gen_id
+
+
+def list_generations(user_id: str) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, kind, model, prompt, created_at FROM generations WHERE user_id = ? ORDER BY created_at DESC",
+            (user_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_generation(gen_id: str, user_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT id, kind, model, prompt, file_name, created_at FROM generations WHERE id = ? AND user_id = ?",
+            (gen_id, user_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def delete_generation(gen_id: str, user_id: str) -> dict | None:
+    """Deletes the row and returns it (so the caller can remove the file too), or None if not found/owned."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT id, kind, model, prompt, file_name, created_at FROM generations WHERE id = ? AND user_id = ?",
+            (gen_id, user_id),
+        ).fetchone()
+        if row is None:
+            return None
+        conn.execute("DELETE FROM generations WHERE id = ?", (gen_id,))
+    return dict(row)

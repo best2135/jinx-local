@@ -1,0 +1,28 @@
+import { NextResponse } from "next/server";
+
+import { LOCAL_USER_ID } from "@/lib/current-user";
+import { BackendError, createChatSession, listChatSessions } from "@/lib/api";
+
+export async function GET() {
+  try {
+    const result = await listChatSessions(LOCAL_USER_ID);
+    return NextResponse.json(result);
+  } catch (err) {
+    if (err instanceof BackendError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    return NextResponse.json({ error: "chat backend unreachable, try again in a sec" }, { status: 502 });
+  }
+}
+
+export async function POST() {
+  try {
+    const result = await createChatSession(LOCAL_USER_ID);
+    return NextResponse.json(result);
+  } catch (err) {
+    if (err instanceof BackendError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    return NextResponse.json({ error: "chat backend unreachable, try again in a sec" }, { status: 502 });
+  }
+}

@@ -1,0 +1,7 @@
+# jinx-web's FastAPI backend deps — fully local, no cloud LLM SDK needed.
+fastapi==0.141.1
+uvicorn[standard]==0.52.0
+python-multipart==0.0.32
+requests==2.34.2
+python_dotenv==1.2.2
+pydantic==2.13.4

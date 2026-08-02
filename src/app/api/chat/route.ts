@@ -1,0 +1,24 @@
+import { NextResponse } from "next/server";
+
+import { LOCAL_USER_ID } from "@/lib/current-user";
+import { BackendError, sendChatMessage } from "@/lib/api";
+
+export async function POST(request: Request) {
+  const { message, sessionId } = await request.json();
+  if (typeof message !== "string" || !message.trim()) {
+    return NextResponse.json({ error: "empty message" }, { status: 400 });
+  }
+  if (typeof sessionId !== "string" || !sessionId) {
+    return NextResponse.json({ error: "missing sessionId" }, { status: 400 });
+  }
+
+  try {
+    const result = await sendChatMessage(LOCAL_USER_ID, sessionId, message.trim());
+    return NextResponse.json(result);
+  } catch (err) {
+    if (err instanceof BackendError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    return NextResponse.json({ error: "chat backend unreachable, try again in a sec" }, { status: 502 });
+  }
+}

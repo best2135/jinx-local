@@ -1,0 +1,82 @@
+import type { Metadata, Viewport } from "next";
+import { Geist, Geist_Mono } from "next/font/google";
+import { ViewTransition } from "react";
+
+import { Header } from "@/components/Header";
+import { Footer } from "@/components/Footer";
+import { GenerationProvider } from "@/components/GenerationProvider";
+
+import "./globals.css";
+
+const geistSans = Geist({
+  variable: "--font-geist-sans",
+  subsets: ["latin"],
+});
+
+const geistMono = Geist_Mono({
+  variable: "--font-geist-mono",
+  subsets: ["latin"],
+});
+
+export const metadata: Metadata = {
+  title: "Jinx AI",
+  description:
+    "Jinx AI — chat, image generation, and video generation, running entirely on your own local hardware.",
+  metadataBase: new URL("https://jinxai.app"),
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f7f0ee" },
+    { media: "(prefers-color-scheme: dark)", color: "#000000" },
+  ],
+};
+
+const THEME_INIT_SCRIPT = `
+try {
+  var stored = localStorage.getItem("theme");
+  var theme = stored === "light" || stored === "dark"
+    ? stored
+    : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  document.documentElement.setAttribute("data-theme", theme);
+} catch (e) {}
+`;
+
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
+  return (
+    <html
+      lang="en"
+      data-theme="light"
+      suppressHydrationWarning
+      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+    >
+      <head>
+        {/* Sets data-theme before paint so the manual toggle's choice doesn't flash
+            the wrong theme on load — see ThemeToggle.tsx and globals.css's
+            :root[data-theme] blocks. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body className="flex h-dvh flex-col overflow-hidden bg-paper text-ink font-sans">
+        <a
+          href="#main-content"
+          className="btn sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50"
+        >
+          skip to content
+        </a>
+        <GenerationProvider>
+          <Header />
+          <main id="main-content" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <ViewTransition default="none" enter="fade-in" exit="fade-out">
+              {children}
+            </ViewTransition>
+          </main>
+          <Footer />
+        </GenerationProvider>
+      </body>
+    </html>
+  );
+}

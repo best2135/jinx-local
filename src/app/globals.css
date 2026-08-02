@@ -1,0 +1,237 @@
+@import "tailwindcss";
+
+/* Hallmark · genre: modern-minimal · macrostructure: quiet hero (marketing) / Workbench (app)
+ * theme: Coral · accent: single warm coral, highlighter-only · nav: N1a · footer: Ft2
+ * design-system: design.md · designed-as-app
+ * (superseded Hum — see design.md changelog: user found Hum too loud)
+ */
+
+:root {
+  /* Coral palette — warm-grey paper, single restrained coral accent, used sparingly */
+  --color-paper: oklch(96% 0.008 35);
+  --color-paper-2: oklch(93% 0.01 35);
+  --color-ink: oklch(20% 0.01 35);
+  --color-ink-2: oklch(42% 0.01 35); /* muted text, 7.5:1 vs paper */
+  --color-accent: oklch(62% 0.16 32); /* coral — surfaces/tints only */
+  --color-accent-ink: oklch(50% 0.16 32); /* darkened — text/icon/focus, 5.77:1 vs paper */
+  --color-rule: oklch(88% 0.008 35);
+  --color-focus: oklch(50% 0.16 32);
+  color-scheme: light;
+
+  --font-display: var(--font-geist-sans), "Segoe UI", sans-serif;
+  --font-body: var(--font-geist-sans), "Segoe UI", sans-serif;
+  --font-label: var(--font-geist-mono), ui-monospace, monospace;
+
+  --space-3xs: 0.25rem;
+  --space-2xs: 0.5rem;
+  --space-xs: 0.75rem;
+  --space-sm: 1rem;
+  --space-md: 1.5rem;
+  --space-lg: 2rem;
+  --space-xl: 3rem;
+  --space-2xl: 4.5rem;
+  --space-3xl: 7rem;
+
+  --radius-card: 12px;
+  --radius-pill: 999px;
+  --radius-input: 8px;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-short: 160ms;
+}
+
+/*
+ * Dark tokens defined once, applied two ways:
+ *  - @media (prefers-color-scheme: dark) for OS-default dark, no JS needed.
+ *  - :root[data-theme="dark"] for the manual toggle (ThemeToggle.tsx), which
+ *    wins over the media query either direction because attribute selectors
+ *    on :root outrank the plain :root the media query targets.
+ * True black on purpose (not the usual "never pure black" — explicit user
+ * ask: "solid color like black"). Card/rule separation leans on a visible
+ * step in --color-paper-2/--color-rule rather than contrast-ratio math,
+ * since WCAG's luminance formula compresses hard near L=0 and undersells
+ * how visible e.g. #000 vs #171717 actually reads.
+ */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-paper: oklch(0% 0 0);
+    --color-paper-2: oklch(17% 0 0);
+    --color-ink: oklch(96% 0 0);
+    --color-ink-2: oklch(65% 0 0); /* 6.5:1 vs paper */
+    --color-accent: oklch(72% 0.14 32);
+    --color-accent-ink: oklch(76% 0.15 32); /* 9.1:1 vs paper */
+    --color-rule: oklch(24% 0 0);
+    --color-focus: oklch(76% 0.15 32);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --color-paper: oklch(0% 0 0);
+  --color-paper-2: oklch(17% 0 0);
+  --color-ink: oklch(96% 0 0);
+  --color-ink-2: oklch(65% 0 0);
+  --color-accent: oklch(72% 0.14 32);
+  --color-accent-ink: oklch(76% 0.15 32);
+  --color-rule: oklch(24% 0 0);
+  --color-focus: oklch(76% 0.15 32);
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --color-paper: oklch(96% 0.008 35);
+  --color-paper-2: oklch(93% 0.01 35);
+  --color-ink: oklch(20% 0.01 35);
+  --color-ink-2: oklch(42% 0.01 35);
+  --color-accent: oklch(62% 0.16 32);
+  --color-accent-ink: oklch(50% 0.16 32);
+  --color-rule: oklch(88% 0.008 35);
+  --color-focus: oklch(50% 0.16 32);
+  color-scheme: light;
+}
+
+@theme inline {
+  --color-paper: var(--color-paper);
+  --color-paper-2: var(--color-paper-2);
+  --color-ink: var(--color-ink);
+  --color-ink-2: var(--color-ink-2);
+  --color-accent: var(--color-accent);
+  --color-accent-ink: var(--color-accent-ink);
+  --color-rule: var(--color-rule);
+  --font-sans: var(--font-body);
+  --font-display: var(--font-display);
+  --font-mono: var(--font-label);
+}
+
+* {
+  border-color: var(--color-rule);
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+}
+
+::selection {
+  background: var(--color-accent);
+  color: var(--color-ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.eyebrow,
+.mono-label {
+  font-family: var(--font-label);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-ink-2);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Button system — black-filled primary, outlined secondary. The accent   */
+/* is a highlighter (focus rings, links), never a fill. Modern-minimal.   */
+/* ---------------------------------------------------------------------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5em;
+  padding: 0.7rem 1.25rem;
+  font-family: var(--font-body);
+  font-weight: 500;
+  font-size: 0.9375rem;
+  border: 0;
+  border-radius: var(--radius-pill);
+  color: var(--color-paper);
+  background: var(--color-ink);
+  cursor: pointer;
+  box-shadow:
+    0 1px 2px oklch(0% 0 0 / 0.08),
+    0 1px 1px oklch(0% 0 0 / 0.04);
+  transition:
+    opacity var(--dur-short) var(--ease-out),
+    transform var(--dur-short) var(--ease-out),
+    box-shadow var(--dur-short) var(--ease-out);
+}
+.btn:hover {
+  opacity: 0.85;
+  box-shadow:
+    0 2px 6px oklch(0% 0 0 / 0.1),
+    0 1px 2px oklch(0% 0 0 / 0.05);
+}
+.btn:active {
+  transform: scale(0.98);
+}
+.btn:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+.btn[disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.btn--outline {
+  background: transparent;
+  color: var(--color-ink);
+  border: 1px solid var(--color-rule);
+}
+.btn--outline:hover {
+  opacity: 1;
+  border-color: var(--color-ink);
+  background: var(--color-paper-2);
+}
+
+.btn--sm {
+  padding: 0.5rem 0.95rem;
+  font-size: 0.8125rem;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Card system — refined surface, subtle border, no colour tinting        */
+/* ---------------------------------------------------------------------- */
+
+.card {
+  background: var(--color-paper);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-card);
+  box-shadow: 0 1px 3px oklch(0% 0 0 / 0.04);
+}
+
+/* ---------------------------------------------------------------------- */
+/* View transitions — quiet fade only                                     */
+/* ---------------------------------------------------------------------- */
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+::view-transition-old(.fade-out) {
+  animation: 120ms var(--ease-out) fade reverse;
+}
+::view-transition-new(.fade-in) {
+  animation: 180ms var(--ease-out) both fade;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "juggernaut": {
+    "label": "Juggernaut XL",
+    "hint": "realistic, detailed — best all-rounder",
+    "type": "sdxl",
+    "ckpt_name": "${COMFYUI_CKPT}"
+  },
+  "base": {
+    "label": "SDXL Base 1.0",
+    "hint": "vanilla stable diffusion, fast",
+    "type": "sdxl",
+    "ckpt_name": "sd_xl_base_1.0.safetensors"
+  },
+  "flux": {
+    "label": "Flux.1 Dev",
+    "hint": "sharper detail, slower",
+    "type": "flux",
+    "unet_name": "flux1-dev-fp8.safetensors",
+    "clip_name1": "clip_l.safetensors",
+    "clip_name2": "t5xxl_fp8_e4m3fn.safetensors",
+    "vae_name": "ae.safetensors"
+  }
+}

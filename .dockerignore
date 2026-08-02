@@ -1,0 +1,11 @@
+.env*
+.git
+.next
+node_modules
+coverage
+npm-debug.log*
+yarn-debug.log*
+.DS_Store
+api/data
+api/.venv
+**/__pycache__
