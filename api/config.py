@@ -18,5 +18,13 @@ COMFYUI_URL     = os.getenv("COMFYUI_URL", "http://127.0.0.1:8188")
 COMFYUI_CKPT    = os.getenv("COMFYUI_CKPT", "sd_xl_base_1.0.safetensors")
 COMFYUI_TIMEOUT = float(os.getenv("COMFYUI_TIMEOUT", "120"))
 
+# Filesystem path to ComfyUI's models/ folder, used to check whether a
+# checkpoint is already installed and to write newly-downloaded ones (see
+# api/models_download.py). In Docker this is the comfyui_models named volume,
+# mounted into both the api and comfyui containers at the same path (see
+# compose.yaml). In non-Docker dev, point this at wherever your local ComfyUI
+# install's models/ folder actually lives (see scripts/dev.sh).
+COMFYUI_MODELS_DIR = os.getenv("COMFYUI_MODELS_DIR", "/opt/ComfyUI/models")
+
 # ── History / cooldown ────────────────────────────────────────────────────────
 HISTORY_SENT_TO_MODEL = 5

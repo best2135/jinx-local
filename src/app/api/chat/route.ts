@@ -2,8 +2,12 @@ import { NextResponse } from "next/server";
 
 import { LOCAL_USER_ID } from "@/lib/current-user";
 import { BackendError, sendChatMessage } from "@/lib/api";
+import { requireDeviceOrLocal } from "@/lib/device-auth";
 
 export async function POST(request: Request) {
+  const denied = await requireDeviceOrLocal(request);
+  if (denied) return denied;
+
   const { message, sessionId } = await request.json();
   if (typeof message !== "string" || !message.trim()) {
     return NextResponse.json({ error: "empty message" }, { status: 400 });

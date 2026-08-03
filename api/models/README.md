@@ -22,6 +22,22 @@ to match; `video_models.py` raises a clear error (via ComfyUI's own
 validation) rather than silently falling back if a checkpoint is missing, so
 a filename mismatch surfaces immediately, not as a mysterious hang.
 
+## Downloading from the app (recommended)
+
+Settings → Models lists every entry below with its size, license, and
+install status, and can download `base` (already installed by
+`scripts/install.sh`), `flux`, and `wan22` directly — no terminal needed. Flux
+is gated on Hugging Face, so it needs a Hugging Face token pasted into
+Settings first (an account with the FLUX.1-dev license accepted). Juggernaut
+XL is CivitAI-only and CivitAI blocks programmatic downloads, so it always
+stays a manual step (Settings shows the same instructions as the table
+below). This reads the `install` block each registry entry carries
+(`size_gb`, `license`, `files` — the URLs/subfolders/filenames to fetch) —
+see `api/models_download.py`.
+
+The manual path below still works and is the only option for Juggernaut, or
+if you'd rather not put a Hugging Face token in the app.
+
 ## Optional models (not auto-installed)
 
 `scripts/install.sh` only auto-downloads the `base` image model (SDXL 1.0,

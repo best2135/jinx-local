@@ -102,7 +102,7 @@ export function ArchiveClient() {
           <span className="grid h-11 w-11 place-items-center rounded-full bg-paper-2">
             <EmptyIcon />
           </span>
-          <p className="text-sm">nothing here yet — images and videos you generate land in this archive.</p>
+          <p className="text-sm">nothing here yet. images and videos you generate land in this archive.</p>
         </div>
       )}
 

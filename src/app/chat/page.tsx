@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { ChatClient } from "./ChatClient";
 
 export const metadata: Metadata = {
-  title: "Chat — Jinx AI",
+  title: "Chat - Jinx AI",
 };
 
 export default function ChatPage() {

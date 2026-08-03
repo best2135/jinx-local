@@ -101,6 +101,12 @@ export interface ModelInfo {
   key: string;
   label: string;
   hint: string | null;
+  installed: boolean;
+  size_gb: number | null;
+  license: "open" | "gated-hf" | "gated-civitai" | null;
+  license_note: string | null;
+  source_url: string | null;
+  downloadable: boolean;
 }
 
 export interface ModelListResult {
@@ -113,6 +119,31 @@ export function getImageModels(): Promise<ModelListResult> {
 
 export function getVideoModels(): Promise<ModelListResult> {
   return callBackendGet<ModelListResult>("/video");
+}
+
+export type ModelKind = "image" | "video" | "chat";
+
+export interface ModelDownloadJob {
+  job_id: string;
+}
+
+export function startModelDownload(kind: ModelKind, key: string): Promise<ModelDownloadJob> {
+  return callBackend<ModelDownloadJob>("/models/download", { kind, key });
+}
+
+export interface ModelDownloadStatus {
+  status: "queued" | "running" | "done" | "error";
+  progress: number | null;
+  status_text: string | null;
+  error: string | null;
+}
+
+export function getModelDownloadStatus(jobId: string): Promise<ModelDownloadStatus> {
+  return callBackendGet<ModelDownloadStatus>(`/models/download/status/${jobId}`);
+}
+
+export function getChatModelStatus(tag: string): Promise<{ installed: boolean }> {
+  return callBackendGet<{ installed: boolean }>(`/models/chat-status?tag=${encodeURIComponent(tag)}`);
 }
 
 export interface VideoJob {
@@ -136,11 +167,13 @@ export function getVideoJobStatus(jobId: string): Promise<VideoJobStatus> {
  * Raw fetch of the finished video file — not JSON, so this bypasses
  * handleResponse/callBackendGet. The caller (a Route Handler) streams the
  * response straight through to the browser rather than buffering it.
+ * `range` is forwarded verbatim so FastAPI's FileResponse (which already
+ * supports HTTP Range) can serve partial content for seeking/scrubbing.
  */
-export function fetchVideoResult(jobId: string): Promise<Response> {
-  return fetch(`${FASTAPI_URL}/video/result/${jobId}`, {
-    headers: { "X-Internal-Secret": API_SHARED_SECRET },
-  });
+export function fetchVideoResult(jobId: string, range?: string | null): Promise<Response> {
+  const headers: Record<string, string> = { "X-Internal-Secret": API_SHARED_SECRET };
+  if (range) headers["Range"] = range;
+  return fetch(`${FASTAPI_URL}/video/result/${jobId}`, { headers });
 }
 
 export interface GenerationInfo {
@@ -159,10 +192,10 @@ export function listArchive(userId: string): Promise<{ generations: GenerationIn
  * Raw fetch of an archived image/video file — mirrors fetchVideoResult, the
  * caller streams the response straight through rather than buffering it.
  */
-export function fetchArchiveFile(genId: string, userId: string): Promise<Response> {
-  return fetch(`${FASTAPI_URL}/archive/${genId}/file?user_id=${encodeURIComponent(userId)}`, {
-    headers: { "X-Internal-Secret": API_SHARED_SECRET },
-  });
+export function fetchArchiveFile(genId: string, userId: string, range?: string | null): Promise<Response> {
+  const headers: Record<string, string> = { "X-Internal-Secret": API_SHARED_SECRET };
+  if (range) headers["Range"] = range;
+  return fetch(`${FASTAPI_URL}/archive/${genId}/file?user_id=${encodeURIComponent(userId)}`, { headers });
 }
 
 export async function deleteArchiveItem(genId: string, userId: string): Promise<void> {
@@ -176,22 +209,99 @@ export async function deleteArchiveItem(genId: string, userId: string): Promise<
 export interface AssistantSettings {
   name: string;
   system_prompt: string;
+  hf_token: string;
+  chat_model: string;
 }
 
 export function getAssistantSettings(): Promise<AssistantSettings> {
   return callBackendGet<AssistantSettings>("/settings");
 }
 
-export async function updateAssistantSettings(name: string, systemPrompt: string): Promise<AssistantSettings> {
+export async function updateAssistantSettings(
+  name: string,
+  systemPrompt: string,
+  hfToken: string,
+  chatModel: string,
+): Promise<AssistantSettings> {
   const res = await fetch(`${FASTAPI_URL}/settings`, {
     method: "PUT",
     headers: {
       "Content-Type": "application/json",
       "X-Internal-Secret": API_SHARED_SECRET,
     },
-    body: JSON.stringify({ name, system_prompt: systemPrompt }),
+    body: JSON.stringify({ name, system_prompt: systemPrompt, hf_token: hfToken, chat_model: chatModel }),
   });
   return handleResponse<AssistantSettings>(res);
+}
+
+export interface PairingStart {
+  code: string;
+  expires_at: string;
+}
+
+export function startPairing(): Promise<PairingStart> {
+  return callBackend<PairingStart>("/pairing/start", {});
+}
+
+export interface PairingComplete {
+  device_id: string;
+  token: string;
+}
+
+export function completePairing(code: string, deviceName: string): Promise<PairingComplete> {
+  return callBackend<PairingComplete>("/pairing/complete", { code, device_name: deviceName });
+}
+
+export interface DeviceValidation {
+  valid: boolean;
+  device_id: string | null;
+}
+
+export function validateDevice(token: string): Promise<DeviceValidation> {
+  return callBackend<DeviceValidation>("/devices/validate", { token });
+}
+
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  created_at: string;
+  last_seen_at: string;
+  revoked: boolean;
+}
+
+export function listDevices(): Promise<{ devices: DeviceInfo[] }> {
+  return callBackendGet<{ devices: DeviceInfo[] }>("/devices");
+}
+
+export async function revokeDevice(deviceId: string): Promise<void> {
+  const res = await fetch(`${FASTAPI_URL}/devices/${deviceId}`, {
+    method: "DELETE",
+    headers: { "X-Internal-Secret": API_SHARED_SECRET },
+  });
+  await handleResponse<{ ok: boolean }>(res);
+}
+
+export interface GpuInfo {
+  index: number;
+  name: string;
+  utilization_pct: number;
+  vram_used_mb: number;
+  vram_total_mb: number;
+  temp_c: number;
+}
+
+export interface ContainerInfo {
+  name: string;
+  status: "healthy" | "down";
+}
+
+export interface SystemHealth {
+  gpu: GpuInfo[];
+  containers: ContainerInfo[];
+}
+
+export function getSystemHealth(): Promise<SystemHealth> {
+  return callBackendGet<SystemHealth>("/system/health");
 }
 
 export { BackendError };

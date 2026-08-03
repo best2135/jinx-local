@@ -28,7 +28,7 @@ const interFont = Inter({
 export const metadata: Metadata = {
   title: "Jinx AI",
   description:
-    "Jinx AI — chat, image generation, and video generation, running entirely on your own local hardware.",
+    "Jinx AI: chat, image generation, and video generation, running entirely on your own local hardware.",
   metadataBase: new URL("https://jinxai.app"),
 };
 

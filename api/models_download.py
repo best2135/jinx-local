@@ -1,0 +1,201 @@
+"""In-app model install/download — lets the Settings UI fetch image/video
+checkpoints and pull Ollama chat models without a terminal.
+
+Job-based, same pattern as video_models.py: a download can take minutes, so
+this starts a background thread and the frontend polls for progress rather
+than holding one long HTTP request open. Nothing here talks to the network
+except the checkpoint's own host (Hugging Face) and the local Ollama server
+— still fully local aside from fetching the weights themselves once, same
+"no cloud fallback, no cloud APIs used at runtime" posture as the rest of
+the app.
+"""
+import json
+import threading
+import uuid
+from pathlib import Path
+
+import requests
+
+from api import db, image_models, video_models
+from api.config import COMFYUI_MODELS_DIR, LOCAL_LLM_URL
+
+_CHUNK_SIZE = 8 * 1024 * 1024
+
+# Maps a registry entry's `type` to which of its own fields point at a model
+# file, and which ComfyUI models/ subfolder that file lives in. This is how
+# "installed" is determined — by checking the profile's own filenames on
+# disk, not by trusting a separate installed flag — so a checkpoint dropped
+# in by hand (e.g. Juggernaut XL, CivitAI-gated, no auto-download) is picked
+# up correctly too.
+_FIELD_SUBFOLDERS = {
+    "sdxl": [("ckpt_name", "checkpoints")],
+    "flux": [
+        ("unet_name", "diffusion_models"),
+        ("clip_name1", "text_encoders"),
+        ("clip_name2", "text_encoders"),
+        ("vae_name", "vae"),
+    ],
+    "wan22_t2v": [
+        ("high_noise_unet", "diffusion_models"),
+        ("low_noise_unet", "diffusion_models"),
+        ("clip_name", "text_encoders"),
+        ("vae_name", "vae"),
+    ],
+}
+
+_jobs: dict[str, dict] = {}
+_jobs_lock = threading.Lock()
+
+
+def _registry_for(kind: str) -> dict:
+    if kind == "image":
+        return image_models.MODEL_CHOICES
+    if kind == "video":
+        return video_models.MODEL_CHOICES
+    raise ValueError(f"unknown model kind: {kind}")
+
+
+def _required_paths(profile: dict) -> list[Path]:
+    fields = _FIELD_SUBFOLDERS.get(profile.get("type"), [])
+    return [Path(COMFYUI_MODELS_DIR) / subfolder / profile[field] for field, subfolder in fields if profile.get(field)]
+
+
+def is_installed(kind: str, key: str) -> bool:
+    profile = _registry_for(kind).get(key)
+    if profile is None:
+        return False
+    paths = _required_paths(profile)
+    return bool(paths) and all(p.exists() for p in paths)
+
+
+def is_chat_model_installed(tag: str) -> bool:
+    try:
+        res = requests.get(f"{LOCAL_LLM_URL}/api/tags", timeout=5)
+        res.raise_for_status()
+        return tag in {m.get("name") for m in res.json().get("models", [])}
+    except Exception:
+        return False
+
+
+def list_models(kind: str) -> list[dict]:
+    out = []
+    for key, profile in _registry_for(kind).items():
+        install = profile.get("install") or {}
+        out.append(
+            {
+                "key": key,
+                "label": profile["label"],
+                "hint": profile.get("hint"),
+                "installed": is_installed(kind, key),
+                "size_gb": install.get("size_gb"),
+                "license": install.get("license"),
+                "license_note": install.get("license_note"),
+                "source_url": install.get("source_url"),
+                "downloadable": bool(install.get("files")),
+            }
+        )
+    return out
+
+
+def _set_job(job_id: str, **fields):
+    with _jobs_lock:
+        if job_id in _jobs:
+            _jobs[job_id].update(fields)
+
+
+def _download_file(url: str, dest: Path, hf_token: str | None, on_progress):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        on_progress(1.0)
+        return
+
+    part = dest.with_name(dest.name + ".part")
+    headers = {"Authorization": f"Bearer {hf_token}"} if hf_token else {}
+
+    with requests.get(url, headers=headers, stream=True, timeout=30) as res:
+        res.raise_for_status()
+        total = int(res.headers.get("Content-Length") or 0) or None
+        downloaded = 0
+        with open(part, "wb") as f:
+            for chunk in res.iter_content(chunk_size=_CHUNK_SIZE):
+                if not chunk:
+                    continue
+                f.write(chunk)
+                downloaded += len(chunk)
+                if total:
+                    on_progress(downloaded / total)
+    part.replace(dest)
+
+
+def _run_image_video_download(job_id: str, kind: str, key: str):
+    profile = _registry_for(kind)[key]
+    install = profile.get("install") or {}
+    files = install.get("files") or []
+
+    if not files:
+        _set_job(job_id, status="error", error="this model has no automatic download — see api/models/README.md")
+        return
+
+    hf_token = None
+    if install.get("license") == "gated-hf":
+        hf_token = (db.get_settings(["hf_token"]).get("hf_token") or "").strip() or None
+        if not hf_token:
+            _set_job(job_id, status="error", error="add a Hugging Face token in Settings first, this model needs one")
+            return
+
+    total_files = len(files)
+    try:
+        for i, file_spec in enumerate(files):
+            dest = Path(COMFYUI_MODELS_DIR) / file_spec["subfolder"] / file_spec["filename"]
+
+            def on_progress(frac, i=i):
+                _set_job(job_id, progress=(i + frac) / total_files)
+
+            _download_file(file_spec["url"], dest, hf_token, on_progress)
+        _set_job(job_id, status="done", progress=1.0)
+    except Exception as e:
+        print(f"[api/models_download] job {job_id} ({kind}:{key}) failed: {e}")
+        _set_job(job_id, status="error", error=str(e))
+
+
+def _run_chat_pull(job_id: str, tag: str):
+    try:
+        with requests.post(
+            f"{LOCAL_LLM_URL}/api/pull", json={"name": tag, "stream": True}, stream=True, timeout=None
+        ) as res:
+            res.raise_for_status()
+            for line in res.iter_lines():
+                if not line:
+                    continue
+                data = json.loads(line)
+                if data.get("error"):
+                    raise RuntimeError(data["error"])
+                completed, total = data.get("completed"), data.get("total")
+                progress = completed / total if completed and total else None
+                _set_job(job_id, status_text=data.get("status"), progress=progress)
+        _set_job(job_id, status="done", progress=1.0)
+    except Exception as e:
+        print(f"[api/models_download] chat pull job {job_id} ({tag}) failed: {e}")
+        _set_job(job_id, status="error", error=str(e))
+
+
+def start_download_job(kind: str, key: str) -> str:
+    job_id = uuid.uuid4().hex
+    with _jobs_lock:
+        _jobs[job_id] = {"status": "queued", "progress": None, "status_text": None, "error": None}
+
+    def _runner():
+        _set_job(job_id, status="running")
+        if kind == "chat":
+            _run_chat_pull(job_id, key)
+        else:
+            _run_image_video_download(job_id, kind, key)
+
+    threading.Thread(target=_runner, daemon=True).start()
+    return job_id
+
+
+def get_job_status(job_id: str) -> dict | None:
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        return dict(job) if job else None

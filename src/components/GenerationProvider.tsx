@@ -20,8 +20,10 @@ interface ImageResult {
 }
 
 type JobStatus = "queued" | "running" | "done" | "error";
+type ModelKind = "image" | "video" | "chat";
 
 const POLL_INTERVAL_MS = 4000;
+const MODEL_DOWNLOAD_POLL_INTERVAL_MS = 2000;
 
 interface ImageState {
   prompt: string;
@@ -46,7 +48,19 @@ interface VideoState {
   generate: () => Promise<void>;
 }
 
-const GenerationContext = createContext<{ image: ImageState; video: VideoState } | null>(null);
+interface ModelDownloadState {
+  kind: ModelKind | null;
+  key: string | null;
+  status: JobStatus | null;
+  progress: number | null;
+  statusText: string | null;
+  error: string | null;
+  start: (kind: ModelKind, key: string) => Promise<void>;
+}
+
+const GenerationContext = createContext<{ image: ImageState; video: VideoState; models: ModelDownloadState } | null>(
+  null,
+);
 
 /**
  * Holds image/video generation state above the routed page components, in
@@ -69,6 +83,69 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
   const [videoError, setVideoError] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<JobStatus | null>(null);
+
+  const [modelKind, setModelKind] = useState<ModelKind | null>(null);
+  const [modelKey, setModelKey] = useState<string | null>(null);
+  const [modelJobId, setModelJobId] = useState<string | null>(null);
+  const [modelStatus, setModelStatus] = useState<JobStatus | null>(null);
+  const [modelProgress, setModelProgress] = useState<number | null>(null);
+  const [modelStatusText, setModelStatusText] = useState<string | null>(null);
+  const [modelError, setModelError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!modelJobId || modelStatus === "done" || modelStatus === "error") return;
+    let cancelled = false;
+
+    async function poll() {
+      try {
+        const res = await fetch(`/api/models/download/status/${modelJobId}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error ?? "couldn't check download status");
+        if (cancelled) return;
+        setModelStatus(data.status);
+        setModelProgress(data.progress ?? null);
+        setModelStatusText(data.status_text ?? null);
+        if (data.status === "error") setModelError(data.error ?? "download failed");
+      } catch (err) {
+        if (!cancelled) {
+          setModelError(err instanceof Error ? err.message : "couldn't check download status");
+          setModelStatus("error");
+        }
+      }
+    }
+
+    const id = setInterval(() => void poll(), MODEL_DOWNLOAD_POLL_INTERVAL_MS);
+    void poll();
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [modelJobId, modelStatus]);
+
+  const startModelDownload = useCallback(async (kind: ModelKind, key: string) => {
+    setModelKind(kind);
+    setModelKey(key);
+    setModelJobId(null);
+    setModelStatus(null);
+    setModelProgress(null);
+    setModelStatusText(null);
+    setModelError(null);
+
+    try {
+      const res = await fetch("/api/models/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind, key }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "couldn't start download");
+      setModelJobId(data.job_id);
+      setModelStatus("queued");
+    } catch (err) {
+      setModelError(err instanceof Error ? err.message : "couldn't start download");
+      setModelStatus("error");
+    }
+  }, []);
 
   useEffect(() => {
     if (!jobId || jobStatus === "done" || jobStatus === "error") return;
@@ -178,6 +255,15 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         jobStatus,
         generate: generateVideo,
       },
+      models: {
+        kind: modelKind,
+        key: modelKey,
+        status: modelStatus,
+        progress: modelProgress,
+        statusText: modelStatusText,
+        error: modelError,
+        start: startModelDownload,
+      },
     }),
     [
       imagePrompt,
@@ -190,6 +276,13 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       videoModel,
       videoSubmitting,
       videoError,
+      modelKind,
+      modelKey,
+      modelStatus,
+      modelProgress,
+      modelStatusText,
+      modelError,
+      startModelDownload,
       jobId,
       jobStatus,
       generateVideo,

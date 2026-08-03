@@ -2,8 +2,12 @@ import { NextResponse } from "next/server";
 
 import { LOCAL_USER_ID } from "@/lib/current-user";
 import { BackendError, generateImage } from "@/lib/api";
+import { requireDeviceOrLocal } from "@/lib/device-auth";
 
 export async function POST(request: Request) {
+  const denied = await requireDeviceOrLocal(request);
+  if (denied) return denied;
+
   const { prompt, model } = await request.json();
   if (typeof prompt !== "string" || !prompt.trim()) {
     return NextResponse.json({ error: "empty prompt" }, { status: 400 });

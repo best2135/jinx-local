@@ -15,7 +15,7 @@ export async function GET() {
 }
 
 export async function PUT(request: Request) {
-  const { name, system_prompt: systemPrompt } = await request.json();
+  const { name, system_prompt: systemPrompt, hf_token: hfToken, chat_model: chatModel } = await request.json();
   if (typeof name !== "string" || !name.trim()) {
     return NextResponse.json({ error: "name can't be empty" }, { status: 400 });
   }
@@ -24,7 +24,12 @@ export async function PUT(request: Request) {
   }
 
   try {
-    const result = await updateAssistantSettings(name.trim(), systemPrompt.trim());
+    const result = await updateAssistantSettings(
+      name.trim(),
+      systemPrompt.trim(),
+      typeof hfToken === "string" ? hfToken.trim() : "",
+      typeof chatModel === "string" ? chatModel.trim() : "",
+    );
     return NextResponse.json(result);
   } catch (err) {
     if (err instanceof BackendError) {

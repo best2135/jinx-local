@@ -1,14 +1,10 @@
 "use client";
 
 import { useEffect, ViewTransition } from "react";
+import { useRouter } from "next/navigation";
 
 import { useGeneration } from "@/components/GenerationProvider";
-
-interface ModelInfo {
-  key: string;
-  label: string;
-  hint: string | null;
-}
+import type { ModelInfo } from "@/lib/api";
 
 function PreviewIcon() {
   return (
@@ -28,11 +24,21 @@ function PreviewIcon() {
 
 export function ImageClient({ models }: { models: ModelInfo[] }) {
   const { prompt, setPrompt, model, setModel, pending, error, result, generate } = useGeneration().image;
+  const router = useRouter();
 
   useEffect(() => {
-    if (!model && models[0]?.key) setModel(models[0].key);
+    const fallback = models.find((m) => m.installed) ?? models[0];
+    if (!model && fallback?.key) setModel(fallback.key);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [models]);
+
+  function pick(m: ModelInfo) {
+    if (m.installed) {
+      setModel(m.key);
+    } else {
+      router.push(`/settings?download=image:${m.key}`);
+    }
+  }
 
   return (
     <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-6 px-6 py-8 lg:grid-cols-12">
@@ -72,7 +78,8 @@ export function ImageClient({ models }: { models: ModelInfo[] }) {
                     key={m.key}
                     className={
                       "flex cursor-pointer items-start gap-3 rounded-lg border px-3.5 py-3 text-sm transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent-ink has-[:focus-visible]:ring-offset-2 has-[:focus-visible]:ring-offset-paper " +
-                      (model === m.key ? "border-ink" : "border-rule hover:bg-paper-2")
+                      (model === m.key ? "border-ink" : "border-rule hover:bg-paper-2") +
+                      (m.installed ? "" : " opacity-70")
                     }
                   >
                     <input
@@ -80,17 +87,20 @@ export function ImageClient({ models }: { models: ModelInfo[] }) {
                       name="model"
                       value={m.key}
                       checked={model === m.key}
-                      onChange={() => setModel(m.key)}
+                      onChange={() => pick(m)}
                       className="sr-only"
                     />
                     <span
                       aria-hidden
                       className={"mt-1 h-2 w-2 shrink-0 rounded-full " + (model === m.key ? "bg-ink" : "bg-rule")}
                     />
-                    <span className="flex flex-col">
+                    <span className="flex flex-1 flex-col">
                       <span className="font-medium">{m.label}</span>
                       {m.hint && <span className="text-[13px] text-ink-2">{m.hint}</span>}
                     </span>
+                    {!m.installed && (
+                      <span className="mono-label shrink-0 rounded-full bg-paper-2 px-2 py-0.5">not installed</span>
+                    )}
                   </label>
                 ))}
               </div>
@@ -126,7 +136,7 @@ export function ImageClient({ models }: { models: ModelInfo[] }) {
                 <span className="grid h-11 w-11 place-items-center rounded-full bg-paper-2">
                   <PreviewIcon />
                 </span>
-                <p className="text-sm">your generated image shows up here — pick a model and describe something.</p>
+                <p className="text-sm">your generated image shows up here. pick a model and describe something.</p>
               </div>
             )}
 

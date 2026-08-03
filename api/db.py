@@ -45,9 +45,24 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  revoked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS pairing_codes (
+  code TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  consumed INTEGER NOT NULL DEFAULT 0
+);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON chat_sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_session ON chat_messages(session_id);
 CREATE INDEX IF NOT EXISTS idx_generations_user ON generations(user_id);
+CREATE INDEX IF NOT EXISTS idx_devices_token_hash ON devices(token_hash);
 """
 
 
@@ -216,3 +231,84 @@ def delete_generation(gen_id: str, user_id: str) -> dict | None:
             return None
         conn.execute("DELETE FROM generations WHERE id = ?", (gen_id,))
     return dict(row)
+
+
+# --- mobile device pairing ----------------------------------------------------
+# A device only ever proves itself with a token whose SHA-256 hash is stored
+# here — the raw token is returned to the client exactly once, at pairing
+# time, and is never persisted or logged in recoverable form.
+
+def create_pairing_code(code: str, ttl_seconds: int):
+    now = time.time()
+    expires_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + ttl_seconds))
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO pairing_codes (code, created_at, expires_at, consumed) VALUES (?, ?, ?, 0)",
+            (code, _now(), expires_at),
+        )
+    return expires_at
+
+
+def consume_pairing_code(code: str) -> bool:
+    """Marks the code consumed and returns True, or returns False if it's
+    unknown, already used, or expired. Consumption and validity are checked
+    atomically under one connection so a code can't be redeemed twice."""
+    now = _now()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT expires_at, consumed FROM pairing_codes WHERE code = ?", (code,)
+        ).fetchone()
+        if row is None or row["consumed"] or row["expires_at"] < now:
+            return False
+        conn.execute("UPDATE pairing_codes SET consumed = 1 WHERE code = ?", (code,))
+    return True
+
+
+def create_device(device_id: str, name: str, token_hash: str):
+    now = _now()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO devices (id, name, token_hash, created_at, last_seen_at, revoked_at) "
+            "VALUES (?, ?, ?, ?, ?, NULL)",
+            (device_id, name, token_hash, now, now),
+        )
+
+
+def get_device_by_token_hash(token_hash: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT id, name, revoked_at FROM devices WHERE token_hash = ?", (token_hash,)
+        ).fetchone()
+    if row is None or row["revoked_at"] is not None:
+        return None
+    return dict(row)
+
+
+def touch_device(device_id: str):
+    with _connect() as conn:
+        conn.execute("UPDATE devices SET last_seen_at = ? WHERE id = ?", (_now(), device_id))
+
+
+def list_devices() -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, name, created_at, last_seen_at, revoked_at FROM devices ORDER BY created_at DESC"
+        ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "created_at": r["created_at"],
+            "last_seen_at": r["last_seen_at"],
+            "revoked": r["revoked_at"] is not None,
+        }
+        for r in rows
+    ]
+
+
+def revoke_device(device_id: str) -> bool:
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (_now(), device_id)
+        )
+    return cur.rowcount > 0

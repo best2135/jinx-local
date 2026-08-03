@@ -67,7 +67,7 @@ function ChatPreview() {
         </div>
         <div className="flex justify-end">
           <p className="max-w-[85%] rounded-2xl rounded-tr-md bg-ink px-3.5 py-2 text-[13px] leading-snug text-paper">
-            chat, images, video — all on your own hardware, your pick of model for each.
+            chat, images, video. all on your own hardware, your pick of model for each.
           </p>
         </div>
       </div>
@@ -84,7 +84,7 @@ export default function Home() {
             Local AI models, set up and ready to use.
           </h1>
           <p className="max-w-lg text-lg leading-relaxed text-ink-2 text-pretty">
-            Chat, image generation, and video generation — one install, running
+            Chat, image generation, and video generation. One install, running
             entirely on your own machine. No cloud, no accounts, nothing leaves
             your computer.
           </p>
@@ -129,7 +129,7 @@ export default function Home() {
           <h2 className="font-display text-lg font-semibold">Multiple image models, your pick</h2>
           <p className="text-[15px] leading-relaxed text-ink-2">
             SDXL out of the box, with Juggernaut XL and Flux.1 Dev available as
-            opt-in downloads — all rendered locally, no hosted fallback.
+            opt-in downloads. All rendered locally, no hosted fallback.
           </p>
         </div>
         <div className="card flex flex-col gap-3 p-6">

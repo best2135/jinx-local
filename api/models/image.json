@@ -3,13 +3,33 @@
     "label": "Juggernaut XL",
     "hint": "realistic, detailed — best all-rounder",
     "type": "sdxl",
-    "ckpt_name": "${COMFYUI_CKPT}"
+    "ckpt_name": "${COMFYUI_CKPT}",
+    "install": {
+      "size_gb": 6.9,
+      "license": "gated-civitai",
+      "license_note": "Distributed on CivitAI, not Hugging Face. CivitAI gates programmatic downloads behind an account, so this can't be auto-downloaded — grab it from CivitAI in your browser and drop it into ComfyUI's models/checkpoints folder, then update ckpt_name in api/models/image.json to match the filename.",
+      "source_url": "https://civitai.com/models/133005/juggernaut-xl",
+      "files": []
+    }
   },
   "base": {
     "label": "SDXL Base 1.0",
     "hint": "vanilla stable diffusion, fast",
     "type": "sdxl",
-    "ckpt_name": "sd_xl_base_1.0.safetensors"
+    "ckpt_name": "sd_xl_base_1.0.safetensors",
+    "install": {
+      "size_gb": 6.5,
+      "license": "open",
+      "license_note": "CreativeML Open RAIL++-M — permissively licensed, no account needed. Auto-downloaded by scripts/install.sh already.",
+      "source_url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0",
+      "files": [
+        {
+          "url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors",
+          "subfolder": "checkpoints",
+          "filename": "sd_xl_base_1.0.safetensors"
+        }
+      ]
+    }
   },
   "flux": {
     "label": "Flux.1 Dev",
@@ -18,6 +38,34 @@
     "unet_name": "flux1-dev-fp8.safetensors",
     "clip_name1": "clip_l.safetensors",
     "clip_name2": "t5xxl_fp8_e4m3fn.safetensors",
-    "vae_name": "ae.safetensors"
+    "vae_name": "ae.safetensors",
+    "install": {
+      "size_gb": 17.5,
+      "license": "gated-hf",
+      "license_note": "Black Forest Labs non-commercial license. Requires a Hugging Face account with the FLUX.1-dev license accepted, and an access token pasted in above. Read the license before use — this app doesn't grant or imply any rights to the weights.",
+      "source_url": "https://huggingface.co/black-forest-labs/FLUX.1-dev",
+      "files": [
+        {
+          "url": "https://huggingface.co/black-forest-labs/FLUX.1-dev/resolve/main/flux1-dev-fp8.safetensors",
+          "subfolder": "diffusion_models",
+          "filename": "flux1-dev-fp8.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors",
+          "subfolder": "text_encoders",
+          "filename": "clip_l.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn.safetensors",
+          "subfolder": "text_encoders",
+          "filename": "t5xxl_fp8_e4m3fn.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/black-forest-labs/FLUX.1-dev/resolve/main/ae.safetensors",
+          "subfolder": "vae",
+          "filename": "ae.safetensors"
+        }
+      ]
+    }
   }
 }

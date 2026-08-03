@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
 
 import { BackendError, getVideoJobStatus } from "@/lib/api";
+import { requireDeviceOrLocal } from "@/lib/device-auth";
 
-export async function GET(_request: Request, { params }: { params: Promise<{ jobId: string }> }) {
+export async function GET(request: Request, { params }: { params: Promise<{ jobId: string }> }) {
+  const denied = await requireDeviceOrLocal(request);
+  if (denied) return denied;
+
   const { jobId } = await params;
 
   try {

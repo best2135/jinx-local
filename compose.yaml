@@ -52,11 +52,17 @@ services:
     environment:
       LOCAL_LLM_URL: http://ollama:11434
       COMFYUI_URL: http://comfyui:8188
+      COMFYUI_MODELS_DIR: /opt/ComfyUI/models
       WEB_ORIGIN: http://localhost:3000
     expose:
       - "8000"
     volumes:
       - jinx_api_data:/app/api/data
+      # Shared with the comfyui service below (same volume, same path) so the
+      # API can write downloaded checkpoints straight into ComfyUI's models
+      # folder — see api/models_download.py. No Docker socket access, so this
+      # volume share is the only way the api container can place files there.
+      - comfyui_models:/opt/ComfyUI/models
     depends_on:
       ollama:
         condition: service_healthy

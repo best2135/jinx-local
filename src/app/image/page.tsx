@@ -5,7 +5,7 @@ import { getImageModels } from "@/lib/api";
 import { ImageClient } from "./ImageClient";
 
 export const metadata: Metadata = {
-  title: "Image generation — Jinx AI",
+  title: "Image generation - Jinx AI",
 };
 
 export default async function ImagePage() {

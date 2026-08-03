@@ -3,7 +3,7 @@ import re
 import urllib.request
 import urllib.error
 
-from api.config import LOCAL_LLM_URL, LOCAL_LLM_MODEL, LOCAL_LLM_TIMEOUT
+from api.config import LOCAL_LLM_URL, LOCAL_LLM_TIMEOUT
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 
@@ -35,12 +35,17 @@ def _post_local(payload):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _call_local(history_turns, latest_message, system_prompt):
+def _call_local(history_turns, latest_message, system_prompt, model):
     """Call the local Ollama server's chat API. Blocking — wrap in asyncio.to_thread.
     Raises on connection failure, HTTP error, or an empty reply.
+
+    `model` is the Ollama tag to use — the caller passes the persisted
+    chat_model setting (see api/settings_store.py) rather than this module
+    reading a fixed config constant, so a user can switch models from the
+    Settings UI without restarting the API process.
     """
     payload = {
-        "model": LOCAL_LLM_MODEL,
+        "model": model,
         "messages": _chat_messages(history_turns, latest_message, system_prompt),
         "stream": False,
         "options": {"temperature": 0.9, "num_predict": 400},

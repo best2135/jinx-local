@@ -2,8 +2,12 @@ import { NextResponse } from "next/server";
 
 import { LOCAL_USER_ID } from "@/lib/current-user";
 import { BackendError, createChatSession, listChatSessions } from "@/lib/api";
+import { requireDeviceOrLocal } from "@/lib/device-auth";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const denied = await requireDeviceOrLocal(request);
+  if (denied) return denied;
+
   try {
     const result = await listChatSessions(LOCAL_USER_ID);
     return NextResponse.json(result);
@@ -15,7 +19,10 @@ export async function GET() {
   }
 }
 
-export async function POST() {
+export async function POST(request: Request) {
+  const denied = await requireDeviceOrLocal(request);
+  if (denied) return denied;
+
   try {
     const result = await createChatSession(LOCAL_USER_ID);
     return NextResponse.json(result);

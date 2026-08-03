@@ -188,7 +188,7 @@ export function ChatClient({ userName }: { userName: string }) {
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {sessionsLoaded && sessions.length === 0 && (
-            <p className="px-3 py-4 text-sm text-ink-2">no chats yet — start one below.</p>
+            <p className="px-3 py-4 text-sm text-ink-2">no chats yet. start one below.</p>
           )}
           {sessions.map((s) => (
             <div
@@ -234,7 +234,7 @@ export function ChatClient({ userName }: { userName: string }) {
               <div className="space-y-1">
                 <p className="font-display text-lg font-semibold">say something, {userName.toLowerCase()}</p>
                 <p className="text-sm text-ink-2">
-                  each chat is saved on its own — start a new one any time, switch back whenever.
+                  each chat is saved on its own. start a new one any time, switch back whenever.
                 </p>
               </div>
               <div className="flex flex-wrap justify-center gap-2 pt-2">
