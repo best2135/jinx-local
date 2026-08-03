@@ -26,8 +26,16 @@ code change — see `api/models/README.md`. Currently: three image models
 (`base` SDXL 1.0 — auto-downloaded by `scripts/install.sh`; `juggernaut`
 Juggernaut XL; `flux` Flux.1 Dev, non-commercial license) and one video model
 (`wan22`, Wan 2.2 14B text-to-video). Ollama's chat model is a single env var
-(`LOCAL_LLM_MODEL` in `api/config.py`), not a registry, since Ollama already
-has its own model management.
+(`LOCAL_LLM_MODEL` in `api/config.py`) as the default, but is now also
+user-editable at runtime via the Settings page (`chat_model` in the
+`settings` table) rather than being a fixed env-only value — one global
+value shared by every session/device, not per-session. `api/models_download.py`
+is the in-app installer behind Settings' per-model "download" buttons and
+the chat-model "pull" control: job-based (same pattern as `video_models.py`
+— background thread + poll, since a multi-GB download or an Ollama pull
+takes a while), and it's what backs the `installed`/`downloadable`/`license`
+fields on `ModelInfo`. Still fully local at runtime aside from the one-time
+fetch of the weights themselves (Hugging Face / Ollama's own registry).
 
 Single-tenant, no login: `src/lib/current-user.ts` exports a fixed
 `LOCAL_USER_ID` used everywhere the API needs a user id. This is meant to run
@@ -38,9 +46,12 @@ front of a localhost-only app was judged pure friction, not real security.
 
 ```
 browser → jinx-web (Next.js)
-            └─ Route Handlers (app/api/chat[/sessions/[id]], app/api/image,
+            └─ Route Handlers (app/api/chat[/sessions/[id]][/stream], app/api/image,
                app/api/video[/status/[jobId]][/result/[jobId]],
-               app/api/archive[/[id]][/[id]/file], app/api/settings)
+               app/api/archive[/[id]][/[id]/file], app/api/settings,
+               app/api/models/{image,video,chat-status,download[/status/[jobId]]},
+               app/api/pairing/{start,complete}, app/api/devices[/[id]],
+               app/api/system/health)
                  → proxy to the local FastAPI service, with X-Internal-Secret header
                                             ↓
                                   api/ (FastAPI, same repo, own venv/container)
@@ -48,8 +59,11 @@ browser → jinx-web (Next.js)
                                             ├─ api/image_models.py,
                                             │  video_models.py       → local ComfyUI only, driven by
                                             │                          api/model_registry.py + api/models/*.json
-                                            ├─ api/chat_store.py, db.py → SQLite (sessions, messages, generation records)
-                                            └─ api/settings_store.py → assistant name/system prompt
+                                            ├─ api/models_download.py → in-app model/weights installer (job-based)
+                                            ├─ api/chat_store.py, db.py → SQLite (sessions, messages, generation
+                                            │                          records, paired mobile devices)
+                                            ├─ api/system_health.py  → read-only nvidia-smi + service-reachability
+                                            └─ api/settings_store.py → assistant name/system prompt/hf_token/chat_model
 ```
 
 The browser never talks to FastAPI directly — only this Next.js server does.
@@ -58,6 +72,18 @@ services) is what lets FastAPI trust a request actually came from here, not
 directly from the internet — this is unrelated to user auth (there isn't
 any) and stays even though the login screen doesn't. See `src/lib/api.ts`
 and `api/main.py`.
+
+That secret is a server-to-server contract only — it was never meant to be
+embedded in a distributed client. `src/lib/device-auth.ts` adds a second,
+additive layer strictly between a client and this Next.js server: routes a
+mobile client needs (chat, image, video, archive, models, system/health)
+accept an optional `X-Device-Token` header — if present, it's validated
+against FastAPI's `devices` table (see "Mobile companion app" below); if
+absent, the request is treated as trusted local web traffic exactly as
+before this existed, so the browser UI is completely unaffected. `/api/system/health`
+is the one exception that *requires* a valid device token unconditionally
+(`requireDevice`, not `requireDeviceOrLocal`) since it has no legacy
+no-token caller to stay compatible with.
 
 Video generation is job-based, not request/response like chat/image: `POST
 /video` kicks off a background thread in `video_models.py` and returns a
@@ -83,6 +109,66 @@ and `api/llm.py` are forked copies (not imports) of the relevant slice of the
 old bot's `config.py`/`llm.py`, trimmed to just the local-Ollama pieces. If
 you see a reference to `../JinxAI`, cloud fallback logic, or Discord OAuth
 anywhere in this repo, it's stale and should be removed, not preserved.
+
+## Mobile companion app
+
+There is a **separate sibling repo, `jinx-mobile`**
+(`git@github.com:best2135/jinx-mobile.git`, checked out alongside this repo,
+e.g. `../jinx-mobile` if you're inside `jinx-web`) — an Expo/React Native +
+TypeScript app that acts strictly as a **thin remote controller**. It runs
+zero inference itself; every chat/image/video request it makes ends up on
+the same PC running this repo's `api/`+`ollama`+`comfyui` stack. The full
+architecture/protocol/UX spec lives in **`MOBILE_APP_SPEC.md`** at this
+repo's root — read that before touching anything mobile-related, the same
+way you'd read `design.md` before touching anything visual.
+
+**Why a device-token layer exists at all.** Before this, the only thing
+proving a request's legitimacy was `API_SHARED_SECRET`, and the only network
+surface reachable from another device was this Next.js server on port 3000
+(`compose.yaml`: `api`/`comfyui`/`ollama` are all Docker-internal or
+loopback-only, deliberately not published — see "Deploy topology"). Rather
+than publish `api`'s port or hand a phone the same secret meant to prove
+"this is our own server" (which would mean anyone extracting it from the
+mobile binary could hit every endpoint as any `user_id`), the phone instead
+pairs with *this* Next.js server specifically, which mints and validates its
+own per-device credential.
+
+**Pairing flow**: web Settings page → "Paired Devices" section
+(`SettingsClient.tsx`) → `POST /api/pairing/start` → FastAPI mints a
+6-char, 5-minute code (`devices`/`pairing_codes` tables in `api/db.py`) →
+rendered as a QR code (`qrcode` npm package) encoding `{host, code}`, where
+`host` is read from the current request so it's correct whether you're on a
+LAN IP or a Tailscale hostname. The phone scans it, hits
+`POST /api/pairing/complete` directly, and gets back a one-time 32-byte
+token (only its SHA-256 hash is ever stored server-side — the raw token is
+unrecoverable after this single response). The phone stores it in Expo
+`SecureStore`, sends it as `X-Device-Token` on every request after that.
+Revocation lives in the same Settings section.
+
+**What's implemented today**: pairing/device management (both repos), a
+read-only `GET /api/system/health` (GPU/VRAM/temp via `nvidia-smi`,
+container reachability, no restart/control actions — deliberately, see
+`MOBILE_APP_SPEC.md`'s scope decisions), and mobile screens for chat
+(against the existing non-streaming `/chat`) and image/video generation
+(against the existing synchronous-image / job-based-video endpoints, same
+as the web app today).
+
+**What's deferred, not forgotten**: SSE chat token streaming and converting
+image generation to job-based-with-live-progress (relaying ComfyUI's native
+`ws://.../ws?clientId=` progress events) are both fully designed in
+`MOBILE_APP_SPEC.md` but intentionally not implemented yet — the image
+change in particular is a breaking change to the existing web `/image`
+endpoint and `GenerationProvider.tsx`'s flow, done as a deliberate follow-up
+rather than risking it in the same pass as everything else. If you're asked
+to add either, the spec already has the exact endpoint shapes worked out —
+don't re-derive them from scratch.
+
+**Side effects of this work worth knowing about**: `src/app/api/video/result/[jobId]/route.ts`
+and `src/app/api/archive/[id]/file/route.ts` now forward the `Range` header
+and the real upstream status (200/206/416) instead of hardcoding 200 — this
+was a pre-existing proxy bug (FastAPI's `FileResponse` already supported
+Range; the Next.js layer just wasn't passing it through) that silently broke
+video seeking/scrubbing in the *existing web app* too, not just mobile.
 
 ## Design system
 
@@ -148,16 +234,23 @@ just a wordmark icon now, not a "character mark" (that was Hum-specific).
 
 **Nav** (`Header.tsx` + `HeaderNav.tsx`) — wordmark left, a theme toggle
 right, static (no floating-pill/frost-on-scroll complexity). The center link
-list now has **5 destinations** (chat / image gen / video gen / archive /
-settings), added as video/archive/settings shipped — it was originally
-justified as N1a specifically because the app "genuinely had 2
-destinations" (chat, image); that justification no longer holds now that
-there are 5, so don't cite the old 2-destination reasoning as a reason to
-keep the current layout unquestioned if you're revisiting nav — re-derive
-it against the routing table for a 5-destination app instead. There used to
-be a sign-in/out button on the right too — removed along with Discord OAuth,
-not an oversight. **Footer is Ft2** (`Footer.tsx`) — one static centered
-line, no motion at all.
+list has **5 destinations** (chat / image gen / video gen / archive /
+settings). It's still labeled N1a in the codebase from when the app
+"genuinely had 2 destinations" (chat, image) — that justification is stale
+now that there are 5, so don't cite it if you're revisiting nav; re-derive
+against the current routing table instead. There used to be a sign-in/out
+button on the right too — removed along with Discord OAuth, not an
+oversight. **Footer is Ft2** (`Footer.tsx`) — one static centered line, no
+motion at all.
+
+**`HeaderNav.tsx` is `hidden sm:flex` with no mobile fallback — this is
+deliberate, not an oversight.** A mobile hamburger menu was built and
+verified working in one session, then explicitly reverted at the user's
+request once the **jinx-mobile** native app (see "Mobile companion app"
+below) entered the picture — phone users get the dedicated app, not a
+squeezed-down version of this desktop-oriented web UI. Don't re-add mobile
+nav here without asking first; the underlying decision (native app handles
+phones) hasn't changed.
 
 **Layout shell** (`layout.tsx`): `body` is `h-dvh overflow-hidden flex-col`;
 `Header` and `Footer` are fixed-size flex siblings, `<main>` is the
@@ -234,8 +327,13 @@ one GPU, one user. There's no Vercel/cloud-backend split anymore.
   and re-check periodically.
 - Chat is request/response, not token-streamed — `api/llm.py`'s Ollama call
   is non-streaming (`stream: False`). Streaming would need that rewritten.
+  Design for this already exists in `MOBILE_APP_SPEC.md` (SSE via a new
+  `POST /chat/stream`) — additive, doesn't touch the existing `/chat`.
 - Images return as base64 JSON, not a file URL — fine for a single local
   user, would need rethinking for any multi-user/networked deployment.
+  `MOBILE_APP_SPEC.md` also designs converting `/image` to job-based (like
+  `/video`) so both support live ComfyUI-relayed progress — this one IS a
+  breaking change to the existing web flow, not yet implemented.
 - No message-list virtualization — fine until conversations get very long
   (the Web Interface Guidelines flag `>50 items` as the threshold to revisit).
 - `docker/comfyui.Dockerfile`'s base image/CUDA version and

@@ -6,6 +6,14 @@ Do not regenerate per page — extend or amend this file when the system needs t
 
 ## Changelog
 
+- **2026-08-03 — mobile nav explicitly dropped, not deferred.** A working
+  `HeaderNav.tsx` hamburger + dropdown for `< 640px` was built and verified,
+  then reverted at the user's request once a separate native `jinx-mobile`
+  app (Expo/React Native) entered scope — see AGENTS.md's "Mobile companion
+  app" section and `MOBILE_APP_SPEC.md`. Phones get the dedicated app, not a
+  squeezed desktop nav; `HeaderNav.tsx` staying `hidden sm:flex` with zero
+  mobile fallback is intentional, don't reintroduce a mobile menu here
+  without asking first.
 - **2026-08-01 — dark mode: manual toggle + true black.** Follow-up to the
   entry below: the auto-only (`prefers-color-scheme`) dark mode "looked
   hideous" and the user wanted (a) a visible way to switch themes, not just
@@ -130,7 +138,11 @@ Composed, not celebratory. Silent success everywhere, including the "reply arriv
 - The single coral accent and its highlighter-only deployment.
 - Geist Sans + Geist Mono.
 - The `.btn` / `.btn--outline` system.
-- N1a nav (wordmark, chat/image links, sign-in — genuinely 2 destinations).
+- N1a nav (wordmark, 5 links: chat/image gen/video gen/archive/settings,
+  theme toggle — no sign-in, that was removed with Discord OAuth). Desktop
+  only, no mobile fallback — phone users get the native `jinx-mobile` app
+  instead, see the changelog entry below and AGENTS.md's "Mobile companion
+  app" section.
 - Ft2 quiet single-line footer.
 - One deadpan copy aside per page, kept from the Hum pass — still the voice
   reconciliation with Jinx's actual Discord persona.
