@@ -53,6 +53,22 @@ export function sendChatMessage(userId: string, sessionId: string, message: stri
   return callBackend<ChatReply>("/chat", { user_id: userId, session_id: sessionId, message });
 }
 
+/**
+ * SSE variant of sendChatMessage — the caller (a Route Handler) streams the
+ * raw response body straight through rather than buffering it, the same
+ * pass-through pattern fetchVideoResult/fetchArchiveFile use.
+ */
+export function streamChatMessage(userId: string, sessionId: string, message: string): Promise<Response> {
+  return fetch(`${FASTAPI_URL}/chat/stream`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Internal-Secret": API_SHARED_SECRET,
+    },
+    body: JSON.stringify({ user_id: userId, session_id: sessionId, message }),
+  });
+}
+
 export interface ChatSession {
   id: string;
   title: string;

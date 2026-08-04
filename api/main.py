@@ -10,16 +10,19 @@ Run from the jinx-web repo root:
 import asyncio
 import base64
 import hashlib
+import json
 import os
+import queue
 import secrets
+import threading
 import uuid
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from api.llm import _call_local
+from api.llm import _call_local, stream_local
 
 from api import chat_store, db, image_models, models_download, settings_store, system_health, video_models
 from api.image_models import MODEL_CHOICES, generate_image
@@ -389,6 +392,68 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
     await chat_store.append_turn(req.session_id, "USER", message)
     await chat_store.append_turn(req.session_id, "CHATBOT", reply)
     return ChatResponse(reply=reply, backend=backend)
+
+
+@app.post("/chat/stream")
+async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(default=None)):
+    """SSE variant of /chat — one `data: {"token": "..."}` line per chunk,
+    closed by `data: {"done": true, "reply": "<full text>"}` or, on failure,
+    `data: {"error": "..."}`. /chat itself is untouched; this is additive for
+    clients (mobile) that want to render tokens as they arrive."""
+    _require_internal_secret(x_internal_secret)
+
+    message = req.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="empty message")
+
+    owner = await asyncio.to_thread(db.session_owner, req.session_id)
+    if owner is None or owner != req.user_id:
+        raise HTTPException(status_code=404, detail="unknown session")
+
+    history = await chat_store.recent_turns(req.session_id)
+    settings = await settings_store.get_assistant_settings()
+    system_prompt = settings_store.render_system_prompt(settings["name"], settings["system_prompt"])
+    chat_model = settings["chat_model"]
+
+    async def event_stream():
+        # stream_local blocks on network reads, so it runs in its own thread
+        # and hands chunks back across a plain queue.Queue.
+        chunks: queue.Queue = queue.Queue()
+        DONE = object()
+
+        def produce():
+            try:
+                for piece in stream_local(history, message, system_prompt, chat_model):
+                    chunks.put(piece)
+            except Exception as e:
+                chunks.put(RuntimeError(str(e)))
+            finally:
+                chunks.put(DONE)
+
+        threading.Thread(target=produce, daemon=True).start()
+
+        parts = []
+        while True:
+            item = await asyncio.to_thread(chunks.get)
+            if item is DONE:
+                break
+            if isinstance(item, Exception):
+                print(f"[api/chat/stream] local llm failed: {item}")
+                yield f"data: {json.dumps({'error': 'chat backend is down, try again in a sec'})}\n\n"
+                return
+            parts.append(item)
+            yield f"data: {json.dumps({'token': item})}\n\n"
+
+        reply = "".join(parts).strip()
+        if not reply:
+            yield f"data: {json.dumps({'error': 'chat backend is down, try again in a sec'})}\n\n"
+            return
+
+        await chat_store.append_turn(req.session_id, "USER", message)
+        await chat_store.append_turn(req.session_id, "CHATBOT", reply)
+        yield f"data: {json.dumps({'done': True, 'reply': reply})}\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
 @app.post("/image", response_model=ImageResponse)

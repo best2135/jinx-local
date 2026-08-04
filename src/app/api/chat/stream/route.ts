@@ -1,0 +1,35 @@
+import { NextResponse } from "next/server";
+
+import { LOCAL_USER_ID } from "@/lib/current-user";
+import { streamChatMessage } from "@/lib/api";
+import { requireDeviceOrLocal } from "@/lib/device-auth";
+
+export async function POST(request: Request) {
+  const denied = await requireDeviceOrLocal(request);
+  if (denied) return denied;
+
+  const { message, sessionId } = await request.json();
+  if (typeof message !== "string" || !message.trim()) {
+    return NextResponse.json({ error: "empty message" }, { status: 400 });
+  }
+  if (typeof sessionId !== "string" || !sessionId) {
+    return NextResponse.json({ error: "missing sessionId" }, { status: 400 });
+  }
+
+  const upstream = await streamChatMessage(LOCAL_USER_ID, sessionId, message.trim());
+  if (!upstream.ok || !upstream.body) {
+    const detail = await upstream.json().catch(() => ({ detail: "chat backend unreachable, try again in a sec" }));
+    return NextResponse.json(
+      { error: detail.detail ?? "chat backend unreachable, try again in a sec" },
+      { status: upstream.status || 502 },
+    );
+  }
+
+  return new Response(upstream.body, {
+    headers: {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    },
+  });
+}

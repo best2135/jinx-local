@@ -70,3 +70,91 @@ def _call_local(history_turns, latest_message, system_prompt, model):
     if not text:
         raise RuntimeError("local LLM returned an empty reply")
     return text
+
+
+def stream_local(history_turns, latest_message, system_prompt, model):
+    """Same call as _call_local, but yields text chunks as Ollama produces them
+    instead of blocking for the full reply. Blocking generator — consume it off
+    the event loop (see api/main.py's /chat/stream, which runs it in a thread).
+
+    Strips <think>...</think> spans the same way _call_local's regex does, but
+    incrementally: `_pending` holds text that might be the start of a "<think>"
+    tag until enough of it has arrived to tell either way.
+    """
+    global _local_think_supported
+    payload = {
+        "model": model,
+        "messages": _chat_messages(history_turns, latest_message, system_prompt),
+        "stream": True,
+        "options": {"temperature": 0.9, "num_predict": 400},
+    }
+    if _local_think_supported:
+        payload["think"] = False
+
+    def _open(body):
+        req = urllib.request.Request(
+            f"{LOCAL_LLM_URL.rstrip('/')}/api/chat",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        return urllib.request.urlopen(req, timeout=LOCAL_LLM_TIMEOUT)
+
+    try:
+        resp = _open(payload)
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")
+        if not (_local_think_supported and e.code == 400 and "think" in detail.lower()):
+            raise
+        _local_think_supported = False
+        payload.pop("think", None)
+        resp = _open(payload)
+
+    in_think = False
+    held = ""
+    with resp:
+        for raw_line in resp:
+            line = raw_line.strip()
+            if not line:
+                continue
+            chunk = json.loads(line)
+            if chunk.get("done"):
+                break
+            content = (chunk.get("message") or {}).get("content") or ""
+            if not content:
+                continue
+
+            held += content
+            emit = ""
+            while True:
+                if in_think:
+                    end = held.find("</think>")
+                    if end == -1:
+                        held = ""
+                        break
+                    held = held[end + len("</think>") :]
+                    in_think = False
+                    continue
+                start = held.find("<think>")
+                if start == -1:
+                    break
+                emit += held[:start]
+                held = held[start + len("<think>") :]
+                in_think = True
+
+            if not in_think and held:
+                # Hold back a tail that could still turn into "<think>" once more
+                # content arrives, so we never emit half a tag.
+                safe_len = len(held)
+                for i in range(1, min(len(held), len("<think>")) + 1):
+                    if "<think>".startswith(held[-i:]):
+                        safe_len = len(held) - i
+                        break
+                emit += held[:safe_len]
+                held = held[safe_len:]
+
+            if emit:
+                yield emit
+
+    if not in_think and held:
+        yield held
