@@ -2,8 +2,12 @@ import { NextResponse } from "next/server";
 
 import { LOCAL_USER_ID } from "@/lib/current-user";
 import { BackendError, deleteArchiveItem } from "@/lib/api";
+import { requireDeviceOrLocal } from "@/lib/device-auth";
 
-export async function DELETE(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const denied = await requireDeviceOrLocal(request);
+  if (denied) return denied;
+
   const { id } = await params;
 
   try {
