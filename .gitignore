@@ -44,3 +44,6 @@ next-env.d.ts
 /api/data/
 /api/.venv/
 **/__pycache__/
+
+# Claude Code — personal/local permission approvals, not shared project config
+.claude/settings.local.json
