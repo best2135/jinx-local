@@ -294,6 +294,29 @@ the source of truth if these ever drift and regenerate rather than hand-edit):
   1.4–1.6 stroke weight, always monochrome, circular `paper-2` badge
   background when used as a status/avatar marker.
 
+## Implementation status
+
+- **(a) Chat streaming — done.** `POST /chat/stream` (SSE) exists in
+  `api/main.py` (`stream_local` in `api/llm.py`), proxied at
+  `src/app/api/chat/stream/route.ts`, consumed on mobile via `expo/fetch` in
+  `src/api.ts`'s `streamMessage` (falls back to the non-streaming `sendMessage`
+  on `Platform.OS === "web"`, since `expo/fetch` doesn't support web). The
+  existing `POST /chat` is unchanged, exactly as designed above.
+- **(b) Job-based image gen + progress relay — not started.** Still exactly as
+  designed below; this is the breaking-change piece (existing `/image`
+  endpoint + `GenerationProvider.tsx`), deliberately not bundled with (a).
+- **(c) System Health, (d) Device pairing — done**, both as designed.
+- **Beyond this spec's original Step 2 UX flows**: an **Archive tab**
+  (browse/view/delete past generations, reusing the already-existing
+  `GET/DELETE /api/archive/**` endpoints — no backend changes) and a
+  **Settings tab** (dark-mode override, read-only assistant/chat-model
+  mirror, self-service "forget this device") were added later. Neither was
+  in the original UX flow list below; both were scoped deliberately narrow
+  to avoid re-litigating the device-management-stays-web-only and
+  chat-model-is-global decisions made elsewhere in this doc — the mobile
+  Settings tab does not let you edit assistant config or manage other
+  devices, only itself.
+
 ## Flagged issues to resolve before/during implementation
 
 1. **`hf_token` is returned in plaintext on every `GET /settings` today.**

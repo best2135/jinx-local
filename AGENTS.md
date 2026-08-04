@@ -148,20 +148,40 @@ Revocation lives in the same Settings section.
 **What's implemented today**: pairing/device management (both repos), a
 read-only `GET /api/system/health` (GPU/VRAM/temp via `nvidia-smi`,
 container reachability, no restart/control actions — deliberately, see
-`MOBILE_APP_SPEC.md`'s scope decisions), and mobile screens for chat
-(against the existing non-streaming `/chat`) and image/video generation
-(against the existing synchronous-image / job-based-video endpoints, same
-as the web app today).
+`MOBILE_APP_SPEC.md`'s scope decisions), SSE chat token streaming
+(`POST /chat/stream` in `api/main.py`/`api/llm.py`'s `stream_local`,
+proxied at `src/app/api/chat/stream/route.ts`, consumed on mobile via
+`expo/fetch` — not the RN built-in `fetch`, which can't stream a response
+body — in `src/api.ts`'s `streamMessage`), and mobile screens for chat,
+image/video generation (against the existing synchronous-image /
+job-based-video endpoints, same as the web app today), a generation
+**archive tab** (reusing the existing `GET /api/archive` and
+`GET/DELETE /api/archive/[id]` endpoints — no backend changes needed, this
+client-side plumbing had been sitting unused in `src/api.ts` since pairing
+was first built), and a **settings tab** (read-only assistant name/chat
+model mirror, a manual dark-mode override persisted in `SecureStore`, and a
+self-service "forget this device" action — deliberately *not* a clone of
+the web Settings page's editable model-management/paired-devices-admin
+sections, which stay web-only per `MOBILE_APP_SPEC.md`'s scope decisions).
+The existing non-streaming `POST /chat` is untouched and still used by the
+web app and by mobile on `Platform.OS === "web"` (`expo/fetch` isn't
+supported there).
 
-**What's deferred, not forgotten**: SSE chat token streaming and converting
-image generation to job-based-with-live-progress (relaying ComfyUI's native
-`ws://.../ws?clientId=` progress events) are both fully designed in
-`MOBILE_APP_SPEC.md` but intentionally not implemented yet — the image
-change in particular is a breaking change to the existing web `/image`
-endpoint and `GenerationProvider.tsx`'s flow, done as a deliberate follow-up
-rather than risking it in the same pass as everything else. If you're asked
-to add either, the spec already has the exact endpoint shapes worked out —
-don't re-derive them from scratch.
+**Bug caught while wiring the archive tab**: `DELETE /api/archive/[id]`
+(`src/app/api/archive/[id]/route.ts`) was missing the `requireDeviceOrLocal`
+guard every sibling archive route has — it was fully unauthenticated at the
+Next.js layer. Fixed to match; worth knowing in case a similar route gets
+added later and the guard gets forgotten again.
+
+**What's deferred, not forgotten**: converting image generation to
+job-based-with-live-progress (relaying ComfyUI's native
+`ws://.../ws?clientId=` progress events) is fully designed in
+`MOBILE_APP_SPEC.md` but intentionally not implemented yet — it's a
+breaking change to the existing web `/image` endpoint and
+`GenerationProvider.tsx`'s flow, done as a deliberate follow-up rather than
+risking it in the same pass as everything else. If you're asked to add it,
+the spec already has the exact endpoint shapes worked out — don't re-derive
+them from scratch.
 
 **Side effects of this work worth knowing about**: `src/app/api/video/result/[jobId]/route.ts`
 and `src/app/api/archive/[id]/file/route.ts` now forward the `Range` header
@@ -169,6 +189,18 @@ and the real upstream status (200/206/416) instead of hardcoding 200 — this
 was a pre-existing proxy bug (FastAPI's `FileResponse` already supported
 Range; the Next.js layer just wasn't passing it through) that silently broke
 video seeking/scrubbing in the *existing web app* too, not just mobile.
+
+**Tooling for mobile work in this repo**: a `mobile-qa` subagent
+(`.claude/agents/mobile-qa.md`) encodes on-device Android verification
+knowledge that's expensive to re-derive — a 16KB-page AVD system image trap
+that segfaults Expo Go, a stale-Metro-LAN-IP trap fixed via
+`adb reverse tcp:8081 tcp:8081` + `exp://127.0.0.1:8081`, and how to tell
+Expo Go's own false-crash OTA-checker race apart from a real native crash in
+logcat. Reach for it instead of rediscovering these by trial and error. A
+`PostToolUse` hook (`.claude/settings.json` + `.claude/hooks/mobile-typecheck.js`)
+also runs `npx tsc --noEmit` in jinx-mobile automatically and **blocks**
+after any edit to a jinx-mobile file — this is enforced, not just a
+convention to remember.
 
 ## Design system
 
@@ -325,10 +357,11 @@ one GPU, one user. There's no Vercel/cloud-backend split anymore.
 - `npm audit` flags vulnerabilities, mostly transitive eslint-toolchain deps
   (ReDoS-class, dev-only) plus `next`→`sharp`/`postcss`. Run `npm audit fix`
   and re-check periodically.
-- Chat is request/response, not token-streamed — `api/llm.py`'s Ollama call
-  is non-streaming (`stream: False`). Streaming would need that rewritten.
-  Design for this already exists in `MOBILE_APP_SPEC.md` (SSE via a new
-  `POST /chat/stream`) — additive, doesn't touch the existing `/chat`.
+- The original `POST /chat` is still request/response, not token-streamed —
+  that's unchanged and stays that way. A streaming sibling now exists
+  alongside it: `POST /chat/stream` (SSE, `api/llm.py`'s `stream_local`),
+  additive and used by mobile (and by mobile-on-web as a non-streaming
+  fallback via the original `/chat`).
 - Images return as base64 JSON, not a file URL — fine for a single local
   user, would need rethinking for any multi-user/networked deployment.
   `MOBILE_APP_SPEC.md` also designs converting `/image` to job-based (like
