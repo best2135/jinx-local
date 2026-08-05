@@ -315,7 +315,24 @@ the source of truth if these ever drift and regenerate rather than hand-edit):
   to avoid re-litigating the device-management-stays-web-only and
   chat-model-is-global decisions made elsewhere in this doc — the mobile
   Settings tab does not let you edit assistant config or manage other
-  devices, only itself.
+  devices, only itself. A **multi-session chat sheet** was also added —
+  list/switch/create/delete conversations from a slide-up sheet off the
+  Chat header, wired to session endpoints `src/api.ts` already had unused.
+  The original Chat UX flow above described only a single active session's
+  title in the header; this extends it to match the web app's session
+  sidebar rather than replacing anything designed there.
+- **First installable release APK — built and manually verified.** Not just
+  Expo Go / a dev client: `expo run:android --variant release` in
+  jinx-mobile now produces a real APK, installed and confirmed working
+  against this machine's own Ollama/ComfyUI stack. Getting there required
+  fixing an "Unmatched Route" crash (both `app/index.tsx` and
+  `app/pairing.tsx` redirected to the bare `/(tabs)` group path instead of
+  a concrete leaf screen — see jinx-web's `AGENTS.md` and
+  `.claude/agents/mobile-qa.md` for the fix and the general trap it
+  represents) and adding release-build config that a dev-client-only
+  workflow never exercised: Android camera/audio permissions, a fixed
+  package id, and a cleartext-HTTP config plugin (`app.json`,
+  `plugins/withCleartextTraffic.js`).
 
 ## Flagged issues to resolve before/during implementation
 

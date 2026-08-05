@@ -152,7 +152,10 @@ container reachability, no restart/control actions — deliberately, see
 (`POST /chat/stream` in `api/main.py`/`api/llm.py`'s `stream_local`,
 proxied at `src/app/api/chat/stream/route.ts`, consumed on mobile via
 `expo/fetch` — not the RN built-in `fetch`, which can't stream a response
-body — in `src/api.ts`'s `streamMessage`), and mobile screens for chat,
+body — in `src/api.ts`'s `streamMessage`), and mobile screens for chat
+(including a multi-session sheet — list/switch/create/delete conversations,
+mirroring the web app's session sidebar, wired to session endpoints that
+had been sitting unused in `src/api.ts` since pairing was first built),
 image/video generation (against the existing synchronous-image /
 job-based-video endpoints, same as the web app today), a generation
 **archive tab** (reusing the existing `GET /api/archive` and
@@ -165,13 +168,26 @@ the web Settings page's editable model-management/paired-devices-admin
 sections, which stay web-only per `MOBILE_APP_SPEC.md`'s scope decisions).
 The existing non-streaming `POST /chat` is untouched and still used by the
 web app and by mobile on `Platform.OS === "web"` (`expo/fetch` isn't
-supported there).
+supported there). A real installable release APK (`npm run android` in
+jinx-mobile, now `expo run:android --variant release`) has also been built,
+installed, and manually verified against this machine's own Ollama/ComfyUI
+stack — not just run through Expo Go/a dev client.
 
 **Bug caught while wiring the archive tab**: `DELETE /api/archive/[id]`
 (`src/app/api/archive/[id]/route.ts`) was missing the `requireDeviceOrLocal`
 guard every sibling archive route has — it was fully unauthenticated at the
 Next.js layer. Fixed to match; worth knowing in case a similar route gets
 added later and the guard gets forgotten again.
+
+**Bug caught while shipping the first release APK**: `app/index.tsx` and
+`app/pairing.tsx` in jinx-mobile both redirected to the bare `/(tabs)`
+route-group path instead of a concrete leaf screen (`/(tabs)/chat`) — a
+group segment has no file behind it (no `app/(tabs)/index.tsx`), so
+expo-router couldn't resolve it, producing "Unmatched Route" immediately on
+cold launch with a stored pairing, or right after pairing completed live.
+Confirmed and fixed with real on-device evidence (reproduced via logcat,
+not just reasoned about), not a guess — see `mobile-qa.md`'s trap list for
+the general pattern (never redirect to a bare route-group path).
 
 **What's deferred, not forgotten**: converting image generation to
 job-based-with-live-progress (relaying ComfyUI's native
