@@ -22,6 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
+from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
 from api.llm import _call_local, stream_local
 
 from api import chat_store, db, image_models, models_download, settings_store, system_health, video_models
@@ -55,12 +56,30 @@ class ChatRequest(BaseModel):
     session_id: str
     message: str
     context: str | None = None
+    allow_image_generation: bool = False
+    image_model: str | None = None
+
+
+class ChatAttachment(BaseModel):
+    kind: str
+    generation_id: str
+    prompt: str
+    model: str
+
+
+class ChatImageResponse(BaseModel):
+    generation_id: str
+    prompt: str
+    model: str
+    image_base64: str
 
 
 class ChatResponse(BaseModel):
     reply: str
     backend: str
     model: str
+    image: ChatImageResponse | None = None
+    image_error: str | None = None
 
 
 class ImageRequest(BaseModel):
@@ -170,6 +189,7 @@ class MessageInfo(BaseModel):
     role: str
     message: str
     created_at: str
+    attachment: ChatAttachment | None = None
 
 
 class MessagesResponse(BaseModel):
@@ -285,6 +305,39 @@ async def _resolve_installed_chat_model(tag: str) -> str:
     if canonical is None:
         raise HTTPException(status_code=400, detail=f"chat model '{candidate}' is not installed")
     return canonical
+
+
+async def _select_installed_image_model(candidate: str | None) -> str | None:
+    """Return the requested image model or the first installed fallback."""
+
+    requested = (candidate or "").strip()
+    try:
+        models = await asyncio.to_thread(models_download.list_models, "image")
+    except Exception as exc:
+        print(f"[api/chat] image model registry unavailable: {exc}")
+        return None
+    installed = [model["key"] for model in models if model.get("installed")]
+    if requested:
+        if requested not in MODEL_CHOICES:
+            return None
+        return requested if requested in installed else None
+    return installed[0] if installed else None
+
+
+async def _render_chat_image(user_id: str, prompt: str, model: str) -> tuple[ChatImageResponse, ChatAttachment]:
+    data, _backend = await asyncio.to_thread(generate_image, prompt, model)
+    file_name = f"{uuid.uuid4().hex}.png"
+    image_models.IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+    (image_models.IMAGE_DIR / file_name).write_bytes(data)
+    generation_id = await asyncio.to_thread(db.record_generation, user_id, "image", model, prompt, file_name)
+    attachment = ChatAttachment(kind="image", generation_id=generation_id, prompt=prompt, model=model)
+    response = ChatImageResponse(
+        generation_id=generation_id,
+        prompt=prompt,
+        model=model,
+        image_base64=base64.b64encode(data).decode("ascii"),
+    )
+    return response, attachment
 
 
 @app.get("/health")
@@ -493,6 +546,8 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
     system_prompt = settings_store.render_system_prompt(
         settings["name"], settings["system_prompt"], req.context or ""
     )
+    if req.allow_image_generation:
+        system_prompt = add_image_tool_instructions(system_prompt)
     chat_model = session["model"] or settings["chat_model"]
 
     try:
@@ -504,18 +559,44 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
     if not reply:
         raise HTTPException(status_code=502, detail="chat backend is down, try again in a sec")
 
+    visible_reply, image_prompt = extract_image_prompt(reply) if req.allow_image_generation else (reply, None)
+    image_response = None
+    image_attachment = None
+    image_error = None
+    if image_prompt:
+        image_model = await _select_installed_image_model(req.image_model)
+        if image_model is None:
+            image_error = "No installed image model is available. Download one in Settings to render scenes."
+        else:
+            try:
+                image_response, image_attachment = await _render_chat_image(req.user_id, image_prompt, image_model)
+            except TimeoutError:
+                image_error = "The local image render timed out; the roleplay reply was saved without an image."
+            except Exception as exc:
+                print(f"[api/chat] local image render failed: {exc}")
+                image_error = "The local image model could not render this scene; the roleplay reply was saved."
+
+    visible_reply = visible_reply or "I rendered the moment."
+
     backend = f"local:{chat_model}"
     await chat_store.append_turn(req.session_id, "USER", message)
-    await chat_store.append_turn(req.session_id, "CHATBOT", reply)
-    return ChatResponse(reply=reply, backend=backend, model=chat_model)
+    await chat_store.append_turn(req.session_id, "CHATBOT", visible_reply, image_attachment.model_dump() if image_attachment else None)
+    return ChatResponse(
+        reply=visible_reply,
+        backend=backend,
+        model=chat_model,
+        image=image_response,
+        image_error=image_error,
+    )
 
 
 @app.post("/chat/stream")
 async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(default=None)):
     """SSE variant of /chat — one `data: {"token": "..."}` line per chunk,
     closed by `data: {"done": true, "reply": "<full text>", "model": "<tag>"}` or, on failure,
-    `data: {"error": "..."}`. The /chat request shape remains untouched; this
-    endpoint is additive for clients (mobile) that render tokens as they arrive."""
+    `data: {"error": "..."}`. Visual mode is additive: it buffers the model
+    reply so the private image directive is never streamed to the client, then
+    includes the rendered image on the final `done` event."""
     _require_internal_secret(x_internal_secret)
 
     message = req.message.strip()
@@ -533,6 +614,8 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
     system_prompt = settings_store.render_system_prompt(
         settings["name"], settings["system_prompt"], req.context or ""
     )
+    if req.allow_image_generation:
+        system_prompt = add_image_tool_instructions(system_prompt)
     chat_model = session["model"] or settings["chat_model"]
 
     async def event_stream():
@@ -562,16 +645,45 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
                 yield f"data: {json.dumps({'error': 'chat backend is down, try again in a sec'})}\n\n"
                 return
             parts.append(item)
-            yield f"data: {json.dumps({'token': item})}\n\n"
+            if not req.allow_image_generation:
+                yield f"data: {json.dumps({'token': item})}\n\n"
 
-        reply = "".join(parts).strip()
-        if not reply:
+        reply, image_prompt = extract_image_prompt("".join(parts).strip()) if req.allow_image_generation else ("".join(parts).strip(), None)
+        if not reply and not image_prompt:
             yield f"data: {json.dumps({'error': 'chat backend is down, try again in a sec'})}\n\n"
             return
 
+        image_response = None
+        image_attachment = None
+        image_error = None
+        if image_prompt:
+            image_model = await _select_installed_image_model(req.image_model)
+            if image_model is None:
+                image_error = "No installed image model is available. Download one in Settings to render scenes."
+            else:
+                try:
+                    image_response, image_attachment = await _render_chat_image(req.user_id, image_prompt, image_model)
+                except TimeoutError:
+                    image_error = "The local image render timed out; the roleplay reply was saved without an image."
+                except Exception as exc:
+                    print(f"[api/chat/stream] local image render failed: {exc}")
+                    image_error = "The local image model could not render this scene; the roleplay reply was saved."
+
+        reply = reply or "I rendered the moment."
+
         await chat_store.append_turn(req.session_id, "USER", message)
-        await chat_store.append_turn(req.session_id, "CHATBOT", reply)
-        yield f"data: {json.dumps({'done': True, 'reply': reply, 'model': chat_model})}\n\n"
+        await chat_store.append_turn(
+            req.session_id,
+            "CHATBOT",
+            reply,
+            image_attachment.model_dump() if image_attachment else None,
+        )
+        done_payload = {"done": True, "reply": reply, "model": chat_model}
+        if image_response is not None:
+            done_payload["image"] = image_response.model_dump()
+        if image_error:
+            done_payload["image_error"] = image_error
+        yield f"data: {json.dumps(done_payload)}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 

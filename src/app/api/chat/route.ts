@@ -8,7 +8,7 @@ export async function POST(request: Request) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
 
-  const { message, sessionId, context } = await request.json();
+  const { message, sessionId, context, allowImageGeneration, imageModel } = await request.json();
   if (typeof message !== "string" || !message.trim()) {
     return NextResponse.json({ error: "empty message" }, { status: 400 });
   }
@@ -18,9 +18,18 @@ export async function POST(request: Request) {
   if (context !== undefined && typeof context !== "string") {
     return NextResponse.json({ error: "context must be a string" }, { status: 400 });
   }
+  if (allowImageGeneration !== undefined && typeof allowImageGeneration !== "boolean") {
+    return NextResponse.json({ error: "allowImageGeneration must be a boolean" }, { status: 400 });
+  }
+  if (imageModel !== undefined && (typeof imageModel !== "string" || imageModel.length > 160)) {
+    return NextResponse.json({ error: "imageModel must be a short string" }, { status: 400 });
+  }
 
   try {
-    const result = await sendChatMessage(LOCAL_USER_ID, sessionId, message.trim(), context?.slice(0, 8000));
+    const result = await sendChatMessage(LOCAL_USER_ID, sessionId, message.trim(), context?.slice(0, 8000), {
+      allowImageGeneration,
+      imageModel: imageModel?.trim() || undefined,
+    });
     return NextResponse.json(result);
   } catch (err) {
     if (err instanceof BackendError) {

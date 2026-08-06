@@ -5,6 +5,7 @@ import urllib.request
 import urllib.error
 
 from api.config import LOCAL_LLM_URL, LOCAL_LLM_TIMEOUT
+from api.chat_visuals import attachment_context
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 
@@ -31,7 +32,10 @@ def _chat_messages(history_turns, latest_message, system_prompt):
     messages = [{"role": "system", "content": system_prompt}]
     for turn in history_turns[-20:]:
         role = "user" if turn["role"] == "USER" else "assistant"
-        messages.append({"role": role, "content": turn["message"]})
+        content = turn["message"]
+        if role == "assistant":
+            content = f"{content}{attachment_context(turn.get('attachment'))}"
+        messages.append({"role": role, "content": content})
     messages.append({"role": "user", "content": latest_message})
     return messages
 

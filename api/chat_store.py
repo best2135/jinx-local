@@ -38,8 +38,8 @@ async def recent_turns(session_id: str) -> list[dict]:
     return await asyncio.to_thread(db.recent_turns, session_id, HISTORY_SENT_TO_MODEL)
 
 
-async def append_turn(session_id: str, role: str, message: str):
-    await asyncio.to_thread(db.append_turn, session_id, role, message)
+async def append_turn(session_id: str, role: str, message: str, attachment: dict | None = None):
+    await asyncio.to_thread(db.append_turn, session_id, role, message, attachment)
 
 
 async def delete_session(session_id: str, user_id: str) -> bool:

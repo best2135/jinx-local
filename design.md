@@ -6,6 +6,11 @@ Do not regenerate per page — extend or amend this file when the system needs t
 
 ## Changelog
 
+- **2026-08-07 - roleplay scene images.** Chat can now keep an optional local
+  image model beside the conversation model. The control stays inside the
+  existing quiet composer language: a small `visuals` toggle reveals the same
+  installed-model picker used by the generation workbenches, and rendered
+  scenes appear as restrained inline attachments rather than a separate feed.
 - **2026-08-07 - monochrome fallback.** The user asked to return to the
   original black-and-white Jinx surface. The active palette is now the
   original near-black/white system with a restrained coral highlight for

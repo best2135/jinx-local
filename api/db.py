@@ -10,6 +10,7 @@ own threading.Thread, and sqlite3 connections aren't safe to share across
 threads without extra care, so a fresh connection per call sidesteps that
 entirely at negligible cost for this write volume.
 """
+import json
 import sqlite3
 import time
 import uuid
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   session_id TEXT NOT NULL REFERENCES chat_sessions(id),
   role TEXT NOT NULL,
   message TEXT NOT NULL,
+  attachment TEXT,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS generations (
@@ -84,6 +86,9 @@ def init_db():
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(chat_sessions)")}
         if "model" not in columns:
             conn.execute("ALTER TABLE chat_sessions ADD COLUMN model TEXT")
+        message_columns = {row["name"] for row in conn.execute("PRAGMA table_info(chat_messages)")}
+        if "attachment" not in message_columns:
+            conn.execute("ALTER TABLE chat_messages ADD COLUMN attachment TEXT")
 
 
 def _now() -> str:
@@ -170,32 +175,57 @@ def session_owner(session_id: str) -> str | None:
         return _session_owner(conn, session_id)
 
 
+def _decode_attachment(value: str | None) -> dict | None:
+    if not value:
+        return None
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 def get_messages(session_id: str, user_id: str) -> list[dict] | None:
     with _connect() as conn:
         if _session_owner(conn, session_id) != user_id:
             return None
         rows = conn.execute(
-            "SELECT role, message, created_at FROM chat_messages WHERE session_id = ? ORDER BY id ASC",
+            "SELECT role, message, attachment, created_at FROM chat_messages WHERE session_id = ? ORDER BY id ASC",
             (session_id,),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [
+        {
+            "role": row["role"],
+            "message": row["message"],
+            "attachment": _decode_attachment(row["attachment"]),
+            "created_at": row["created_at"],
+        }
+        for row in rows
+    ]
 
 
 def recent_turns(session_id: str, limit: int) -> list[dict]:
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT role, message FROM chat_messages WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+            "SELECT role, message, attachment FROM chat_messages WHERE session_id = ? ORDER BY id DESC LIMIT ?",
             (session_id, limit),
         ).fetchall()
-    return [{"role": r["role"], "message": r["message"]} for r in reversed(rows)]
+    return [
+        {
+            "role": row["role"],
+            "message": row["message"],
+            "attachment": _decode_attachment(row["attachment"]),
+        }
+        for row in reversed(rows)
+    ]
 
 
-def append_turn(session_id: str, role: str, message: str):
+def append_turn(session_id: str, role: str, message: str, attachment: dict | None = None):
     now = _now()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO chat_messages (session_id, role, message, created_at) VALUES (?, ?, ?, ?)",
-            (session_id, role, message, now),
+            "INSERT INTO chat_messages (session_id, role, message, attachment, created_at) VALUES (?, ?, ?, ?, ?)",
+            (session_id, role, message, json.dumps(attachment, separators=(",", ":")) if attachment else None, now),
         )
         if role == "USER":
             first_user_turn = conn.execute(
@@ -238,7 +268,7 @@ def branch_session(
             return None
 
         rows = conn.execute(
-            "SELECT role, message, created_at FROM chat_messages WHERE session_id = ? ORDER BY id ASC",
+            "SELECT role, message, attachment, created_at FROM chat_messages WHERE session_id = ? ORDER BY id ASC",
             (session_id,),
         ).fetchall()
         if message_index is not None:
@@ -254,8 +284,17 @@ def branch_session(
             (new_id, user_id, branch_title[:120], effective_model, now, now),
         )
         conn.executemany(
-            "INSERT INTO chat_messages (session_id, role, message, created_at) VALUES (?, ?, ?, ?)",
-            [(new_id, row["role"], row["message"], row["created_at"]) for row in rows],
+            "INSERT INTO chat_messages (session_id, role, message, attachment, created_at) VALUES (?, ?, ?, ?, ?)",
+            [
+                (
+                    new_id,
+                    row["role"],
+                    row["message"],
+                    row["attachment"],
+                    row["created_at"],
+                )
+                for row in rows
+            ],
         )
     return {
         "id": new_id,

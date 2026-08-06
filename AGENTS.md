@@ -183,6 +183,17 @@ not yet expose its own selector. Until that follow-up lands, mobile's model
 label should be treated as the Settings default, not authoritative provenance
 for the active conversation.
 
+When the Chat composer has an installed image model, its optional `visuals`
+mode lets the local chat model render a roleplay scene through a private
+`<image_prompt>...</image_prompt>` directive. FastAPI strips that directive
+from the visible reply, renders through the same local ComfyUI image pipeline,
+records the PNG in the generation archive, and stores a compact attachment
+reference on the assistant message. The web client shows the result inline and
+reloads it from `/api/archive/{id}/file`; the attachment prompt is also fed
+back into later local-Ollama turns so the visual state remains part of the
+roleplay. The stream endpoint accepts the same fields additively; mobile's
+existing client remains compatible and does not expose the visual toggle.
+
 **Bug caught while wiring the archive tab**: `DELETE /api/archive/[id]`
 (`src/app/api/archive/[id]/route.ts`) was missing the `requireDeviceOrLocal`
 guard every sibling archive route has — it was fully unauthenticated at the

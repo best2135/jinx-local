@@ -60,6 +60,27 @@ export interface ChatReply {
   reply: string;
   backend: string;
   model?: string;
+  image?: ChatImageResult | null;
+  image_error?: string | null;
+}
+
+export interface ChatImageResult {
+  generation_id: string;
+  prompt: string;
+  model: string;
+  image_base64: string;
+}
+
+export interface ChatAttachment {
+  kind: "image";
+  generation_id: string;
+  prompt: string;
+  model: string;
+}
+
+export interface ChatRequestOptions {
+  allowImageGeneration?: boolean;
+  imageModel?: string;
 }
 
 export function sendChatMessage(
@@ -67,12 +88,15 @@ export function sendChatMessage(
   sessionId: string,
   message: string,
   context?: string,
+  options: ChatRequestOptions = {},
 ): Promise<ChatReply> {
   return callBackend<ChatReply>("/chat", {
     user_id: userId,
     session_id: sessionId,
     message,
     ...(context ? { context } : {}),
+    ...(options.allowImageGeneration ? { allow_image_generation: true } : {}),
+    ...(options.imageModel ? { image_model: options.imageModel } : {}),
   });
 }
 
@@ -86,6 +110,7 @@ export function streamChatMessage(
   sessionId: string,
   message: string,
   context?: string,
+  options: ChatRequestOptions = {},
 ): Promise<Response> {
   return fetch(`${FASTAPI_URL}/chat/stream`, {
     method: "POST",
@@ -98,6 +123,8 @@ export function streamChatMessage(
       session_id: sessionId,
       message,
       ...(context ? { context } : {}),
+      ...(options.allowImageGeneration ? { allow_image_generation: true } : {}),
+      ...(options.imageModel ? { image_model: options.imageModel } : {}),
     }),
   });
 }
@@ -124,6 +151,7 @@ export interface ChatMessage {
   role: string;
   message: string;
   created_at: string;
+  attachment?: ChatAttachment | null;
 }
 
 export function getSessionMessages(
