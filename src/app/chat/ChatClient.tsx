@@ -5,14 +5,19 @@ import { startTransition, useEffect, useMemo, useRef, useState, ViewTransition }
 import { ChatModelPicker } from "@/components/ChatModelPicker";
 import { CharacterContextPanel, type ContextTab, type LoreEntry } from "@/components/CharacterContextPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ModelPicker } from "@/components/ModelPicker";
 import { Logomark } from "@/components/Logomark";
-import type { ModelInfo } from "@/lib/api";
+import type { ChatAttachment, ModelInfo } from "@/lib/api";
+
+type InlineImageAttachment = ChatAttachment & { image_base64?: string };
 
 interface Message {
   id: string;
   role: "user" | "assistant";
   text: string;
   time: string;
+  attachment?: InlineImageAttachment;
+  imageError?: string;
 }
 
 interface SessionSummary {
@@ -26,6 +31,7 @@ interface SessionMessage {
   role: string;
   message: string;
   created_at: string;
+  attachment?: unknown;
 }
 
 const SUGGESTIONS = [
@@ -35,6 +41,7 @@ const SUGGESTIONS = [
 ];
 
 const CONTEXT_STORAGE_KEY = "jinx.chat-context.v1";
+const VISUALS_STORAGE_KEY = "jinx.chat-visuals.v1";
 
 interface StoredContext {
   persona?: unknown;
@@ -75,6 +82,29 @@ function isAbortError(error: unknown) {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
+function parseImageAttachment(value: unknown): InlineImageAttachment | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const candidate = value as Partial<InlineImageAttachment>;
+  if (
+    candidate.kind !== "image" ||
+    typeof candidate.generation_id !== "string" ||
+    !candidate.generation_id ||
+    typeof candidate.prompt !== "string" ||
+    typeof candidate.model !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "image",
+    generation_id: candidate.generation_id,
+    prompt: candidate.prompt,
+    model: candidate.model,
+    ...(typeof candidate.image_base64 === "string" && candidate.image_base64
+      ? { image_base64: candidate.image_base64 }
+      : {}),
+  };
+}
+
 interface ChatClientProps {
   userName: string;
   assistantName: string;
@@ -82,6 +112,9 @@ interface ChatClientProps {
   initialModels: ModelInfo[];
   defaultModel: string;
   modelsError: string | null;
+  initialImageModels: ModelInfo[];
+  defaultImageModel: string;
+  imageModelsError: string | null;
 }
 
 export function ChatClient({
@@ -91,6 +124,9 @@ export function ChatClient({
   initialModels,
   defaultModel,
   modelsError,
+  initialImageModels,
+  defaultImageModel,
+  imageModelsError,
 }: ChatClientProps) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -106,6 +142,9 @@ export function ChatClient({
   const [error, setError] = useState<string | null>(null);
   const [backend, setBackend] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState(defaultModel);
+  const [imageModel, setImageModel] = useState(defaultImageModel);
+  const [visualsEnabled, setVisualsEnabled] = useState(false);
+  const [visualsHydrated, setVisualsHydrated] = useState(false);
   const [modelUpdatePending, setModelUpdatePending] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
   const [contextOpen, setContextOpen] = useState(false);
@@ -123,6 +162,8 @@ export function ChatClient({
   const sessionsRequestIdRef = useRef(0);
   const sessionsAbortRef = useRef<AbortController | null>(null);
   const modelUpdateInFlightRef = useRef(false);
+
+  const hasInstalledImageModel = initialImageModels.some((model) => model.installed);
 
   const contextPrompt = useMemo(() => {
     const sections = [
@@ -200,6 +241,34 @@ export function ChatClient({
       // Local persistence is a convenience; a full storage bucket must not break chat.
     }
   }, [contextHydrated, lore, memories, persona]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let enabled = hasInstalledImageModel;
+    try {
+      const stored = window.localStorage.getItem(VISUALS_STORAGE_KEY);
+      if (stored === "1" || stored === "0") enabled = stored === "1";
+    } catch {
+      // Visual preferences are optional; default to the capability the server exposed.
+    }
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setVisualsEnabled(enabled && hasInstalledImageModel);
+      setVisualsHydrated(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasInstalledImageModel]);
+
+  useEffect(() => {
+    if (!visualsHydrated) return;
+    try {
+      window.localStorage.setItem(VISUALS_STORAGE_KEY, visualsEnabled ? "1" : "0");
+    } catch {
+      // Local persistence is a convenience; blocked storage must not break chat.
+    }
+  }, [visualsEnabled, visualsHydrated]);
 
   function nextId() {
     idRef.current += 1;
@@ -344,6 +413,7 @@ export function ChatClient({
             role: message.role === "USER" ? "user" : "assistant",
             text: message.message,
             time: timestamp(message.created_at),
+            attachment: parseImageAttachment(message.attachment),
           })),
         );
       });
@@ -572,6 +642,9 @@ export function ChatClient({
           message: trimmed,
           sessionId,
           ...(contextPrompt ? { context: contextPrompt } : {}),
+          ...(visualsEnabled && imageModel
+            ? { allowImageGeneration: true, imageModel }
+            : {}),
         }),
       });
       const data = await readJson(res);
@@ -584,6 +657,11 @@ export function ChatClient({
         role: "assistant",
         text: data.reply,
         time: timestamp(),
+        attachment:
+          data.image && typeof data.image === "object"
+            ? parseImageAttachment({ kind: "image", ...(data.image as Record<string, unknown>) })
+            : undefined,
+        imageError: typeof data.image_error === "string" ? data.image_error : undefined,
       };
       const responseModel = typeof data.model === "string" && data.model ? data.model : null;
       startTransition(() => {
@@ -774,17 +852,39 @@ export function ChatClient({
                   <span className="mono-label block">
                     {m.role === "user" ? userName : safeAssistantName} · {m.time}
                   </span>
-                  <p
-                    className={
-                      m.role === "user"
-                        ? "rounded-2xl rounded-tr-sm bg-ink px-4 py-3 text-[15px] leading-relaxed text-paper text-pretty break-words"
-                        : "rounded-2xl rounded-tl-sm border border-rule bg-paper-2 px-4 py-3 text-[15px] leading-relaxed text-pretty break-words font-reply"
-                    }
-                  >
-                    {m.text}
-                  </p>
+                  {m.text && (
+                    <p
+                      className={
+                        m.role === "user"
+                          ? "rounded-2xl rounded-tr-sm bg-ink px-4 py-3 text-[15px] leading-relaxed text-paper text-pretty break-words"
+                          : "rounded-2xl rounded-tl-sm border border-rule bg-paper-2 px-4 py-3 text-[15px] leading-relaxed text-pretty break-words font-reply"
+                      }
+                    >
+                      {m.text}
+                    </p>
+                  )}
+                  {m.attachment && (
+                    <figure className="max-w-[34rem] overflow-hidden rounded-2xl rounded-tl-sm border border-rule bg-paper-2">
+                      {/* eslint-disable-next-line @next/next/no-img-element -- archive files and local base64 results are already optimized assets */}
+                      <img
+                        src={
+                          m.attachment.image_base64
+                            ? `data:image/png;base64,${m.attachment.image_base64}`
+                            : `/api/archive/${encodeURIComponent(m.attachment.generation_id)}/file`
+                        }
+                        alt={m.attachment.prompt}
+                        loading="lazy"
+                        className="block max-h-[30rem] w-full object-cover"
+                      />
+                      <figcaption className="space-y-1 border-t border-rule px-3.5 py-2.5">
+                        <p className="mono-label">scene · {m.attachment.model}</p>
+                        <p className="text-xs leading-relaxed text-ink-2">{m.attachment.prompt}</p>
+                      </figcaption>
+                    </figure>
+                  )}
+                  {m.imageError && <p className="text-xs leading-relaxed text-accent-ink">{m.imageError}</p>}
                   <div className="flex min-h-5 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                    {m.role === "assistant" && (
+                    {m.role === "assistant" && m.text && (
                       <button
                         type="button"
                         onClick={() => {
@@ -868,7 +968,49 @@ export function ChatClient({
             autoComplete="off"
             className="min-h-16 max-h-40 w-full min-w-0 resize-y rounded-[var(--radius-input)] border border-transparent bg-transparent px-3 py-2.5 text-[15px] text-ink outline-none placeholder:text-ink-2 focus-visible:border-transparent focus-visible:outline-2 focus-visible:outline-accent-ink focus-visible:outline-offset-2"
           />
-          <div className="flex min-w-0 items-center justify-end gap-2 sm:gap-3">
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 sm:gap-3">
+            <button
+              type="button"
+              aria-pressed={visualsEnabled}
+              disabled={
+                !hasInstalledImageModel ||
+                Boolean(imageModelsError) ||
+                pending ||
+                conversationLoading ||
+                creatingSession ||
+                deletingSessionId !== null ||
+                branchingMessageIndex !== null
+              }
+              title={
+                imageModelsError
+                  ? imageModelsError
+                  : hasInstalledImageModel
+                    ? "Let Jinx render a scene from the current roleplay when it helps."
+                    : "Install an image model in Settings to render scenes."
+              }
+              onClick={() => setVisualsEnabled((current) => !current)}
+              className="btn btn--outline btn--sm shrink-0 gap-1.5 aria-pressed:bg-ink aria-pressed:text-paper"
+            >
+              <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none">
+                <path d="m12 3 1.4 5.6L19 10l-5.6 1.4L12 17l-1.4-5.6L5 10l5.6-1.4L12 3Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+                <path d="m19 16 .6 2.4L22 19l-2.4.6L19 22l-.6-2.4L16 19l2.4-.6L19 16Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+              </svg>
+              <span>visuals {visualsEnabled ? "on" : "off"}</span>
+            </button>
+            {visualsEnabled && (
+              <div className="min-w-0 flex-1 sm:w-64 sm:flex-none">
+                <ModelPicker
+                  kind="image"
+                  models={initialImageModels}
+                  selectedKey={imageModel}
+                  onSelectionChange={setImageModel}
+                  loadError={imageModelsError}
+                />
+              </div>
+            )}
+            {!hasInstalledImageModel && !imageModelsError && (
+              <span className="mono-label max-w-40 text-right">install an image model in Settings</span>
+            )}
             <div className="min-w-0 flex-1 sm:w-72 sm:flex-none">
               <ChatModelPicker
                 models={initialModels}

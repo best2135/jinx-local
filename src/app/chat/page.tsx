@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { connection } from "next/server";
 
-import { BackendError, getAssistantSettings, getChatModels } from "@/lib/api";
+import { BackendError, getAssistantSettings, getChatModels, getImageModels } from "@/lib/api";
 import type { ModelInfo } from "@/lib/api";
 
 import { ChatClient } from "./ChatClient";
@@ -16,16 +16,30 @@ export default async function ChatPage() {
   let initialModels: ModelInfo[] = [];
   let defaultModel = "";
   let modelsError: string | null = null;
+  let initialImageModels: ModelInfo[] = [];
+  let defaultImageModel = "";
+  let imageModelsError: string | null = null;
   let assistantName = "Jinx";
   let assistantTagline = "a local mind with a sharp edge.";
 
-  const [modelsResult, settingsResult] = await Promise.allSettled([getChatModels(), getAssistantSettings()]);
+  const [modelsResult, settingsResult, imageModelsResult] = await Promise.allSettled([
+    getChatModels(),
+    getAssistantSettings(),
+    getImageModels(),
+  ]);
   if (modelsResult.status === "fulfilled") {
     initialModels = modelsResult.value.models;
     defaultModel = modelsResult.value.default_model;
   } else {
     const error = modelsResult.reason;
     modelsError = error instanceof BackendError ? error.message : "couldn\u2019t load installed chat models";
+  }
+  if (imageModelsResult.status === "fulfilled") {
+    initialImageModels = imageModelsResult.value.models;
+    defaultImageModel = initialImageModels.find((model) => model.installed)?.key ?? "";
+  } else {
+    const error = imageModelsResult.reason;
+    imageModelsError = error instanceof BackendError ? error.message : "couldn\u2019t load installed image models";
   }
   if (settingsResult.status === "fulfilled") {
     if (typeof settingsResult.value.name === "string" && settingsResult.value.name.trim()) {
@@ -44,6 +58,9 @@ export default async function ChatPage() {
       initialModels={initialModels}
       defaultModel={defaultModel}
       modelsError={modelsError}
+      initialImageModels={initialImageModels}
+      defaultImageModel={defaultImageModel}
+      imageModelsError={imageModelsError}
     />
   );
 }
