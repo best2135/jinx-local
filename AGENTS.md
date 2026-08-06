@@ -189,6 +189,15 @@ Confirmed and fixed with real on-device evidence (reproduced via logcat,
 not just reasoned about), not a guess — see `mobile-qa.md`'s trap list for
 the general pattern (never redirect to a bare route-group path).
 
+**Bug caught from real-phone usage**: jinx-mobile's `app/(tabs)/chat.tsx`
+had its `KeyboardAvoidingView` wrapping only the composer row, not the
+message list — nothing told the list to shrink when the keyboard opened.
+Android was worse: `behavior` was explicitly `undefined` there (only iOS
+got `"padding"`), which is a no-op, so the keyboard just covered the input
+with zero compensation. Fixed by wrapping the list + composer together
+with `behavior="height"` on Android. See `mobile-qa.md`'s trap list for the
+general pattern.
+
 **What's deferred, not forgotten**: converting image generation to
 job-based-with-live-progress (relaying ComfyUI's native
 `ws://.../ws?clientId=` progress events) is fully designed in
