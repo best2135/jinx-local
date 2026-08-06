@@ -151,7 +151,13 @@ function PairedDevicesSection() {
   );
 }
 
-const CHAT_MODEL_SUGGESTIONS = ["qwen3.5:9b", "llama3.1:8b", "mistral-nemo", "gemma2:9b"];
+const CHAT_MODEL_SUGGESTIONS = [
+  "qwen3.5:9b",
+  "llama3.1:8b",
+  "mistral-nemo",
+  "gemma2:9b",
+  "hf.co/mradermacher/gemma-3-1b-it-heretic-abliterated-uncensored-GGUF:Q4_K_M",
+];
 
 function licenseLabel(license: ModelInfo["license"]) {
   if (license === "gated-hf") return "Hugging Face token required";
