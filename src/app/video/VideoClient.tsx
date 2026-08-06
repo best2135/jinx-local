@@ -1,9 +1,7 @@
 "use client";
 
-import { useEffect } from "react";
-import { useRouter } from "next/navigation";
-
 import { useGeneration } from "@/components/GenerationProvider";
+import { ModelPicker } from "@/components/ModelPicker";
 import type { ModelInfo } from "@/lib/api";
 
 function PreviewIcon() {
@@ -15,105 +13,83 @@ function PreviewIcon() {
   );
 }
 
-export function VideoClient({ models }: { models: ModelInfo[] }) {
+interface VideoClientProps {
+  models: ModelInfo[];
+  modelLoadError: string | null;
+}
+
+export function VideoClient({ models, modelLoadError }: VideoClientProps) {
   const { prompt, setPrompt, model, setModel, submitting, error, jobId, jobStatus, generate } =
     useGeneration().video;
-  const router = useRouter();
-
-  useEffect(() => {
-    const fallback = models.find((m) => m.installed) ?? models[0];
-    if (!model && fallback?.key) setModel(fallback.key);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [models]);
-
-  function pick(m: ModelInfo) {
-    if (m.installed) {
-      setModel(m.key);
-    } else {
-      router.push(`/settings?download=video:${m.key}`);
-    }
-  }
 
   const rendering = jobStatus === "queued" || jobStatus === "running";
+  const hasSelectedInstalledModel = models.some((item) => item.installed && item.key === model);
+  const statusAnnouncement = submitting
+    ? "Starting local video generation."
+    : jobStatus === "queued"
+      ? "Video generation is queued."
+      : jobStatus === "running"
+        ? "Video generation is in progress."
+        : jobStatus === "done"
+          ? "Video generation is complete and ready to play or download."
+          : "";
 
   return (
-    <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-6 px-6 py-8 lg:grid-cols-12">
-      <div className="card overflow-hidden lg:col-span-5">
+    <div className="studio-workbench grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
+      <section className="studio-panel studio-panel--controls card overflow-hidden lg:col-span-5" aria-labelledby="video-controls-title">
         <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-          <h1 className="font-display text-base font-semibold">video gen</h1>
+          <h2 id="video-controls-title" className="font-display text-[17px] font-semibold tracking-[-0.015em]">
+            Prompt and model
+          </h2>
+          <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">local</span>
         </div>
 
         <form
+          name="video-generation"
           className="flex flex-col gap-5 p-5"
-          onSubmit={(e) => {
-            e.preventDefault();
+          onSubmit={(event) => {
+            event.preventDefault();
             void generate();
           }}
         >
           <div>
             <label htmlFor="video-prompt" className="mb-2 block font-display text-sm font-semibold">
-              prompt
+              Prompt
             </label>
             <textarea
               id="video-prompt"
+              name="prompt"
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
+              onChange={(event) => setPrompt(event.target.value)}
               rows={4}
               placeholder="a cat skateboarding down a hallway…"
               autoComplete="off"
-              className="w-full resize-none rounded-lg border border-rule bg-paper px-3.5 py-2.5 text-[15px] outline-none focus-visible:border-accent-ink"
+              required
+              className="field-control min-h-32 text-[15px]"
             />
           </div>
 
-          {models.length > 0 && (
-            <fieldset>
-              <legend className="mb-2 font-display text-sm font-semibold">model</legend>
-              <div className="flex flex-col gap-2">
-                {models.map((m) => (
-                  <label
-                    key={m.key}
-                    className={
-                      "flex cursor-pointer items-start gap-3 rounded-lg border px-3.5 py-3 text-sm transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent-ink has-[:focus-visible]:ring-offset-2 has-[:focus-visible]:ring-offset-paper " +
-                      (model === m.key ? "border-ink" : "border-rule hover:bg-paper-2") +
-                      (m.installed ? "" : " opacity-70")
-                    }
-                  >
-                    <input
-                      type="radio"
-                      name="model"
-                      value={m.key}
-                      checked={model === m.key}
-                      onChange={() => pick(m)}
-                      className="sr-only"
-                    />
-                    <span
-                      aria-hidden
-                      className={"mt-1 h-2 w-2 shrink-0 rounded-full " + (model === m.key ? "bg-ink" : "bg-rule")}
-                    />
-                    <span className="flex flex-1 flex-col">
-                      <span className="font-medium">{m.label}</span>
-                      {m.hint && <span className="text-[13px] text-ink-2">{m.hint}</span>}
-                    </span>
-                    {!m.installed && (
-                      <span className="mono-label shrink-0 rounded-full bg-paper-2 px-2 py-0.5">not installed</span>
-                    )}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-          )}
+          <ModelPicker
+            kind="video"
+            models={models}
+            selectedKey={model}
+            onSelectionChange={setModel}
+            loadError={modelLoadError}
+          />
 
           <button
             type="submit"
-            disabled={submitting || rendering || !prompt.trim() || models.length === 0}
-            className="btn self-start"
+            disabled={
+              submitting ||
+              rendering ||
+              !prompt.trim() ||
+              !hasSelectedInstalledModel ||
+              Boolean(modelLoadError)
+            }
+            className="btn btn--accent self-start"
           >
-            {submitting ? "starting…" : rendering ? "rendering…" : "generate"}
+            {submitting ? "starting…" : rendering ? "rendering…" : "generate video"}
           </button>
-
-          {models.length === 0 && (
-            <p className="text-sm text-ink-2">no video models are configured on the backend right now.</p>
-          )}
         </form>
 
         {error && (
@@ -121,36 +97,55 @@ export function VideoClient({ models }: { models: ModelInfo[] }) {
             {error}
           </p>
         )}
-      </div>
+      </section>
 
-      <div className="flex flex-col lg:col-span-7">
-        <div className="card flex min-h-[24rem] flex-1 flex-col overflow-hidden lg:min-h-0">
+      <section className="studio-panel studio-panel--preview flex flex-col lg:col-span-7" aria-labelledby="video-preview-title">
+        <div className="card flex min-h-[24rem] flex-1 flex-col overflow-hidden lg:min-h-[32rem]">
           <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-            <h2 className="font-display text-base font-semibold">preview</h2>
-            {jobStatus && <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">{jobStatus}</span>}
+            <h2 id="video-preview-title" className="font-display text-[17px] font-semibold tracking-[-0.015em]">
+              Preview
+            </h2>
+            {(submitting || jobStatus) && (
+              <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">
+                {submitting ? "starting" : jobStatus === "done" ? "ready" : jobStatus}
+              </span>
+            )}
           </div>
 
-          <div className="flex flex-1 items-center justify-center p-5">
-            {!jobId && !rendering && (
+          <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+            {statusAnnouncement}
+          </p>
+
+          <div className="flex flex-1 items-center justify-center p-5" aria-busy={submitting || rendering}>
+            {!jobId && !submitting && !rendering && !error && (
               <div className="flex flex-col items-center gap-3 px-6 text-center text-ink-2">
                 <span className="grid h-11 w-11 place-items-center rounded-full bg-paper-2">
                   <PreviewIcon />
                 </span>
-                <p className="text-sm">your generated clip shows up here. this takes a few minutes, not seconds.</p>
+                <p className="max-w-sm text-sm leading-6">
+                  Choose a downloaded model and start a render. It continues in the background if you leave this page.
+                </p>
               </div>
             )}
 
-            {rendering && (
+            {(submitting || rendering) && (
               <div className="flex flex-col items-center gap-3 px-6 text-center text-ink-2">
                 <div
-                  aria-hidden
+                  aria-hidden="true"
                   className="flex aspect-video w-full max-w-md animate-pulse items-center justify-center rounded-lg bg-paper-2 text-sm"
                 >
-                  {jobStatus === "queued" ? "queued…" : "rendering…"}
+                  {submitting ? "starting…" : jobStatus === "queued" ? "queued…" : "rendering…"}
                 </div>
-                <p className="text-sm">
-                  video generation runs in the background and takes a few minutes. feel free to check back.
+                <p className="max-w-md text-sm leading-6">
+                  Video generation runs locally in the background. You can leave this page and check back later.
                 </p>
+              </div>
+            )}
+
+            {error && !submitting && !rendering && (
+              <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center">
+                <p className="font-display text-base font-semibold text-accent-ink">video generation failed</p>
+                <p className="text-sm leading-6 text-ink-2">{error}</p>
               </div>
             )}
 
@@ -163,16 +158,20 @@ export function VideoClient({ models }: { models: ModelInfo[] }) {
                   aria-label="Generated video"
                 />
                 <figcaption className="flex items-center justify-between px-1 pb-1 font-mono text-xs text-ink-2">
-                  <span>{model}</span>
-                  <a href={`/api/video/result/${jobId}`} download={`jinx-video-${jobId}.mp4`} className="font-medium text-accent-ink hover:underline">
-                    download
+                  <span>local render</span>
+                  <a
+                    href={`/api/video/result/${jobId}`}
+                    download={`jinx-video-${jobId}.mp4`}
+                    className="font-medium text-accent-ink underline-offset-4 hover:underline"
+                  >
+                    download video
                   </a>
                 </figcaption>
               </figure>
             )}
           </div>
         </div>
-      </div>
+      </section>
     </div>
   );
 }

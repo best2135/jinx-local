@@ -8,12 +8,20 @@ from api.config import HISTORY_SENT_TO_MODEL
 from api import db
 
 
-async def create_session(user_id: str) -> str:
-    return await asyncio.to_thread(db.create_session, user_id)
+async def create_session(user_id: str, model: str | None = None) -> str:
+    return await asyncio.to_thread(db.create_session, user_id, model)
 
 
-async def list_sessions(user_id: str) -> list[dict]:
-    return await asyncio.to_thread(db.list_sessions, user_id)
+async def list_sessions(user_id: str, fallback_model: str | None = None) -> list[dict]:
+    return await asyncio.to_thread(db.list_sessions, user_id, fallback_model)
+
+
+async def get_session(session_id: str, user_id: str, fallback_model: str | None = None) -> dict | None:
+    return await asyncio.to_thread(db.get_session, session_id, user_id, fallback_model)
+
+
+async def update_session_model(session_id: str, user_id: str, model: str) -> bool:
+    return await asyncio.to_thread(db.update_session_model, session_id, user_id, model)
 
 
 async def get_messages(session_id: str, user_id: str) -> list[dict] | None:
@@ -36,3 +44,12 @@ async def append_turn(session_id: str, role: str, message: str):
 
 async def delete_session(session_id: str, user_id: str) -> bool:
     return await asyncio.to_thread(db.delete_session, session_id, user_id)
+
+
+async def branch_session(
+    session_id: str,
+    user_id: str,
+    model: str | None = None,
+    message_index: int | None = None,
+) -> dict | None:
+    return await asyncio.to_thread(db.branch_session, session_id, user_id, model, message_index)

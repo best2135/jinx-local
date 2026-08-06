@@ -44,13 +44,36 @@ async function callBackendGet<T>(path: string): Promise<T> {
   return handleResponse<T>(res);
 }
 
+async function callBackendPatch<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${FASTAPI_URL}${path}`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Internal-Secret": API_SHARED_SECRET,
+    },
+    body: JSON.stringify(body),
+  });
+  return handleResponse<T>(res);
+}
+
 export interface ChatReply {
   reply: string;
   backend: string;
+  model?: string;
 }
 
-export function sendChatMessage(userId: string, sessionId: string, message: string): Promise<ChatReply> {
-  return callBackend<ChatReply>("/chat", { user_id: userId, session_id: sessionId, message });
+export function sendChatMessage(
+  userId: string,
+  sessionId: string,
+  message: string,
+  context?: string,
+): Promise<ChatReply> {
+  return callBackend<ChatReply>("/chat", {
+    user_id: userId,
+    session_id: sessionId,
+    message,
+    ...(context ? { context } : {}),
+  });
 }
 
 /**
@@ -58,14 +81,24 @@ export function sendChatMessage(userId: string, sessionId: string, message: stri
  * raw response body straight through rather than buffering it, the same
  * pass-through pattern fetchVideoResult/fetchArchiveFile use.
  */
-export function streamChatMessage(userId: string, sessionId: string, message: string): Promise<Response> {
+export function streamChatMessage(
+  userId: string,
+  sessionId: string,
+  message: string,
+  context?: string,
+): Promise<Response> {
   return fetch(`${FASTAPI_URL}/chat/stream`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "X-Internal-Secret": API_SHARED_SECRET,
     },
-    body: JSON.stringify({ user_id: userId, session_id: sessionId, message }),
+    body: JSON.stringify({
+      user_id: userId,
+      session_id: sessionId,
+      message,
+      ...(context ? { context } : {}),
+    }),
   });
 }
 
@@ -73,14 +106,18 @@ export interface ChatSession {
   id: string;
   title: string;
   updated_at: string;
+  model: string;
 }
 
 export function listChatSessions(userId: string): Promise<{ sessions: ChatSession[] }> {
   return callBackendGet<{ sessions: ChatSession[] }>(`/chat/sessions?user_id=${encodeURIComponent(userId)}`);
 }
 
-export function createChatSession(userId: string): Promise<{ session_id: string }> {
-  return callBackend<{ session_id: string }>("/chat/sessions", { user_id: userId });
+export function createChatSession(userId: string, model?: string): Promise<{ session_id: string; model: string }> {
+  return callBackend<{ session_id: string; model: string }>("/chat/sessions", {
+    user_id: userId,
+    ...(model ? { model } : {}),
+  });
 }
 
 export interface ChatMessage {
@@ -89,10 +126,32 @@ export interface ChatMessage {
   created_at: string;
 }
 
-export function getSessionMessages(sessionId: string, userId: string): Promise<{ messages: ChatMessage[] }> {
-  return callBackendGet<{ messages: ChatMessage[] }>(
+export function getSessionMessages(
+  sessionId: string,
+  userId: string,
+): Promise<{ messages: ChatMessage[]; model: string }> {
+  return callBackendGet<{ messages: ChatMessage[]; model: string }>(
     `/chat/sessions/${sessionId}/messages?user_id=${encodeURIComponent(userId)}`,
   );
+}
+
+export function updateChatSessionModel(
+  sessionId: string,
+  userId: string,
+  model: string,
+): Promise<{ model: string }> {
+  return callBackendPatch<{ model: string }>(`/chat/sessions/${sessionId}`, { user_id: userId, model });
+}
+
+export function branchChatSession(
+  sessionId: string,
+  userId: string,
+  messageIndex?: number,
+): Promise<ChatSession> {
+  return callBackend<ChatSession>(`/chat/sessions/${sessionId}/branch`, {
+    user_id: userId,
+    ...(messageIndex !== undefined ? { message_index: messageIndex } : {}),
+  });
 }
 
 export async function deleteChatSession(sessionId: string, userId: string): Promise<void> {
@@ -129,12 +188,20 @@ export interface ModelListResult {
   models: ModelInfo[];
 }
 
+export interface ChatModelListResult extends ModelListResult {
+  default_model: string;
+}
+
 export function getImageModels(): Promise<ModelListResult> {
   return callBackendGet<ModelListResult>("/image");
 }
 
 export function getVideoModels(): Promise<ModelListResult> {
   return callBackendGet<ModelListResult>("/video");
+}
+
+export function getChatModels(): Promise<ChatModelListResult> {
+  return callBackendGet<ChatModelListResult>("/models/chat");
 }
 
 export type ModelKind = "image" | "video" | "chat";
@@ -224,6 +291,7 @@ export async function deleteArchiveItem(genId: string, userId: string): Promise<
 
 export interface AssistantSettings {
   name: string;
+  tagline: string;
   system_prompt: string;
   hf_token: string;
   chat_model: string;
@@ -235,6 +303,7 @@ export function getAssistantSettings(): Promise<AssistantSettings> {
 
 export async function updateAssistantSettings(
   name: string,
+  tagline: string,
   systemPrompt: string,
   hfToken: string,
   chatModel: string,
@@ -245,7 +314,13 @@ export async function updateAssistantSettings(
       "Content-Type": "application/json",
       "X-Internal-Secret": API_SHARED_SECRET,
     },
-    body: JSON.stringify({ name, system_prompt: systemPrompt, hf_token: hfToken, chat_model: chatModel }),
+    body: JSON.stringify({
+      name,
+      tagline,
+      system_prompt: systemPrompt,
+      hf_token: hfToken,
+      chat_model: chatModel,
+    }),
   });
   return handleResponse<AssistantSettings>(res);
 }

@@ -47,3 +47,7 @@ next-env.d.ts
 
 # Claude Code — personal/local permission approvals, not shared project config
 .claude/settings.local.json
+
+# Local agent skill bundles are installed into the workspace for development,
+# but are not application source and should not dirty the project tree.
+.agents/

@@ -5,8 +5,8 @@ import { usePathname } from "next/navigation";
 
 const LINKS = [
   { href: "/chat", label: "chat" },
-  { href: "/image", label: "image gen" },
-  { href: "/video", label: "video gen" },
+  { href: "/image", label: "images" },
+  { href: "/video", label: "video" },
   { href: "/archive", label: "archive" },
   { href: "/settings", label: "settings" },
 ] as const;
@@ -15,17 +15,23 @@ export function HeaderNav() {
   const pathname = usePathname();
 
   return (
-    <nav className="hidden items-center gap-1 justify-self-center sm:flex">
+    <nav
+      aria-label="Primary"
+      className="studio-nav hidden min-w-0 items-center gap-0.5 border-l border-rule pl-2 sm:flex"
+    >
       {LINKS.map((l) => {
-        const active = pathname === l.href;
+        const active = pathname === l.href || pathname.startsWith(`${l.href}/`);
         return (
           <Link
             key={l.href}
             href={l.href}
             aria-current={active ? "page" : undefined}
+            data-active={active ? "true" : "false"}
             className={
-              "rounded-full px-3.5 py-2 text-sm font-medium transition-colors " +
-              (active ? "bg-paper-2 text-ink" : "text-ink-2 hover:bg-paper-2 hover:text-ink")
+              "studio-nav__link relative flex min-h-11 items-center rounded-lg px-2.5 text-[13px] font-medium whitespace-nowrap " +
+              (active
+                ? "text-ink after:absolute after:inset-x-2.5 after:bottom-1 after:h-0.5 after:rounded-full after:content-['']"
+                : "text-ink-2 hover:bg-paper-2 hover:text-ink")
             }
           >
             {l.label}

@@ -309,11 +309,11 @@ the source of truth if these ever drift and regenerate rather than hand-edit):
 - **Beyond this spec's original Step 2 UX flows**: an **Archive tab**
   (browse/view/delete past generations, reusing the already-existing
   `GET/DELETE /api/archive/**` endpoints — no backend changes) and a
-  **Settings tab** (dark-mode override, read-only assistant/chat-model
+  **Settings tab** (dark-mode override, read-only assistant/default-chat-model
   mirror, self-service "forget this device") were added later. Neither was
   in the original UX flow list below; both were scoped deliberately narrow
   to avoid re-litigating the device-management-stays-web-only and
-  chat-model-is-global decisions made elsewhere in this doc — the mobile
+  model-downloads-stay-web-only decisions made elsewhere in this doc — the mobile
   Settings tab does not let you edit assistant config or manage other
   devices, only itself. A **multi-session chat sheet** was also added —
   list/switch/create/delete conversations from a slide-up sheet off the
@@ -349,10 +349,14 @@ the source of truth if these ever drift and regenerate rather than hand-edit):
    existing `GenerationProvider.tsx` web flow, not purely additive — the web
    app's `generateImage()` needs to adopt the same poll pattern it already
    uses for video, and this needs testing against the web UI, not just mobile.
-4. **Chat model is a single global setting**, not per-device. This spec
-   surfaces that honestly in the mobile Chat screen's info sheet rather than
-   implying otherwise. Making it per-device would be a larger, separate
-   decision, intentionally not assumed here.
+4. **Chat model selection is now per conversation on web.** The Settings
+   value remains the default for new chats and the fallback for legacy
+   sessions with no pinned model. Session create/list/detail responses add a
+   model field and existing clients remain compatible because chat requests
+   still resolve the model server-side. The current mobile app does not yet
+   expose the selector; it will use a model pinned from web correctly, but its
+   displayed Settings model is only the default until mobile reads the active
+   session's model.
 
 ## Critical files for implementation
 

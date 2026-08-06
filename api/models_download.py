@@ -47,6 +47,10 @@ _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
 
 
+class OllamaUnavailableError(RuntimeError):
+    """The local Ollama model registry could not be queried."""
+
+
 def _registry_for(kind: str) -> dict:
     if kind == "image":
         return image_models.MODEL_CHOICES
@@ -68,13 +72,93 @@ def is_installed(kind: str, key: str) -> bool:
     return bool(paths) and all(p.exists() for p in paths)
 
 
-def is_chat_model_installed(tag: str) -> bool:
+def _ollama_tag_entries() -> list[dict]:
     try:
-        res = requests.get(f"{LOCAL_LLM_URL}/api/tags", timeout=5)
+        res = requests.get(f"{LOCAL_LLM_URL.rstrip('/')}/api/tags", timeout=5)
         res.raise_for_status()
-        return tag in {m.get("name") for m in res.json().get("models", [])}
-    except Exception:
-        return False
+        payload = res.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise OllamaUnavailableError("could not reach Ollama's model registry") from exc
+
+    if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+        raise OllamaUnavailableError("Ollama returned an invalid model registry response")
+    return [entry for entry in payload["models"] if isinstance(entry, dict)]
+
+
+def _canonical_chat_tag(entry: dict) -> str | None:
+    # Current Ollama responses expose the canonical tag as `model`; `name` is
+    # retained as a compatibility fallback for older server versions.
+    for field in ("model", "name"):
+        value = entry.get(field)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _chat_model_hint(entry: dict) -> str | None:
+    details = entry.get("details") if isinstance(entry.get("details"), dict) else {}
+    family = details.get("family")
+    if not family and isinstance(details.get("families"), list) and details["families"]:
+        family = details["families"][0]
+    parts = [
+        family,
+        details.get("parameter_size"),
+        details.get("quantization_level"),
+        details.get("format"),
+    ]
+    useful = [
+        str(part).strip()
+        for part in parts
+        if part is not None
+        and str(part).strip()
+        and str(part).strip().casefold() not in {"unknown", "n/a", "none"}
+    ]
+    return " · ".join(dict.fromkeys(useful)) or None
+
+
+def list_chat_models() -> list[dict]:
+    models_by_tag: dict[str, dict] = {}
+    for entry in _ollama_tag_entries():
+        tag = _canonical_chat_tag(entry)
+        if tag is None:
+            continue
+        size = entry.get("size")
+        size_gb = (
+            round(size / 1_000_000_000, 2)
+            if isinstance(size, (int, float)) and not isinstance(size, bool)
+            else None
+        )
+        models_by_tag[tag] = {
+            "key": tag,
+            "label": tag,
+            "hint": _chat_model_hint(entry),
+            "installed": True,
+            "size_gb": size_gb,
+            "license": None,
+            "license_note": None,
+            "source_url": None,
+            "downloadable": False,
+        }
+    return sorted(models_by_tag.values(), key=lambda model: model["key"].casefold())
+
+
+def resolve_installed_chat_model(tag: str) -> str | None:
+    candidate = tag.strip()
+    if not candidate:
+        return None
+    for entry in _ollama_tag_entries():
+        canonical = _canonical_chat_tag(entry)
+        name = entry.get("name")
+        aliases = {canonical}
+        if isinstance(name, str) and name.strip():
+            aliases.add(name.strip())
+        if candidate in aliases:
+            return canonical
+    return None
+
+
+def is_chat_model_installed(tag: str) -> bool:
+    return resolve_installed_chat_model(tag) is not None
 
 
 def list_models(kind: str) -> list[dict]:

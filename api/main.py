@@ -36,7 +36,7 @@ app = FastAPI(title="jinx-web API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["*"],
 )
 
@@ -54,11 +54,13 @@ class ChatRequest(BaseModel):
     user_id: str
     session_id: str
     message: str
+    context: str | None = None
 
 
 class ChatResponse(BaseModel):
     reply: str
     backend: str
+    model: str
 
 
 class ImageRequest(BaseModel):
@@ -87,6 +89,11 @@ class ModelInfo(BaseModel):
 
 class ModelListResponse(BaseModel):
     models: list[ModelInfo]
+
+
+class ChatModelListResponse(BaseModel):
+    models: list[ModelInfo]
+    default_model: str
 
 
 class ModelDownloadRequest(BaseModel):
@@ -126,16 +133,33 @@ class VideoStatusResponse(BaseModel):
 
 class SessionCreateRequest(BaseModel):
     user_id: str
+    model: str | None = None
 
 
 class SessionCreateResponse(BaseModel):
     session_id: str
+    model: str
 
 
 class SessionInfo(BaseModel):
     id: str
     title: str
     updated_at: str
+    model: str
+
+
+class SessionModelUpdateRequest(BaseModel):
+    user_id: str
+    model: str
+
+
+class SessionModelResponse(BaseModel):
+    model: str
+
+
+class SessionBranchRequest(BaseModel):
+    user_id: str
+    message_index: int | None = None
 
 
 class SessionListResponse(BaseModel):
@@ -150,6 +174,7 @@ class MessageInfo(BaseModel):
 
 class MessagesResponse(BaseModel):
     messages: list[MessageInfo]
+    model: str
 
 
 class GenerationInfo(BaseModel):
@@ -166,6 +191,7 @@ class ArchiveListResponse(BaseModel):
 
 class SettingsResponse(BaseModel):
     name: str
+    tagline: str
     system_prompt: str
     hf_token: str
     chat_model: str
@@ -173,6 +199,7 @@ class SettingsResponse(BaseModel):
 
 class SettingsUpdateRequest(BaseModel):
     name: str
+    tagline: str = ""
     system_prompt: str
     hf_token: str = ""
     chat_model: str = ""
@@ -239,6 +266,27 @@ async def _startup():
     await settings_store.ensure_defaults()
 
 
+def _ollama_registry_error(exc: Exception) -> HTTPException:
+    print(f"[api/models] Ollama registry unavailable: {exc}")
+    return HTTPException(
+        status_code=502,
+        detail="Ollama is unavailable, so installed chat models can't be checked",
+    )
+
+
+async def _resolve_installed_chat_model(tag: str) -> str:
+    candidate = tag.strip()
+    if not candidate:
+        raise HTTPException(status_code=400, detail="chat model can't be empty")
+    try:
+        canonical = await asyncio.to_thread(models_download.resolve_installed_chat_model, candidate)
+    except models_download.OllamaUnavailableError as exc:
+        raise _ollama_registry_error(exc) from exc
+    if canonical is None:
+        raise HTTPException(status_code=400, detail=f"chat model '{candidate}' is not installed")
+    return canonical
+
+
 @app.get("/health")
 async def health():
     return {"ok": True, "models": list(MODEL_CHOICES)}
@@ -256,6 +304,20 @@ async def video_models_list(x_internal_secret: str | None = Header(default=None)
     _require_internal_secret(x_internal_secret)
     models = await asyncio.to_thread(models_download.list_models, "video")
     return ModelListResponse(models=[ModelInfo(**m) for m in models])
+
+
+@app.get("/models/chat", response_model=ChatModelListResponse)
+async def chat_models_list(x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+    try:
+        models = await asyncio.to_thread(models_download.list_chat_models)
+    except models_download.OllamaUnavailableError as exc:
+        raise _ollama_registry_error(exc) from exc
+    default_model = await settings_store.get_chat_model()
+    return ChatModelListResponse(
+        models=[ModelInfo(**model) for model in models],
+        default_model=default_model,
+    )
 
 
 @app.post("/models/download", response_model=ModelDownloadJobResponse)
@@ -296,21 +358,27 @@ async def chat_model_status(tag: str, x_internal_secret: str | None = Header(def
     tag = tag.strip()
     if not tag:
         raise HTTPException(status_code=400, detail="empty tag")
-    installed = await asyncio.to_thread(models_download.is_chat_model_installed, tag)
+    try:
+        installed = await asyncio.to_thread(models_download.is_chat_model_installed, tag)
+    except models_download.OllamaUnavailableError as exc:
+        raise _ollama_registry_error(exc) from exc
     return ChatModelStatusResponse(installed=installed)
 
 
 @app.post("/chat/sessions", response_model=SessionCreateResponse)
 async def create_chat_session(req: SessionCreateRequest, x_internal_secret: str | None = Header(default=None)):
     _require_internal_secret(x_internal_secret)
-    session_id = await chat_store.create_session(req.user_id)
-    return SessionCreateResponse(session_id=session_id)
+    model = await _resolve_installed_chat_model(req.model) if req.model is not None else None
+    session_id = await chat_store.create_session(req.user_id, model)
+    effective_model = model or await settings_store.get_chat_model()
+    return SessionCreateResponse(session_id=session_id, model=effective_model)
 
 
 @app.get("/chat/sessions", response_model=SessionListResponse)
 async def list_chat_sessions(user_id: str, x_internal_secret: str | None = Header(default=None)):
     _require_internal_secret(x_internal_secret)
-    sessions = await chat_store.list_sessions(user_id)
+    default_model = await settings_store.get_chat_model()
+    sessions = await chat_store.list_sessions(user_id, default_model)
     return SessionListResponse(sessions=[SessionInfo(**s) for s in sessions])
 
 
@@ -319,10 +387,53 @@ async def get_chat_session_messages(
     session_id: str, user_id: str, x_internal_secret: str | None = Header(default=None)
 ):
     _require_internal_secret(x_internal_secret)
+    default_model = await settings_store.get_chat_model()
+    session = await chat_store.get_session(session_id, user_id, default_model)
+    if session is None:
+        raise HTTPException(status_code=404, detail="unknown session")
     messages = await chat_store.get_messages(session_id, user_id)
     if messages is None:
         raise HTTPException(status_code=404, detail="unknown session")
-    return MessagesResponse(messages=[MessageInfo(**m) for m in messages])
+    return MessagesResponse(messages=[MessageInfo(**m) for m in messages], model=session["model"])
+
+
+@app.patch("/chat/sessions/{session_id}", response_model=SessionModelResponse)
+async def update_chat_session_model(
+    session_id: str,
+    req: SessionModelUpdateRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    session = await chat_store.get_session(session_id, req.user_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="unknown session")
+
+    model = await _resolve_installed_chat_model(req.model)
+    updated = await chat_store.update_session_model(session_id, req.user_id, model)
+    if not updated:
+        raise HTTPException(status_code=404, detail="unknown session")
+    return SessionModelResponse(model=model)
+
+
+@app.post("/chat/sessions/{session_id}/branch", response_model=SessionInfo)
+async def branch_chat_session(
+    session_id: str,
+    req: SessionBranchRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    source = await chat_store.get_session(session_id, req.user_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="unknown session")
+    branch = await chat_store.branch_session(
+        session_id,
+        req.user_id,
+        source.get("model"),
+        req.message_index,
+    )
+    if branch is None:
+        raise HTTPException(status_code=404, detail="unknown session")
+    return SessionInfo(**branch)
 
 
 @app.delete("/chat/sessions/{session_id}")
@@ -352,7 +463,8 @@ async def update_settings(req: SettingsUpdateRequest, x_internal_secret: str | N
     if not system_prompt:
         raise HTTPException(status_code=400, detail="system prompt can't be empty")
 
-    await settings_store.set_assistant_settings(name, system_prompt)
+    tagline = req.tagline.strip() or settings_store.DEFAULT_TAGLINE
+    await settings_store.set_assistant_settings(name, system_prompt, tagline)
     await settings_store.set_hf_token(req.hf_token.strip())
     chat_model = req.chat_model.strip()
     if chat_model:
@@ -370,14 +482,18 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
     if not message:
         raise HTTPException(status_code=400, detail="empty message")
 
-    owner = await asyncio.to_thread(db.session_owner, req.session_id)
-    if owner is None or owner != req.user_id:
+    session = await chat_store.get_session(req.session_id, req.user_id)
+    if session is None:
         raise HTTPException(status_code=404, detail="unknown session")
 
-    history = await chat_store.recent_turns(req.session_id)
-    settings = await settings_store.get_assistant_settings()
-    system_prompt = settings_store.render_system_prompt(settings["name"], settings["system_prompt"])
-    chat_model = settings["chat_model"]
+    history, settings = await asyncio.gather(
+        chat_store.recent_turns(req.session_id),
+        settings_store.get_assistant_settings(),
+    )
+    system_prompt = settings_store.render_system_prompt(
+        settings["name"], settings["system_prompt"], req.context or ""
+    )
+    chat_model = session["model"] or settings["chat_model"]
 
     try:
         reply = (await asyncio.to_thread(_call_local, history, message, system_prompt, chat_model)).strip()
@@ -391,29 +507,33 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
     backend = f"local:{chat_model}"
     await chat_store.append_turn(req.session_id, "USER", message)
     await chat_store.append_turn(req.session_id, "CHATBOT", reply)
-    return ChatResponse(reply=reply, backend=backend)
+    return ChatResponse(reply=reply, backend=backend, model=chat_model)
 
 
 @app.post("/chat/stream")
 async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(default=None)):
     """SSE variant of /chat — one `data: {"token": "..."}` line per chunk,
-    closed by `data: {"done": true, "reply": "<full text>"}` or, on failure,
-    `data: {"error": "..."}`. /chat itself is untouched; this is additive for
-    clients (mobile) that want to render tokens as they arrive."""
+    closed by `data: {"done": true, "reply": "<full text>", "model": "<tag>"}` or, on failure,
+    `data: {"error": "..."}`. The /chat request shape remains untouched; this
+    endpoint is additive for clients (mobile) that render tokens as they arrive."""
     _require_internal_secret(x_internal_secret)
 
     message = req.message.strip()
     if not message:
         raise HTTPException(status_code=400, detail="empty message")
 
-    owner = await asyncio.to_thread(db.session_owner, req.session_id)
-    if owner is None or owner != req.user_id:
+    session = await chat_store.get_session(req.session_id, req.user_id)
+    if session is None:
         raise HTTPException(status_code=404, detail="unknown session")
 
-    history = await chat_store.recent_turns(req.session_id)
-    settings = await settings_store.get_assistant_settings()
-    system_prompt = settings_store.render_system_prompt(settings["name"], settings["system_prompt"])
-    chat_model = settings["chat_model"]
+    history, settings = await asyncio.gather(
+        chat_store.recent_turns(req.session_id),
+        settings_store.get_assistant_settings(),
+    )
+    system_prompt = settings_store.render_system_prompt(
+        settings["name"], settings["system_prompt"], req.context or ""
+    )
+    chat_model = session["model"] or settings["chat_model"]
 
     async def event_stream():
         # stream_local blocks on network reads, so it runs in its own thread
@@ -451,7 +571,7 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
 
         await chat_store.append_turn(req.session_id, "USER", message)
         await chat_store.append_turn(req.session_id, "CHATBOT", reply)
-        yield f"data: {json.dumps({'done': True, 'reply': reply})}\n\n"
+        yield f"data: {json.dumps({'done': True, 'reply': reply, 'model': chat_model})}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 

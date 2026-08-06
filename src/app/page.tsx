@@ -46,9 +46,27 @@ function VideoIcon() {
   );
 }
 
+function ArrowIcon() {
+  return (
+    <svg aria-hidden width="18" height="18" viewBox="0 0 24 24" fill="none">
+      <path
+        d="M5 12h14M14 7l5 5-5 5"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function ChatPreview() {
   return (
-    <div className="card w-full max-w-sm rotate-2 overflow-hidden">
+    <div
+      role="group"
+      aria-label="Example local chat"
+      className="card studio-home-preview w-full max-w-sm overflow-hidden"
+    >
       <div className="flex items-center justify-between border-b border-rule px-4 py-3">
         <span className="mono-label">chat</span>
         <span className="flex items-center gap-1.5 text-xs text-ink-2">
@@ -75,12 +93,39 @@ function ChatPreview() {
   );
 }
 
+const CAPABILITIES = [
+  {
+    href: "/chat",
+    number: "01",
+    title: "A model on your own GPU",
+    description:
+      "Chat runs on a local model through Ollama, no cloud in the loop. Nothing you type ever leaves your machine.",
+    Icon: ChatIcon,
+  },
+  {
+    href: "/image",
+    number: "02",
+    title: "Multiple image models, your pick",
+    description:
+      "SDXL out of the box, with Juggernaut XL and Flux.1 Dev available as opt-in downloads. All rendered locally, no hosted fallback.",
+    Icon: ImageIcon,
+  },
+  {
+    href: "/video",
+    number: "03",
+    title: "Video generation, too",
+    description:
+      "Wan 2.2 renders short clips from a prompt, same local ComfyUI instance that handles images.",
+    Icon: VideoIcon,
+  },
+] as const;
+
 export default function Home() {
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-6">
-      <section className="grid flex-1 grid-cols-1 items-center gap-10 py-20 lg:grid-cols-12">
-        <div className="flex flex-col gap-6 lg:col-span-7">
-          <h1 className="max-w-xl font-display text-4xl font-semibold leading-[1.1] tracking-tight text-balance sm:text-5xl">
+    <div className="studio-page studio-home mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 sm:px-6">
+      <section className="studio-home__hero grid flex-1 grid-cols-1 items-center gap-12 pt-12 pb-16 sm:pt-16 sm:pb-24 lg:grid-cols-12 lg:pt-20 lg:pb-28">
+        <div className="studio-home__copy flex flex-col gap-6 lg:col-span-7">
+          <h1 className="max-w-2xl font-display text-4xl leading-none font-semibold tracking-tight text-balance sm:text-5xl lg:text-6xl">
             Local AI models, set up and ready to use.
           </h1>
           <p className="max-w-lg text-lg leading-relaxed text-ink-2 text-pretty">
@@ -90,7 +135,7 @@ export default function Home() {
           </p>
 
           <div className="flex flex-wrap gap-3">
-            <Link href="/chat" className="btn">
+            <Link href="/chat" className="btn btn--accent">
               open chat
             </Link>
             <Link href="/image" className="btn btn--outline">
@@ -106,42 +151,47 @@ export default function Home() {
           </p>
         </div>
 
-        <div className="hidden justify-center lg:col-span-5 lg:flex lg:justify-end">
+        <div className="studio-home__preview hidden justify-center lg:col-span-5 lg:flex lg:justify-end">
           <ChatPreview />
         </div>
       </section>
 
-      <section className="grid gap-4 pb-20 sm:grid-cols-3">
-        <div className="card flex flex-col gap-3 p-6">
-          <span className="grid h-9 w-9 place-items-center rounded-full bg-paper-2 text-ink">
-            <ChatIcon />
-          </span>
-          <h2 className="font-display text-lg font-semibold">A model on your own GPU</h2>
-          <p className="text-[15px] leading-relaxed text-ink-2">
-            Chat runs on a local model through Ollama, no cloud in the loop. Nothing
-            you type ever leaves your machine.
-          </p>
+      <section
+        aria-labelledby="capabilities-heading"
+        className="studio-home__capabilities grid gap-8 border-t border-rule py-14 sm:py-16 lg:grid-cols-12 lg:gap-12"
+      >
+        <div className="lg:col-span-4">
+          <p className="mono-label mb-3">capability index</p>
+          <h2
+            id="capabilities-heading"
+            className="max-w-xs font-display text-2xl font-semibold tracking-tight text-balance sm:text-3xl"
+          >
+            Three local workflows. One machine.
+          </h2>
         </div>
-        <div className="card flex flex-col gap-3 p-6">
-          <span className="grid h-9 w-9 place-items-center rounded-full bg-paper-2 text-ink">
-            <ImageIcon />
-          </span>
-          <h2 className="font-display text-lg font-semibold">Multiple image models, your pick</h2>
-          <p className="text-[15px] leading-relaxed text-ink-2">
-            SDXL out of the box, with Juggernaut XL and Flux.1 Dev available as
-            opt-in downloads. All rendered locally, no hosted fallback.
-          </p>
-        </div>
-        <div className="card flex flex-col gap-3 p-6">
-          <span className="grid h-9 w-9 place-items-center rounded-full bg-paper-2 text-ink">
-            <VideoIcon />
-          </span>
-          <h2 className="font-display text-lg font-semibold">Video generation, too</h2>
-          <p className="text-[15px] leading-relaxed text-ink-2">
-            Wan 2.2 renders short clips from a prompt, same local ComfyUI instance
-            that handles images.
-          </p>
-        </div>
+
+        <ol className="border-b border-rule lg:col-span-8">
+          {CAPABILITIES.map(({ href, number, title, description, Icon }) => (
+            <li key={href} className="border-t border-rule first:border-t-0 lg:first:border-t">
+              <Link
+                href={href}
+                className="studio-home__capability group -mx-3 grid min-h-28 gap-4 rounded-xl px-3 py-6 transition-colors hover:bg-paper-2 sm:grid-cols-[2.5rem_2.75rem_minmax(10rem,0.8fr)_minmax(0,1.2fr)_1.5rem] sm:items-start"
+              >
+                <span className="mono-label pt-1">{number}</span>
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-paper-2 text-ink transition-colors group-hover:bg-paper">
+                  <Icon />
+                </span>
+                <h3 className="font-display text-lg font-semibold leading-snug tracking-tight">
+                  {title}
+                </h3>
+                <p className="text-[15px] leading-relaxed text-ink-2">{description}</p>
+                <span className="hidden pt-1 text-ink-2 transition-transform group-hover:translate-x-0.5 group-hover:text-ink sm:block">
+                  <ArrowIcon />
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ol>
       </section>
     </div>
   );

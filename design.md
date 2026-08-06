@@ -6,6 +6,99 @@ Do not regenerate per page — extend or amend this file when the system needs t
 
 ## Changelog
 
+- **2026-08-07 - monochrome fallback.** The user asked to return to the
+  original black-and-white Jinx surface. The active palette is now the
+  original near-black/white system with a restrained coral highlight for
+  focus and active-route states only. Studio gradients, colored signals,
+  ambient effects, and accent-filled primary buttons are disabled; the
+  newer model and character-workspace functionality remains unchanged.
+
+## Active visual contract — monochrome Coral
+
+Jinx is back to its original quiet near-black/white foundation. Light mode is
+warm grey paper; dark mode is true black. Coral is the only chromatic note and
+is reserved for focus, errors, links, and active-route states. It does not
+fill primary buttons or tint whole surfaces. Purple/blue gradients, colored
+status accents, ambient glows, and decorative motion are disabled.
+
+The final monochrome override at the end of `src/app/globals.css` is the active
+source of truth. The Studio selectors remain as structural hooks for current
+routes, but their expressive visual treatment is intentionally neutralized.
+
+- **2026-08-07 - Jinx Studio visual direction.** The user explicitly moved
+  the product beyond the black-and-white Coral restraint. The shared shell now
+  uses deep ink surfaces, warm paper mode, oxide-red energy, acid-lime and
+  mint system signals, restrained texture, and transform/opacity motion. The
+  palette is expressive but still local, readable, keyboard-accessible, and
+  reduced-motion safe. This supersedes the old accent-never-fills rule; it
+  does not revive the rejected Hum marquee, star-burst, character wobble, or
+  bounce moves.
+- **2026-08-07 - editorial correction.** The first Studio styling pass read
+  too much like a generated AI dashboard: purple-blue gradients, soft glow
+  shadows, and rounded glass surfaces everywhere. The correction removes that
+  visual vocabulary. Jinx now uses an oxide-red and acid-lime signal pair,
+  paper/ink blocks, offset print-like shadows, a serif-led homepage hero, and
+  only small transform/opacity motion. The system should feel authored and
+  slightly tactile, not "AI product" by default.
+
+- **2026-08-07 — chat became a character workspace.** The local chat now has
+  an authored assistant identity, a compact context drawer for persona,
+  pinned memory, and lorebook notes, plus per-message branching. These are
+  intentionally private, machine-local primitives rather than a social feed
+  or a character marketplace; the Coral tokens remain the visual foundation,
+  while the chat surface is allowed a quieter halo and stronger editorial
+  voice so Jinx feels like a place, not a template.
+- **2026-08-06 — generation model controls aligned with chat.** Image and
+  video now use the same compact pill trigger and searchable installed-model
+  popover as chat. The shared primitive keeps focus, hover, empty, error, and
+  loading states consistent while the existing per-kind local-storage choice
+  remains unchanged.
+- **2026-08-06 — generation picker placement.** Image and video popovers open
+  below their triggers so the prompt form reads top-to-bottom; chat keeps its
+  upward-opening menu above the composer.
+- **2026-08-06 — workbench typography tightened.** Functional section headings
+  now use sentence case, a slightly firmer display scale, and restrained
+  tracking. Conversational copy remains lowercase where it is intentionally
+  part of Jinx's voice.
+- **2026-08-06 — model picker surfaces unified.** An open selector now reads
+  as one joined control: the trigger and its menu share an edge and border
+  instead of floating as two separate pills.
+- **2026-08-06 — workbench headers removed.** Chat, image, video, archive,
+  and settings no longer spend their first viewport on a shared explanatory
+  title/description/deadpan block. Functional headings stay inside each
+  workbench where they label a real control or section, keeping the primary
+  task visible sooner.
+- **2026-08-06 — chat composer visual refinement.** The per-conversation
+  model control is now a compact monochrome pill with a searchable popover of
+  installed models, matching the quiet single-surface composer reference.
+  Settings remains the only place to discover or download models; the picker
+  stays focused on choosing what is already available for this conversation.
+- **2026-08-06 — chat model selection moved into each conversation.** The
+  Chat composer now carries a compact installed-only model control containing
+  only Ollama models already installed on this machine. Its value is
+  persisted with the active chat session, so changing one conversation does
+  not silently change
+  another. Settings remains the model-management surface and its chat model
+  field is now the default for new chats and legacy sessions that have not yet
+  pinned a model.
+- **2026-08-06 — generation model selection simplified.** Image and video
+  workbenches now use one compact installed-only model picker containing only
+  models that are installed on this machine. Model discovery, downloads,
+  licensing, and storage details remain in Settings; generation pages link there without
+  mixing unavailable models into the frequent selection workflow. The last
+  valid image and video choices are remembered independently in versioned
+  local storage and fall back safely if a model is later removed.
+- **2026-08-06 — shell and hierarchy audit.** Re-derived the desktop header as
+  a left-clustered product navigation instead of a centered pill-style nav:
+  wordmark, then all five product routes (`/chat`, `/image`, `/video`,
+  `/archive`, `/settings`), with a restrained coral rule marking the active
+  route and the 44px theme control held at the far edge. The deliberate
+  desktop-only nav decision below is unchanged. The homepage keeps its
+  typographic hero and functional chat preview, while the equal three-card
+  capability triptych is now an asymmetric editorial index of linked rows.
+  App routes keep functional headings inside their workbenches. Also documented
+  the existing Inter exception: only assistant reply prose may use `--font-reply`;
+  the rest of the product remains Geist.
 - **2026-08-03 — mobile nav explicitly dropped, not deferred.** A working
   `HeaderNav.tsx` hamburger + dropdown for `< 640px` was built and verified,
   then reverted at the user's request once a separate native `jinx-mobile`
@@ -64,45 +157,63 @@ modern-minimal
 
 ## Macrostructure family
 
-- **Marketing pages** (`/`): quiet typographic hero, left-aligned, no illustration or
-  character mark — "the hero doesn't need depth, it needs a strong typographic
-  anchor." Below fold: two neutral bordered cards (no colour tinting).
-- **App pages** (`/chat`, `/image`): Workbench-flavored — function carries the page,
-  no enrichment. Same neutral card/button system as marketing pages.
+- **Marketing pages** (`/`): quiet left-aligned typographic hero paired with a
+  functional chat preview, not decorative illustration. Below the fold, an
+  asymmetric capability index uses linked editorial rows rather than an equal
+  card triptych.
+- **App pages** (`/chat`, `/image`, `/video`, `/archive`, `/settings`):
+  Workbench-flavored — function carries the page, no explanatory header
+  enrichment. Each route starts with its working area and uses the neutral
+  card/button/field systems consistently.
 - **Content pages**: none currently.
 
-## Theme — Coral
+## Retired theme reference - Jinx Studio
 
-Warm-grey paper, single restrained coral accent used only as a highlighter (focus
-rings, links, error text) — never as a fill. Primary CTAs are ink-filled, not
-accent-filled.
+Deep ink is the default room; warm paper is the light-mode counterpoint. Oxide
+red is the primary energy signal, acid lime marks selection and healthy/local
+status, and muted mint stays secondary. Accents can fill a control or a small
+surface when they communicate hierarchy; they are never used as a full-page
+wash. Avoid purple-blue AI gradients. Keep the palette coherent and tactile.
 
-- `--color-paper`    oklch(96% 0.008 35)
-- `--color-paper-2`  oklch(93% 0.010 35)
-- `--color-ink`      oklch(20% 0.010 35)
+- `--color-paper`    oklch(96% 0.018 72)
+- `--color-paper-2`  oklch(91.5% 0.024 72)
+- `--color-ink`      oklch(20% 0.025 35)
 - `--color-ink-2` (muted text) oklch(42% 0.010 35) — 7.5:1 vs paper
 - `--color-accent` (coral, surfaces/tints only) oklch(62% 0.16 32)
 - `--color-accent-ink` (coral, text/icon/focus)  oklch(50% 0.16 32) — 5.77:1 vs paper
-- `--color-rule`     oklch(88% 0.008 35)
+- `--color-rule`     oklch(82% 0.025 72)
 - `--color-focus`    oklch(50% 0.16 32)
 
-Accent occupies ≤3% of any viewport — highlighter, not a colour block. Zero-chroma
-neutrals and pure-white-adjacent paper are permitted in this genre (gate loosened for
-modern-minimal), but paper still carries a trace of warm chroma, never `#fff`.
+The values above are the original Coral reference. The active editorial
+override in `src/app/globals.css` is the source of truth for the current pass:
+oxide red `oklch(63% 0.18 29)`, acid lime `oklch(74% 0.16 116)`, warm paper
+`oklch(96% 0.018 72)`, and near-black red-brown dark mode.
 
-**Dark mode** via `prefers-color-scheme`, same anchor hue (35), built from
-`color.md`'s dark-mode recipe — see the changelog entry above.
+Accent occupies a small visual budget outside the homepage hero and active
+generation states. Zero-chroma neutrals and pure-white-adjacent paper are not
+required; the paper token carries a warm chroma and dark mode carries a barely
+blue ink tint.
+
+**Dark mode** starts from `prefers-color-scheme` and can be overridden by the
+persistent header toggle. Dark paper is a near-black red-brown room so oxide
+red remains visible without a synthetic blue glow.
 
 ## Typography
 
 - Display / body: **Geist Sans**, via `next/font/google`. Single-family discipline
   (modern-minimal genre rule — display and body share one family).
 - Labels / mono: **Geist Mono**.
-- No serif anywhere. Headings roman, never italic.
+- Assistant reply prose only: **Inter**, via the `--font-reply` token. This is
+  an explicit, narrow product exception; controls, user messages, headings,
+  labels, navigation, and every other surface stay on Geist.
+- The homepage hero may use a high-contrast editorial serif; app headings stay
+  roman Geist for utility and scanning.
 
 ## Spacing
 
 Unchanged from the Hum pass — 4-point scale, same token names.
+Interactive controls use a 44px minimum target (`--control-min-size`) even
+when their visual treatment is compact.
 
 ## Radius
 
@@ -111,9 +222,11 @@ Smaller/tighter than Hum's — modern-minimal restraint, not Hum's big-rounded w
 
 ## Motion
 
-Minimal. Reveals are off. Route-change fade only (`--ease-out`, 120–180ms). No
-character pulse, no star-burst, no marquee, no bounce/spring easings anywhere — all
-Hum-specific and now removed.
+Motion is quiet but present: route fade, gentle rise-in, ambient drift, menu
+opening, hover lift, and status pulse. Animate only transform and opacity with
+the shared cubic-bezier tokens. `prefers-reduced-motion` collapses these to
+near-zero duration. No character wobble, star-burst, marquee, or celebratory
+bounce.
 
 ## Microinteractions stance
 
@@ -122,30 +235,41 @@ Composed, not celebratory. Silent success everywhere, including the "reply arriv
 
 ## CTA voice
 
-- **Primary** — `.btn`: solid ink fill, paper-colored text, pill radius, subtle
-  opacity-on-hover. "Black-filled primary" per modern-minimal's canonical pair.
-- **Secondary** — `.btn--outline`: hairline border, transparent fill, ink text.
-- No accent-filled buttons anywhere.
+- **Primary** - `.btn`: ink block with an offset print-like hover shadow.
+- **Energy** - `.btn--accent`: oxide-red fill for the main creative action on
+  image/video/home, used once per task surface.
+- **Secondary** - `.btn--outline`: unfilled rule with a tactile offset hover.
 
 ## Per-page allowances
 
-- Marketing (`/`) — typography-only hero, no enrichment.
-- App pages (`/chat`, `/image`) — same restraint; function carries the page.
+- Marketing (`/`) — typographic hero, functional chat preview, and editorial
+  capability index; no ornamental enrichment.
+- App pages (`/chat`, `/image`, `/video`, `/archive`, `/settings`) — same
+  restraint; function carries the page.
 
 ## What pages MUST share
 
-- The `Logomark` glyph (ink-on-paper-2 badge, no colour, no animation).
-- The single coral accent and its highlighter-only deployment.
+- The `Logomark` glyph in the shared studio badge, with no character animation.
+- The monochrome Coral token family (ink/paper base and restrained coral
+  highlighter) and its contrast-safe text variants.
 - Geist Sans + Geist Mono.
 - The `.btn` / `.btn--outline` system.
-- N1a nav (wordmark, 5 links: chat/image gen/video gen/archive/settings,
-  theme toggle — no sign-in, that was removed with Discord OAuth). Desktop
-  only, no mobile fallback — phone users get the native `jinx-mobile` app
-  instead, see the changelog entry below and AGENTS.md's "Mobile companion
-  app" section.
-- Ft2 quiet single-line footer.
-- One deadpan copy aside per page, kept from the Hum pass — still the voice
-  reconciliation with Jinx's actual Discord persona.
+- Left-clustered product nav (wordmark, then five links: chat/images/video/
+  archive/settings; active route shown by a coral underline), with the theme
+  toggle at the far edge. No centered pill container and no sign-in. Desktop
+  only, no mobile fallback — phone users get the native `jinx-mobile` app;
+  see the mobile-nav changelog entry and AGENTS.md's "Mobile companion app"
+  section.
+- Image and video workbenches use the shared compact installed-only model
+  picker; model downloads and catalog details live in Settings, not in
+  generation controls.
+- Chat uses the same installed-only principle in the composer, surfaced as a
+  compact searchable model picker that persists the chosen Ollama model per
+  conversation. Settings owns pulls and the default used when a new
+  conversation is created.
+- Ft2 quiet single-line footer with a small local-mode signal.
+- The homepage may keep one deadpan copy aside as a voice detail; app
+  workbenches do not repeat explanatory asides above their controls.
 
 ## What pages MAY differ on
 

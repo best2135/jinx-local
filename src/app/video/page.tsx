@@ -9,7 +9,16 @@ export const metadata: Metadata = {
 };
 
 export default async function VideoPage() {
-  const { models } = await getVideoModels().catch(() => ({ models: [] }));
+  const modelResult = await getVideoModels()
+    .then(({ models }) => ({ models, modelLoadError: null }))
+    .catch(() => ({
+      models: [],
+      modelLoadError: "The local video model service could not be reached. Check the API service, then reload.",
+    }));
 
-  return <VideoClient models={models} />;
+  return (
+    <div className="studio-page studio-route--video mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-8">
+      <VideoClient models={modelResult.models} modelLoadError={modelResult.modelLoadError} />
+    </div>
+  );
 }

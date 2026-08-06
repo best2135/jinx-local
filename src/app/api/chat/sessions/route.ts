@@ -23,8 +23,15 @@ export async function POST(request: Request) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
 
+  const body = (await request.json().catch(() => ({}))) as { model?: unknown };
+  if (body.model !== undefined && typeof body.model !== "string") {
+    return NextResponse.json({ error: "model must be a string" }, { status: 400 });
+  }
+
+  const model = typeof body.model === "string" ? body.model.trim() : undefined;
+
   try {
-    const result = await createChatSession(LOCAL_USER_ID);
+    const result = await createChatSession(LOCAL_USER_ID, model || undefined);
     return NextResponse.json(result);
   } catch (err) {
     if (err instanceof BackendError) {

@@ -4,23 +4,26 @@
  * as a slim pulsing track) — e.g. before the first Content-Length-bearing
  * chunk arrives, or mid-way through an Ollama pull between status lines.
  */
-export function ProgressBar({ progress }: { progress: number | null }) {
+export function ProgressBar({ progress, label = "Download progress" }: { progress: number | null; label?: string }) {
   const pct = progress === null ? null : Math.max(0, Math.min(1, progress)) * 100;
+  const roundedPct = pct === null ? null : Math.round(pct);
 
   return (
     <div
       role="progressbar"
-      aria-valuenow={pct === null ? undefined : Math.round(pct)}
+      aria-label={label}
+      aria-valuenow={roundedPct ?? undefined}
       aria-valuemin={0}
       aria-valuemax={100}
-      className="h-1.5 w-full overflow-hidden rounded-full bg-paper-2"
+      aria-valuetext={roundedPct === null ? "In progress" : `${roundedPct}% complete`}
+      className="studio-progress h-1.5 w-full overflow-hidden rounded-full bg-paper-2"
     >
       <div
         className={
-          "h-full rounded-full bg-ink transition-[width] duration-300 ease-out " +
+          "h-full origin-left rounded-full bg-ink transition-transform duration-300 ease-out " +
           (pct === null ? "w-1/3 animate-pulse" : "")
         }
-        style={pct === null ? undefined : { width: `${pct}%` }}
+        style={pct === null ? undefined : { transform: `scaleX(${pct / 100})` }}
       />
     </div>
   );

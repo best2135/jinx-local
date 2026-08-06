@@ -10,33 +10,72 @@ export const metadata: Metadata = {
 };
 
 export default async function SettingsPage() {
-  const settings = await getAssistantSettings().catch(() => ({
+  const settingsPromise = getAssistantSettings();
+  const imageModelsPromise = getImageModels();
+  const videoModelsPromise = getVideoModels();
+  const chatStatusPromise = settingsPromise.then((settings) =>
+    settings.chat_model ? getChatModelStatus(settings.chat_model) : { installed: false },
+  );
+
+  const [settingsResult, imageModelsResult, videoModelsResult, chatStatusResult] =
+    await Promise.allSettled([
+      settingsPromise,
+      imageModelsPromise,
+      videoModelsPromise,
+      chatStatusPromise,
+  ]);
+
+  const settingsAvailable = settingsResult.status === "fulfilled";
+  const fallbackSettings = {
     name: "Jinx",
+    tagline: "a local mind with a sharp edge.",
     system_prompt: "",
     hf_token: "",
     chat_model: "",
-  }));
-  const { models: imageModels } = await getImageModels().catch(() => ({ models: [] }));
-  const { models: videoModels } = await getVideoModels().catch(() => ({ models: [] }));
-  const chatModelInstalled = settings.chat_model
-    ? await getChatModelStatus(settings.chat_model)
-        .then((r) => r.installed)
-        .catch(() => false)
-    : false;
+  };
+  const remoteSettings = settingsResult.status === "fulfilled" ? settingsResult.value : null;
+  const settings = {
+    name: typeof remoteSettings?.name === "string" && remoteSettings.name.trim() ? remoteSettings.name : fallbackSettings.name,
+    tagline:
+      typeof remoteSettings?.tagline === "string" && remoteSettings.tagline.trim()
+        ? remoteSettings.tagline
+        : fallbackSettings.tagline,
+    system_prompt: typeof remoteSettings?.system_prompt === "string" ? remoteSettings.system_prompt : fallbackSettings.system_prompt,
+    hf_token: typeof remoteSettings?.hf_token === "string" ? remoteSettings.hf_token : fallbackSettings.hf_token,
+    chat_model: typeof remoteSettings?.chat_model === "string" ? remoteSettings.chat_model : fallbackSettings.chat_model,
+  };
+  const imageModels =
+    imageModelsResult.status === "fulfilled" ? imageModelsResult.value.models : [];
+  const videoModels =
+    videoModelsResult.status === "fulfilled" ? videoModelsResult.value.models : [];
+  const chatModelInstalled =
+    chatStatusResult.status === "fulfilled" ? chatStatusResult.value.installed : false;
 
   return (
     // SettingsClient reads ?download=<kind>:<key> via useSearchParams (the
     // deep link from /image and /video's "pick an uninstalled model" flow),
     // which Next requires to sit under a Suspense boundary.
-    <Suspense fallback={null}>
+    <Suspense
+      fallback={
+        <div className="studio-page studio-route--settings mx-auto w-full max-w-4xl px-6 py-8">
+          <p role="status" className="text-sm text-ink-2">
+            loading settings…
+          </p>
+        </div>
+      }
+    >
       <SettingsClient
         initialName={settings.name}
+        initialTagline={settings.tagline}
         initialSystemPrompt={settings.system_prompt}
         initialHfToken={settings.hf_token}
         initialChatModel={settings.chat_model}
         initialChatModelInstalled={chatModelInstalled}
+        settingsAvailable={settingsAvailable}
         imageModels={imageModels}
+        imageModelsAvailable={imageModelsResult.status === "fulfilled"}
         videoModels={videoModels}
+        videoModelsAvailable={videoModelsResult.status === "fulfilled"}
       />
     </Suspense>
   );

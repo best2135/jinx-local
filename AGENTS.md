@@ -25,13 +25,15 @@ a JSON edit + dropping the checkpoint into ComfyUI's models folder, not a
 code change — see `api/models/README.md`. Currently: three image models
 (`base` SDXL 1.0 — auto-downloaded by `scripts/install.sh`; `juggernaut`
 Juggernaut XL; `flux` Flux.1 Dev, non-commercial license) and one video model
-(`wan22`, Wan 2.2 14B text-to-video). Ollama's chat model is a single env var
-(`LOCAL_LLM_MODEL` in `api/config.py`) as the default, but is now also
-user-editable at runtime via the Settings page (`chat_model` in the
-`settings` table) rather than being a fixed env-only value — one global
-value shared by every session/device, not per-session. `api/models_download.py`
-is the in-app installer behind Settings' per-model "download" buttons and
-the chat-model "pull" control: job-based (same pattern as `video_models.py`
+(`wan22`, Wan 2.2 14B text-to-video). `LOCAL_LLM_MODEL` in `api/config.py`
+seeds Settings' `chat_model`, which is the default for new chats and the
+fallback for legacy sessions without an explicit model. Current web chats
+persist a canonical Ollama tag on `chat_sessions.model`, selected from the
+compact searchable installed-only picker in the composer; switching one conversation no
+longer changes every other conversation. `api/models_download.py` is the
+in-app installer behind Settings' per-model "download" buttons and the
+chat-model "pull" control, and also discovers installed Ollama tags for that
+picker. Downloads are job-based (same pattern as `video_models.py`
 — background thread + poll, since a multi-GB download or an Ollama pull
 takes a while), and it's what backs the `installed`/`downloadable`/`license`
 fields on `ModelInfo`. Still fully local at runtime aside from the one-time
@@ -49,7 +51,7 @@ browser → jinx-web (Next.js)
             └─ Route Handlers (app/api/chat[/sessions/[id]][/stream], app/api/image,
                app/api/video[/status/[jobId]][/result/[jobId]],
                app/api/archive[/[id]][/[id]/file], app/api/settings,
-               app/api/models/{image,video,chat-status,download[/status/[jobId]]},
+               app/api/models/{image,video,chat,chat-status,download[/status/[jobId]]},
                app/api/pairing/{start,complete}, app/api/devices[/[id]],
                app/api/system/health)
                  → proxy to the local FastAPI service, with X-Internal-Secret header
@@ -60,10 +62,11 @@ browser → jinx-web (Next.js)
                                             │  video_models.py       → local ComfyUI only, driven by
                                             │                          api/model_registry.py + api/models/*.json
                                             ├─ api/models_download.py → in-app model/weights installer (job-based)
-                                            ├─ api/chat_store.py, db.py → SQLite (sessions, messages, generation
-                                            │                          records, paired mobile devices)
+                                            │                          + installed Ollama model discovery
+                                            ├─ api/chat_store.py, db.py → SQLite (sessions + per-chat model, messages,
+                                            │                          generation records, paired mobile devices)
                                             ├─ api/system_health.py  → read-only nvidia-smi + service-reachability
-                                            └─ api/settings_store.py → assistant name/system prompt/hf_token/chat_model
+                                            └─ api/settings_store.py → assistant name/system prompt/hf_token/chat default
 ```
 
 The browser never talks to FastAPI directly — only this Next.js server does.
@@ -161,8 +164,8 @@ job-based-video endpoints, same as the web app today), a generation
 **archive tab** (reusing the existing `GET /api/archive` and
 `GET/DELETE /api/archive/[id]` endpoints — no backend changes needed, this
 client-side plumbing had been sitting unused in `src/api.ts` since pairing
-was first built), and a **settings tab** (read-only assistant name/chat
-model mirror, a manual dark-mode override persisted in `SecureStore`, and a
+was first built), and a **settings tab** (read-only assistant name/default
+chat-model mirror, a manual dark-mode override persisted in `SecureStore`, and a
 self-service "forget this device" action — deliberately *not* a clone of
 the web Settings page's editable model-management/paired-devices-admin
 sections, which stay web-only per `MOBILE_APP_SPEC.md`'s scope decisions).
@@ -172,6 +175,13 @@ supported there). A real installable release APK (`npm run android` in
 jinx-mobile, now `expo run:android --variant release`) has also been built,
 installed, and manually verified against this machine's own Ollama/ComfyUI
 stack — not just run through Expo Go/a dev client.
+
+The web Chat composer now selects an installed Ollama model per conversation.
+The session API additions are backward-compatible, so current mobile clients
+automatically use a model pinned from the web even though the mobile UI does
+not yet expose its own selector. Until that follow-up lands, mobile's model
+label should be treated as the Settings default, not authoritative provenance
+for the active conversation.
 
 **Bug caught while wiring the archive tab**: `DELETE /api/archive/[id]`
 (`src/app/api/archive/[id]/route.ts`) was missing the `requireDeviceOrLocal`
@@ -252,10 +262,10 @@ reach for any of those because they sound like good "anti-slop" polish, they
 were tried here and explicitly rejected by this user — don't reintroduce
 them without asking first.
 
-The **one deadpan copy aside per page** (see the line under the homepage
-hero, and equivalents on `/chat` / `/image`) survived the theme switch — it's
-the voice reconciliation with Jinx's actual non-hype Discord persona
-(`config.SYSTEM_PROMPT`), independent of which theme is running.
+The homepage may keep one deadpan copy aside beneath its hero as the voice
+reconciliation with Jinx's actual non-hype Discord persona
+(`config.SYSTEM_PROMPT`). App workbenches intentionally do not repeat
+explanatory title/description/asides above their controls.
 
 **Dark mode** has a manual toggle (`ThemeToggle.tsx`, header, persists to
 `localStorage`) that overrides the `prefers-color-scheme` default — both are
@@ -376,6 +386,43 @@ Self-hosted only, by design — this is a "run it on your own computer"
 product, not a hosted multi-tenant service. `compose.yaml` bundles all four
 services (`web`, `api`, `ollama`, `comfyui`) for exactly that: one machine,
 one GPU, one user. There's no Vercel/cloud-backend split anymore.
+
+## Version control workflow
+
+Git is part of the implementation workflow, not an afterthought. Preserve
+existing user work and keep each task recoverable:
+
+1. **Inspect before editing.** Run `git status --short --branch`,
+   `git log -1 --oneline --decorate`, and `git diff --stat`. Treat any existing
+   modifications or untracked files as user-owned. Never reset, clean, discard,
+   or silently fold them into a new task.
+2. **Branch clean work.** When the tree is clean and the task is authorized,
+   branch from the current base with the `codex/` prefix, for example
+   `git switch -c codex/chat-model-picker`. Do not work directly on `master`.
+   If the tree is already dirty, keep the current work intact and ask before
+   rebasing, stashing, or creating a branch that would include it.
+3. **Make cohesive checkpoints.** Keep a change focused and commit logical
+   slices separately when a task has independent backend, frontend, or docs
+   work. Stage explicit paths (avoid `git add -A` while tooling files are
+   untracked), inspect `git diff --staged`, then use an imperative message such
+   as `feat: add per-chat model selection` or `fix: align model picker focus`.
+4. **Verify before committing.** Run the smallest relevant checks plus
+   `git diff --check`. For web changes this normally includes `npx tsc --noEmit`,
+   `npx eslint src`, and `npm run build`; for API changes also run the relevant
+   Python checks or tests. Do not claim a commit is ready while required checks
+   are failing.
+5. **Report the checkpoint.** After a successful commit, confirm the commit
+   hash, branch, test results, and `git status --short --branch`. Leave the tree
+   clean unless the user explicitly wants work left uncommitted.
+6. **Push only with approval.** Never push, open a pull request, rewrite
+   history, force-push, or merge into `master` unless the user explicitly asks.
+   Before pushing, re-check the remote, branch, outgoing commits, and clean
+   status; use `git push -u origin <branch>` for a new feature branch.
+
+Destructive commands such as `git reset --hard`, `git checkout --`,
+`git restore`, `git clean`, force-push, and deleting branches require explicit
+user authorization and a verified target. Prefer recoverable diffs, focused
+commits, and a temporary branch over destructive cleanup.
 
 ## Known follow-ups, not done yet
 

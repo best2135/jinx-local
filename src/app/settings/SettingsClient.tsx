@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import QRCode from "qrcode";
 
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useGeneration } from "@/components/GenerationProvider";
 import { ProgressBar } from "@/components/ProgressBar";
 import type { ModelInfo, ModelKind } from "@/lib/api";
@@ -22,6 +23,9 @@ function PairedDevicesSection() {
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
   const [pairing, setPairing] = useState<{ code: string; expiresAt: string; qrDataUrl: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pairingPending, setPairingPending] = useState(false);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<DeviceInfo | null>(null);
 
   async function refreshDevices(): Promise<DeviceInfo[] | null> {
     try {
@@ -32,21 +36,30 @@ function PairedDevicesSection() {
       return data.devices as DeviceInfo[];
     } catch (err) {
       setError(err instanceof Error ? err.message : "couldn't load devices");
+      setDevices((current) => current ?? []);
       return null;
     }
   }
 
   useEffect(() => {
-    (async () => {
+    let cancelled = false;
+    async function loadDevices() {
       try {
         const res = await fetch("/api/devices");
         const data = await res.json();
         if (!res.ok) throw new Error(data.error ?? "couldn't load devices");
-        setDevices(data.devices);
+        if (!cancelled) setDevices(data.devices);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "couldn't load devices");
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "couldn't load devices");
+          setDevices([]);
+        }
       }
-    })();
+    }
+    void loadDevices();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // While a QR code is showing, poll for the moment a new device shows up
@@ -64,8 +77,16 @@ function PairedDevicesSection() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pairing]);
 
+  useEffect(() => {
+    if (!pairing) return;
+    const remainingMs = new Date(pairing.expiresAt).getTime() - Date.now();
+    const timeout = window.setTimeout(() => setPairing(null), Math.max(0, remainingMs));
+    return () => window.clearTimeout(timeout);
+  }, [pairing]);
+
   async function startPairing() {
     setError(null);
+    setPairingPending(true);
     try {
       const res = await fetch("/api/pairing/start", { method: "POST" });
       const data = await res.json();
@@ -75,11 +96,14 @@ function PairedDevicesSection() {
       setPairing({ code: data.code, expiresAt: data.expires_at, qrDataUrl });
     } catch (err) {
       setError(err instanceof Error ? err.message : "couldn't start pairing");
+    } finally {
+      setPairingPending(false);
     }
   }
 
   async function revoke(id: string) {
     setError(null);
+    setRevokingId(id);
     try {
       const res = await fetch(`/api/devices/${id}`, { method: "DELETE" });
       if (!res.ok) {
@@ -87,67 +111,144 @@ function PairedDevicesSection() {
         throw new Error(data.error ?? "couldn't revoke device");
       }
       await refreshDevices();
+      setRevokeTarget(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "couldn't revoke device");
+    } finally {
+      setRevokingId(null);
     }
   }
 
+  const activeDevices = devices?.filter((device) => !device.revoked) ?? [];
+  const revokedDevices = devices?.filter((device) => device.revoked) ?? [];
+
   return (
-    <div className="card overflow-hidden">
-      <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-        <h2 className="font-display text-base font-semibold">paired devices</h2>
-      </div>
-
-      <div className="flex flex-col gap-5 p-5">
-        <p className="text-sm text-ink-2">
-          pair the jinx mobile app to this PC by scanning a QR code. the phone never runs any model itself, it just
-          talks to this machine.
-        </p>
-
-        {!pairing && (
-          <button type="button" onClick={() => void startPairing()} className="btn btn--outline self-start">
-            show pairing code
-          </button>
-        )}
-
-        {pairing && (
-          <div className="flex flex-col items-center gap-3 self-start rounded-lg border border-rule p-4">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={pairing.qrDataUrl} alt="pairing QR code" width={220} height={220} />
-            <p className="mono-label">{pairing.code}</p>
-            <p className="text-[13px] text-ink-2">
-              expires {new Date(pairing.expiresAt).toLocaleTimeString()}, waiting for scan…
-            </p>
-          </div>
-        )}
-
-        {error && (
-          <p role="alert" className="text-sm text-accent-ink">
-            {error}
-          </p>
-        )}
-
-        <div className="flex flex-col divide-y divide-rule border-t border-rule">
-          {devices === null && <p className="py-3 text-sm text-ink-2">loading…</p>}
-          {devices && devices.length === 0 && <p className="py-3 text-sm text-ink-2">no devices paired yet.</p>}
-          {devices?.map((d) => (
-            <div key={d.id} className="flex items-center justify-between gap-3 py-3">
-              <div className="flex flex-col">
-                <span className="text-sm font-medium">
-                  {d.name} {d.revoked && <span className="mono-label ml-1">revoked</span>}
-                </span>
-                <span className="text-[13px] text-ink-2">last seen {new Date(d.last_seen_at).toLocaleString()}</span>
-              </div>
-              {!d.revoked && (
-                <button type="button" onClick={() => void revoke(d.id)} className="btn btn--outline btn--sm">
-                  revoke
-                </button>
-              )}
-            </div>
-          ))}
+    <>
+      <section id="devices" className="studio-panel card scroll-mt-6 overflow-hidden">
+        <div className="flex items-center justify-between border-b border-rule px-5 py-4">
+          <h2 className="font-display text-lg font-semibold tracking-[-0.015em]">Paired devices</h2>
         </div>
-      </div>
-    </div>
+
+        <div className="flex flex-col gap-5 p-5">
+          <p className="text-sm leading-relaxed text-ink-2">
+            pair the jinx mobile app to this PC by scanning a QR code. the phone never runs any model itself, it just
+            talks to this machine.
+          </p>
+
+          {!pairing && (
+            <button
+              type="button"
+              onClick={() => void startPairing()}
+              disabled={pairingPending}
+              className="btn btn--outline self-start"
+            >
+              {pairingPending ? "creating code…" : "show pairing code"}
+            </button>
+          )}
+
+          {pairing && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex max-w-full flex-col items-center gap-3 self-start rounded-lg border border-rule p-4"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={pairing.qrDataUrl}
+                alt="Pairing QR code"
+                width={220}
+                height={220}
+                className="max-w-full bg-white"
+              />
+              <p className="font-mono text-sm tracking-[0.18em]">{pairing.code}</p>
+              <p className="text-center text-[13px] text-ink-2">
+                expires{" "}
+                <time dateTime={pairing.expiresAt}>{new Date(pairing.expiresAt).toLocaleTimeString()}</time>, waiting
+                for scan…
+              </p>
+              <button type="button" onClick={() => setPairing(null)} className="btn btn--outline btn--sm">
+                cancel pairing
+              </button>
+            </div>
+          )}
+
+          {error && (
+            <p role="alert" className="text-sm text-accent-ink">
+              {error}
+            </p>
+          )}
+
+          <div className="flex flex-col border-t border-rule">
+            {devices === null && (
+              <p role="status" className="py-3 text-sm text-ink-2">
+                loading devices…
+              </p>
+            )}
+            {devices && devices.length === 0 && !error && (
+              <p className="py-3 text-sm text-ink-2">no devices paired yet.</p>
+            )}
+            {activeDevices.map((device) => (
+              <div key={device.id} className="flex items-center justify-between gap-3 border-b border-rule py-3">
+                <div className="min-w-0 flex-1">
+                  <span className="block break-words text-sm font-medium">{device.name}</span>
+                  <span className="block text-[13px] text-ink-2">
+                    last seen{" "}
+                    <time dateTime={device.last_seen_at}>{new Date(device.last_seen_at).toLocaleString()}</time>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRevokeTarget(device)}
+                  disabled={revokingId === device.id}
+                  className="btn btn--outline btn--sm shrink-0"
+                >
+                  {revokingId === device.id ? "revoking…" : "revoke"}
+                </button>
+              </div>
+            ))}
+
+            {devices && activeDevices.length === 0 && devices.length > 0 && (
+              <p className="py-3 text-sm text-ink-2">no active devices.</p>
+            )}
+
+            {revokedDevices.length > 0 && (
+              <details className="pt-3">
+                <summary className="cursor-pointer text-sm font-medium text-ink-2 hover:text-ink">
+                  revoked devices ({revokedDevices.length})
+                </summary>
+                <div className="mt-2 divide-y divide-rule border-t border-rule">
+                  {revokedDevices.map((device) => (
+                    <div key={device.id} className="min-w-0 py-3">
+                      <span className="block break-words text-sm font-medium">{device.name}</span>
+                      <span className="block text-[13px] text-ink-2">
+                        last seen{" "}
+                        <time dateTime={device.last_seen_at}>{new Date(device.last_seen_at).toLocaleString()}</time>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <ConfirmDialog
+        open={revokeTarget !== null}
+        title="revoke this device?"
+        description={
+          revokeTarget
+            ? `${revokeTarget.name} will lose access immediately and must be paired again to reconnect.`
+            : "This device will lose access immediately."
+        }
+        confirmLabel="revoke device"
+        pending={revokeTarget !== null && revokingId === revokeTarget.id}
+        onConfirm={() => {
+          if (revokeTarget) void revoke(revokeTarget.id);
+        }}
+        onClose={() => setRevokeTarget(null)}
+      />
+    </>
   );
 }
 
@@ -181,6 +282,8 @@ function ModelCard({
   const { models } = useGeneration();
   const isActiveJob = models.kind === kind && models.key === model.key;
   const downloading = isActiveJob && (models.status === "queued" || models.status === "running");
+  const anotherDownloadRunning =
+    !isActiveJob && (models.status === "queued" || models.status === "running");
   const installed = model.installed || (isActiveJob && models.status === "done");
   const canAutoDownload = model.downloadable && (model.license !== "gated-hf" || hfTokenSaved);
 
@@ -188,8 +291,8 @@ function ModelCard({
     <div
       ref={registerRef}
       className={
-        "flex flex-col gap-2 rounded-lg border px-3.5 py-3 text-sm transition-colors " +
-        (highlighted ? "border-accent-ink ring-2 ring-accent-ink ring-offset-2 ring-offset-paper" : "border-rule")
+        "flex scroll-mt-24 flex-col gap-2 px-1 py-4 text-sm first:pt-0 last:pb-0 " +
+        (highlighted ? "rounded-lg bg-paper-2 ring-2 ring-accent-ink ring-offset-2 ring-offset-paper" : "")
       }
     >
       <div className="flex items-start justify-between gap-3">
@@ -203,7 +306,7 @@ function ModelCard({
       </div>
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-2">
-        {model.size_gb != null && <span>~{model.size_gb}GB</span>}
+        {model.size_gb != null && <span>~{model.size_gb} GB</span>}
         <span>{licenseLabel(model.license)}</span>
         {model.source_url && (
           <a
@@ -223,8 +326,8 @@ function ModelCard({
         <div className="mt-1 flex flex-col gap-1.5">
           {downloading ? (
             <>
-              <ProgressBar progress={models.progress} />
-              <span className="mono-label">
+              <ProgressBar progress={models.progress} label={`Downloading ${model.label}`} />
+              <span role="status" aria-live="polite" className="mono-label">
                 {models.status === "queued"
                   ? "queued…"
                   : models.progress != null
@@ -235,7 +338,7 @@ function ModelCard({
           ) : (
             <button
               type="button"
-              disabled={!canAutoDownload}
+              disabled={!canAutoDownload || anotherDownloadRunning}
               onClick={() => void models.start(kind, model.key)}
               className="btn btn--sm self-start"
             >
@@ -244,6 +347,9 @@ function ModelCard({
           )}
           {!canAutoDownload && model.license === "gated-hf" && (
             <p className="text-[13px] text-ink-2">add a Hugging Face token above to enable this download.</p>
+          )}
+          {anotherDownloadRunning && (
+            <p className="text-[13px] text-ink-2">another model download is already in progress.</p>
           )}
           {isActiveJob && models.status === "error" && (
             <p role="alert" className="text-[13px] text-accent-ink">
@@ -262,40 +368,63 @@ function ModelCard({
 
 function ChatModelSection({
   chatModel,
+  savedChatModel,
   setChatModel,
   initialInstalled,
+  disabled,
 }: {
   chatModel: string;
+  savedChatModel: string;
   setChatModel: (v: string) => void;
   initialInstalled: boolean;
+  disabled: boolean;
 }) {
   const { models } = useGeneration();
   const [tag, setTag] = useState(chatModel);
   const isActiveJob = models.kind === "chat" && models.key === tag;
   const pulling = isActiveJob && (models.status === "queued" || models.status === "running");
+  const anotherDownloadRunning =
+    !isActiveJob && (models.status === "queued" || models.status === "running");
   const justPulled = isActiveJob && models.status === "done";
+  const savedModelInstalled =
+    initialInstalled ||
+    (models.kind === "chat" && models.key === savedChatModel && models.status === "done");
 
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-sm text-ink-2">
-        currently active: <span className="font-mono">{chatModel || "none set"}</span>{" "}
+      <p className="min-w-0 break-words text-sm text-ink-2">
+        saved default for new chats and legacy unpinned sessions:{" "}
+        <span className="font-mono text-ink">{savedChatModel || "none set"}</span>{" "}
         <span className="mono-label rounded-full bg-paper-2 px-2 py-0.5">
-          {initialInstalled || justPulled ? "installed" : "not installed"}
+          {savedModelInstalled ? "installed" : "not installed"}
         </span>
       </p>
 
+      {chatModel !== savedChatModel && (
+        <p role="status" className="break-words text-sm text-ink-2">
+          default after save: <span className="font-mono text-ink">{chatModel}</span>
+        </p>
+      )}
+
+      <label htmlFor="chat-model-tag" className="font-display text-sm font-semibold">
+        model tag to pull
+      </label>
       <div className="flex flex-wrap items-center gap-2">
         <input
+          id="chat-model-tag"
+          name="chat_model_tag"
           type="text"
           value={tag}
           onChange={(e) => setTag(e.target.value)}
           placeholder="e.g. llama3.1:8b"
           autoComplete="off"
-          className="min-w-0 flex-1 rounded-lg border border-rule bg-paper px-3.5 py-2.5 text-[15px] outline-none focus-visible:border-accent-ink"
+          spellCheck={false}
+          disabled={disabled}
+          className="field-control min-w-0 flex-1 text-[15px]"
         />
         <button
           type="button"
-          disabled={pulling || !tag.trim()}
+          disabled={disabled || pulling || anotherDownloadRunning || !tag.trim()}
           onClick={() => void models.start("chat", tag.trim())}
           className="btn btn--sm"
         >
@@ -303,9 +432,19 @@ function ChatModelSection({
         </button>
       </div>
 
+      {anotherDownloadRunning && (
+        <p className="text-sm text-ink-2">another model download is already in progress.</p>
+      )}
+
       <div className="flex flex-wrap gap-2">
         {CHAT_MODEL_SUGGESTIONS.map((s) => (
-          <button key={s} type="button" onClick={() => setTag(s)} className="btn btn--outline btn--sm">
+          <button
+            key={s}
+            type="button"
+            disabled={disabled}
+            onClick={() => setTag(s)}
+            className="btn btn--outline btn--sm max-w-full break-all text-left"
+          >
             {s}
           </button>
         ))}
@@ -313,8 +452,8 @@ function ChatModelSection({
 
       {pulling && (
         <div className="flex flex-col gap-1.5">
-          <ProgressBar progress={models.progress} />
-          <span className="mono-label">
+          <ProgressBar progress={models.progress} label={`Pulling ${tag}`} />
+          <span role="status" aria-live="polite" className="mono-label break-words">
             {models.statusText ?? (models.status === "queued" ? "queued…" : "pulling…")}
           </span>
         </div>
@@ -327,11 +466,16 @@ function ChatModelSection({
       )}
 
       {justPulled && (
-        <div className="flex items-center gap-2">
-          <p className="text-sm text-ink-2">pulled.</p>
+        <div role="status" aria-live="polite" className="flex flex-wrap items-center gap-2">
+          <p className="text-sm text-ink-2">download complete.</p>
           {chatModel !== tag && (
-            <button type="button" onClick={() => setChatModel(tag)} className="btn btn--outline btn--sm">
-              use this model
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => setChatModel(tag)}
+              className="btn btn--outline btn--sm"
+            >
+              use as default
             </button>
           )}
         </div>
@@ -342,28 +486,54 @@ function ChatModelSection({
 
 export function SettingsClient({
   initialName,
+  initialTagline,
   initialSystemPrompt,
   initialHfToken,
   initialChatModel,
   initialChatModelInstalled,
+  settingsAvailable,
   imageModels,
+  imageModelsAvailable,
   videoModels,
+  videoModelsAvailable,
 }: {
   initialName: string;
+  initialTagline: string;
   initialSystemPrompt: string;
   initialHfToken: string;
   initialChatModel: string;
   initialChatModelInstalled: boolean;
+  settingsAvailable: boolean;
   imageModels: ModelInfo[];
+  imageModelsAvailable: boolean;
   videoModels: ModelInfo[];
+  videoModelsAvailable: boolean;
 }) {
   const [name, setName] = useState(initialName);
+  const [tagline, setTagline] = useState(initialTagline);
   const [systemPrompt, setSystemPrompt] = useState(initialSystemPrompt);
   const [hfToken, setHfToken] = useState(initialHfToken);
   const [chatModel, setChatModel] = useState(initialChatModel);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [persisted, setPersisted] = useState({
+    name: initialName,
+    tagline: initialTagline,
+    systemPrompt: initialSystemPrompt,
+    hfToken: initialHfToken,
+    chatModel: initialChatModel,
+  });
+
+  const isDirty = useMemo(
+    () =>
+      name !== persisted.name ||
+      tagline !== persisted.tagline ||
+      systemPrompt !== persisted.systemPrompt ||
+      hfToken !== persisted.hfToken ||
+      chatModel !== persisted.chatModel,
+    [chatModel, hfToken, name, persisted, systemPrompt, tagline],
+  );
 
   const searchParams = useSearchParams();
   const download = searchParams.get("download");
@@ -373,10 +543,24 @@ export function SettingsClient({
 
   useEffect(() => {
     if (!downloadKind || !downloadKey) return;
-    cardRefs.current.get(`${downloadKind}:${downloadKey}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    cardRefs.current
+      .get(`${downloadKind}:${downloadKey}`)
+      ?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "center" });
   }, [downloadKind, downloadKey]);
 
+  useEffect(() => {
+    if (!isDirty) return;
+    function warnBeforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
+  }, [isDirty]);
+
   async function save() {
+    if (!settingsAvailable) return;
     setPending(true);
     setError(null);
     setSaved(false);
@@ -384,14 +568,28 @@ export function SettingsClient({
       const res = await fetch("/api/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, system_prompt: systemPrompt, hf_token: hfToken, chat_model: chatModel }),
+        body: JSON.stringify({
+          name,
+          tagline,
+          system_prompt: systemPrompt,
+          hf_token: hfToken,
+          chat_model: chatModel,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "save failed");
       setName(data.name);
+      setTagline(data.tagline);
       setSystemPrompt(data.system_prompt);
       setHfToken(data.hf_token);
       setChatModel(data.chat_model);
+      setPersisted({
+        name: data.name,
+        tagline: data.tagline,
+        systemPrompt: data.system_prompt,
+        hfToken: data.hf_token,
+        chatModel: data.chat_model,
+      });
       setSaved(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "save failed");
@@ -401,150 +599,240 @@ export function SettingsClient({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-8">
-      <div className="card overflow-hidden">
-        <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-          <h1 className="font-display text-base font-semibold">settings</h1>
-        </div>
+    <div className="studio-page studio-route--settings mx-auto flex w-full max-w-4xl flex-col gap-6 px-6 py-8">
+      <nav aria-label="Settings sections" className="studio-settings-nav flex flex-wrap gap-x-5 gap-y-2 border-b border-rule pb-3">
+        <a href="#assistant" className="text-sm font-medium text-ink-2 hover:text-ink">
+          assistant
+        </a>
+        <a href="#models" className="text-sm font-medium text-ink-2 hover:text-ink">
+          models
+        </a>
+        <a href="#devices" className="text-sm font-medium text-ink-2 hover:text-ink">
+          paired devices
+        </a>
+      </nav>
 
-        <form
-          className="flex flex-col gap-5 p-5"
-          onSubmit={(e) => {
-            e.preventDefault();
-            setSaved(false);
-            void save();
-          }}
-        >
-          <div>
-            <label htmlFor="assistant-name" className="mb-2 block font-display text-sm font-semibold">
-              assistant name
-            </label>
-            <p className="mb-2 text-sm text-ink-2">
-              used anywhere the system prompt below references <code>{"{{name}}"}</code>.
-            </p>
-            <input
-              id="assistant-name"
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              autoComplete="off"
-              className="w-full rounded-lg border border-rule bg-paper px-3.5 py-2.5 text-[15px] outline-none focus-visible:border-accent-ink"
-            />
+      <form
+        name="assistant-settings"
+        className="flex flex-col gap-6"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setSaved(false);
+          void save();
+        }}
+      >
+        <section id="assistant" className="studio-panel card scroll-mt-6 overflow-hidden">
+          <div className="flex items-center justify-between border-b border-rule px-5 py-4">
+            <h2 className="font-display text-lg font-semibold tracking-[-0.015em]">Assistant</h2>
           </div>
 
-          <div>
-            <label htmlFor="system-prompt" className="mb-2 block font-display text-sm font-semibold">
-              system prompt
-            </label>
-            <textarea
-              id="system-prompt"
-              value={systemPrompt}
-              onChange={(e) => setSystemPrompt(e.target.value)}
-              rows={16}
-              autoComplete="off"
-              spellCheck={false}
-              className="w-full resize-y rounded-lg border border-rule bg-paper px-3.5 py-2.5 font-mono text-sm outline-none focus-visible:border-accent-ink"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="hf-token" className="mb-2 block font-display text-sm font-semibold">
-              hugging face token
-            </label>
-            <p className="mb-2 text-sm text-ink-2">
-              only needed for gated downloads below (Flux.1 Dev). Get one at{" "}
-              <a
-                href="https://huggingface.co/settings/tokens"
-                target="_blank"
-                rel="noreferrer"
-                className="font-medium text-accent-ink hover:underline"
-              >
-                huggingface.co/settings/tokens
-              </a>
-              .
-            </p>
-            <input
-              id="hf-token"
-              type="password"
-              value={hfToken}
-              onChange={(e) => setHfToken(e.target.value)}
-              autoComplete="off"
-              placeholder="hf_…"
-              className="w-full rounded-lg border border-rule bg-paper px-3.5 py-2.5 text-[15px] outline-none focus-visible:border-accent-ink"
-            />
-          </div>
-
-          {error && (
-            <p role="alert" className="text-sm text-accent-ink">
-              {error}
+          {!settingsAvailable && (
+            <p role="alert" className="border-b border-rule px-5 py-3 text-sm text-accent-ink">
+              couldn&rsquo;t load saved settings. check that the local API is running, then refresh this page. editing is
+              disabled so blank fallback values cannot overwrite your configuration.
             </p>
           )}
-          {saved && !error && <p className="text-sm text-ink-2">saved.</p>}
 
-          <div className="flex items-center gap-3">
-            <button type="submit" disabled={pending} className="btn">
-              {pending ? "saving…" : "save"}
-            </button>
-          </div>
-        </form>
-      </div>
-
-      <div className="card overflow-hidden">
-        <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-          <h2 className="font-display text-base font-semibold">models</h2>
-        </div>
-
-        <div className="flex flex-col gap-6 p-5">
-          <div>
-            <h3 className="mb-3 font-display text-sm font-semibold">image generation</h3>
-            <div className="flex flex-col gap-3">
-              {imageModels.map((m) => (
-                <ModelCard
-                  key={m.key}
-                  model={m}
-                  kind="image"
-                  hfTokenSaved={!!hfToken.trim()}
-                  highlighted={downloadKind === "image" && downloadKey === m.key}
-                  registerRef={(el) => {
-                    if (el) cardRefs.current.set(`image:${m.key}`, el);
-                    else cardRefs.current.delete(`image:${m.key}`);
-                  }}
-                />
-              ))}
-              {imageModels.length === 0 && <p className="text-sm text-ink-2">no image models configured.</p>}
+          <fieldset disabled={!settingsAvailable} className="flex flex-col gap-5 p-5 disabled:opacity-60">
+            <div>
+              <label htmlFor="assistant-name" className="mb-2 block font-display text-sm font-semibold">
+                assistant name
+              </label>
+              <p id="assistant-name-help" className="mb-2 text-sm text-ink-2">
+                used anywhere the system prompt below references <code>{"{{name}}"}</code>.
+              </p>
+              <input
+                id="assistant-name"
+                name="assistant_name"
+                type="text"
+                value={name}
+                required
+                aria-describedby="assistant-name-help"
+                onChange={(event) => {
+                  setName(event.target.value);
+                  setSaved(false);
+                }}
+                autoComplete="off"
+                className="field-control text-[15px]"
+              />
             </div>
-          </div>
 
-          <div>
-            <h3 className="mb-3 font-display text-sm font-semibold">video generation</h3>
-            <div className="flex flex-col gap-3">
-              {videoModels.map((m) => (
-                <ModelCard
-                  key={m.key}
-                  model={m}
-                  kind="video"
-                  hfTokenSaved={!!hfToken.trim()}
-                  highlighted={downloadKind === "video" && downloadKey === m.key}
-                  registerRef={(el) => {
-                    if (el) cardRefs.current.set(`video:${m.key}`, el);
-                    else cardRefs.current.delete(`video:${m.key}`);
-                  }}
-                />
-              ))}
-              {videoModels.length === 0 && <p className="text-sm text-ink-2">no video models configured.</p>}
+            <div>
+              <label htmlFor="assistant-tagline" className="mb-2 block font-display text-sm font-semibold">
+                character tagline
+              </label>
+              <p id="assistant-tagline-help" className="mb-2 text-sm text-ink-2">
+                the short line that introduces this assistant in the chat workspace.
+              </p>
+              <input
+                id="assistant-tagline"
+                name="assistant_tagline"
+                type="text"
+                value={tagline}
+                maxLength={120}
+                aria-describedby="assistant-tagline-help"
+                onChange={(event) => {
+                  setTagline(event.target.value);
+                  setSaved(false);
+                }}
+                autoComplete="off"
+                className="field-control text-[15px]"
+              />
             </div>
+
+            <div>
+              <label htmlFor="system-prompt" className="mb-2 block font-display text-sm font-semibold">
+                system prompt
+              </label>
+              <textarea
+                id="system-prompt"
+                name="system_prompt"
+                value={systemPrompt}
+                onChange={(event) => {
+                  setSystemPrompt(event.target.value);
+                  setSaved(false);
+                }}
+                rows={14}
+                autoComplete="off"
+                spellCheck={false}
+                className="field-control font-mono text-sm"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="hf-token" className="mb-2 block font-display text-sm font-semibold">
+                hugging face token
+              </label>
+              <p id="hf-token-help" className="mb-2 text-sm text-ink-2">
+                only needed for gated downloads below (Flux.1 Dev). Get one at{" "}
+                <a
+                  href="https://huggingface.co/settings/tokens"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-accent-ink hover:underline"
+                >
+                  huggingface.co/settings/tokens
+                </a>
+                . save the token before starting a gated download.
+              </p>
+              <input
+                id="hf-token"
+                name="hf_token"
+                type="password"
+                value={hfToken}
+                onChange={(event) => {
+                  setHfToken(event.target.value);
+                  setSaved(false);
+                }}
+                aria-describedby="hf-token-help"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="hf_…"
+                className="field-control text-[15px]"
+              />
+            </div>
+          </fieldset>
+        </section>
+
+        <section id="models" className="studio-panel card scroll-mt-6 overflow-hidden">
+          <div className="flex items-center justify-between border-b border-rule px-5 py-4">
+            <h2 className="font-display text-lg font-semibold tracking-[-0.015em]">Models</h2>
           </div>
 
-          <div>
-            <h3 className="mb-3 font-display text-sm font-semibold">chat model</h3>
-            <ChatModelSection
-              chatModel={chatModel}
-              setChatModel={setChatModel}
-              initialInstalled={initialChatModelInstalled}
-            />
+          <div className="flex flex-col gap-7 p-5">
+            <section aria-labelledby="image-models-heading">
+              <h3 id="image-models-heading" className="mb-3 font-display text-sm font-semibold">
+                image generation
+              </h3>
+              {!imageModelsAvailable ? (
+                <p role="alert" className="text-sm text-accent-ink">
+                  image models are unavailable. check the local API, then refresh.
+                </p>
+              ) : (
+                <div className="divide-y divide-rule">
+                  {imageModels.map((modelInfo) => (
+                    <ModelCard
+                      key={modelInfo.key}
+                      model={modelInfo}
+                      kind="image"
+                      hfTokenSaved={!!persisted.hfToken.trim()}
+                      highlighted={downloadKind === "image" && downloadKey === modelInfo.key}
+                      registerRef={(element) => {
+                        if (element) cardRefs.current.set(`image:${modelInfo.key}`, element);
+                        else cardRefs.current.delete(`image:${modelInfo.key}`);
+                      }}
+                    />
+                  ))}
+                  {imageModels.length === 0 && <p className="py-3 text-sm text-ink-2">no image models configured.</p>}
+                </div>
+              )}
+            </section>
+
+            <section aria-labelledby="video-models-heading" className="border-t border-rule pt-7">
+              <h3 id="video-models-heading" className="mb-3 font-display text-sm font-semibold">
+                video generation
+              </h3>
+              {!videoModelsAvailable ? (
+                <p role="alert" className="text-sm text-accent-ink">
+                  video models are unavailable. check the local API, then refresh.
+                </p>
+              ) : (
+                <div className="divide-y divide-rule">
+                  {videoModels.map((modelInfo) => (
+                    <ModelCard
+                      key={modelInfo.key}
+                      model={modelInfo}
+                      kind="video"
+                      hfTokenSaved={!!persisted.hfToken.trim()}
+                      highlighted={downloadKind === "video" && downloadKey === modelInfo.key}
+                      registerRef={(element) => {
+                        if (element) cardRefs.current.set(`video:${modelInfo.key}`, element);
+                        else cardRefs.current.delete(`video:${modelInfo.key}`);
+                      }}
+                    />
+                  ))}
+                  {videoModels.length === 0 && <p className="py-3 text-sm text-ink-2">no video models configured.</p>}
+                </div>
+              )}
+            </section>
+
+            <section aria-labelledby="chat-model-heading" className="border-t border-rule pt-7">
+              <h3 id="chat-model-heading" className="mb-3 font-display text-sm font-semibold">
+                chat default
+              </h3>
+              <ChatModelSection
+                chatModel={chatModel}
+                savedChatModel={persisted.chatModel}
+                setChatModel={(value) => {
+                  setChatModel(value);
+                  setSaved(false);
+                }}
+                initialInstalled={initialChatModelInstalled}
+                disabled={!settingsAvailable}
+              />
+            </section>
           </div>
+        </section>
+
+        <div className="studio-settings-savebar sticky bottom-4 z-20 flex flex-col gap-3 rounded-[var(--radius-card)] border border-rule bg-paper p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div aria-live="polite" className="min-w-0 text-sm text-ink-2">
+            {error ? (
+              <p role="alert" className="text-accent-ink">
+                {error}
+              </p>
+            ) : saved ? (
+              <p role="status">settings saved.</p>
+            ) : isDirty ? (
+              <p role="status">unsaved changes.</p>
+            ) : (
+              <p role="status">settings match the saved configuration.</p>
+            )}
+          </div>
+          <button type="submit" disabled={pending || !settingsAvailable || !isDirty} className="btn shrink-0">
+            {pending ? "saving…" : "save settings"}
+          </button>
         </div>
-      </div>
+      </form>
 
       <PairedDevicesSection />
     </div>

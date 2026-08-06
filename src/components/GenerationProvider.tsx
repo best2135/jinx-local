@@ -177,10 +177,11 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
 
   const generateImage = useCallback(async () => {
     const trimmed = imagePrompt.trim();
-    if (!trimmed || imagePending) return;
+    if (!trimmed || !imageModel || imagePending) return;
 
     setImagePending(true);
     setImageError(null);
+    setImageResult(null);
 
     try {
       const res = await fetch("/api/image", {
@@ -200,6 +201,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         });
       });
     } catch (err) {
+      setImageResult(null);
       setImageError(err instanceof Error ? err.message : "generation failed, try again in a sec");
     } finally {
       setImagePending(false);
@@ -208,7 +210,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
 
   const generateVideo = useCallback(async () => {
     const trimmed = videoPrompt.trim();
-    if (!trimmed || videoSubmitting) return;
+    if (!trimmed || !videoModel || videoSubmitting) return;
 
     setVideoSubmitting(true);
     setVideoError(null);

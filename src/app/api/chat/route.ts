@@ -8,16 +8,19 @@ export async function POST(request: Request) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
 
-  const { message, sessionId } = await request.json();
+  const { message, sessionId, context } = await request.json();
   if (typeof message !== "string" || !message.trim()) {
     return NextResponse.json({ error: "empty message" }, { status: 400 });
   }
   if (typeof sessionId !== "string" || !sessionId) {
     return NextResponse.json({ error: "missing sessionId" }, { status: 400 });
   }
+  if (context !== undefined && typeof context !== "string") {
+    return NextResponse.json({ error: "context must be a string" }, { status: 400 });
+  }
 
   try {
-    const result = await sendChatMessage(LOCAL_USER_ID, sessionId, message.trim());
+    const result = await sendChatMessage(LOCAL_USER_ID, sessionId, message.trim(), context?.slice(0, 8000));
     return NextResponse.json(result);
   } catch (err) {
     if (err instanceof BackendError) {

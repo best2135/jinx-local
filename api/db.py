@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT 'New chat',
+  model TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -77,6 +78,12 @@ def _connect() -> sqlite3.Connection:
 def init_db():
     with _connect() as conn:
         conn.executescript(_SCHEMA)
+        # CREATE TABLE IF NOT EXISTS does not add columns to an existing
+        # installation. Keep this migration explicit so pre-model sessions
+        # retain NULL here and therefore continue following the global default.
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(chat_sessions)")}
+        if "model" not in columns:
+            conn.execute("ALTER TABLE chat_sessions ADD COLUMN model TEXT")
 
 
 def _now() -> str:
@@ -112,24 +119,45 @@ def set_settings(values: dict[str, str]):
 
 # --- chat sessions ---------------------------------------------------------
 
-def create_session(user_id: str) -> str:
+def create_session(user_id: str, model: str | None = None) -> str:
     session_id = uuid.uuid4().hex
     now = _now()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO chat_sessions (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-            (session_id, user_id, "New chat", now, now),
+            "INSERT INTO chat_sessions (id, user_id, title, model, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (session_id, user_id, "New chat", model, now, now),
         )
     return session_id
 
 
-def list_sessions(user_id: str) -> list[dict]:
+def list_sessions(user_id: str, fallback_model: str | None = None) -> list[dict]:
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT id, title, updated_at FROM chat_sessions WHERE user_id = ? ORDER BY updated_at DESC",
-            (user_id,),
+            "SELECT id, title, updated_at, COALESCE(model, ?) AS model "
+            "FROM chat_sessions WHERE user_id = ? ORDER BY updated_at DESC",
+            (fallback_model, user_id),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def get_session(session_id: str, user_id: str, fallback_model: str | None = None) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT id, title, updated_at, COALESCE(model, ?) AS model "
+            "FROM chat_sessions WHERE id = ? AND user_id = ?",
+            (fallback_model, session_id, user_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def update_session_model(session_id: str, user_id: str, model: str) -> bool:
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE chat_sessions SET model = ? WHERE id = ? AND user_id = ?",
+            (model, session_id, user_id),
+        )
+    return cur.rowcount > 0
 
 
 def _session_owner(conn: sqlite3.Connection, session_id: str) -> str | None:
@@ -187,6 +215,54 @@ def delete_session(session_id: str, user_id: str) -> bool:
         conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
         conn.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
     return True
+
+
+def branch_session(
+    session_id: str,
+    user_id: str,
+    model: str | None = None,
+    message_index: int | None = None,
+) -> dict | None:
+    """Create a new session from an existing conversation prefix.
+
+    `message_index` is a zero-based inclusive message index. Omitting it copies
+    the full conversation, which is useful for a clean branch before the next
+    prompt. The original session remains untouched.
+    """
+    with _connect() as conn:
+        source = conn.execute(
+            "SELECT id, user_id, title, model FROM chat_sessions WHERE id = ? AND user_id = ?",
+            (session_id, user_id),
+        ).fetchone()
+        if source is None:
+            return None
+
+        rows = conn.execute(
+            "SELECT role, message, created_at FROM chat_messages WHERE session_id = ? ORDER BY id ASC",
+            (session_id,),
+        ).fetchall()
+        if message_index is not None:
+            rows = rows[: max(0, message_index + 1)]
+
+        new_id = uuid.uuid4().hex
+        now = _now()
+        title = source["title"].strip() or "New chat"
+        branch_title = f"{title} · branch"
+        effective_model = model or source["model"]
+        conn.execute(
+            "INSERT INTO chat_sessions (id, user_id, title, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (new_id, user_id, branch_title[:120], effective_model, now, now),
+        )
+        conn.executemany(
+            "INSERT INTO chat_messages (session_id, role, message, created_at) VALUES (?, ?, ?, ?)",
+            [(new_id, row["role"], row["message"], row["created_at"]) for row in rows],
+        )
+    return {
+        "id": new_id,
+        "title": branch_title[:120],
+        "updated_at": now,
+        "model": effective_model,
+    }
 
 
 # --- generation archive ------------------------------------------------------

@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 interface GenerationInfo {
   id: string;
@@ -48,6 +50,8 @@ export function ArchiveClient() {
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState<GenerationInfo | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<GenerationInfo | null>(null);
+  const previewDialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     (async () => {
@@ -63,39 +67,59 @@ export function ArchiveClient() {
     })();
   }, []);
 
-  async function deleteGeneration(id: string) {
+  useEffect(() => {
+    const dialog = previewDialogRef.current;
+    if (!dialog) return;
+
+    if (active && !dialog.open) dialog.showModal();
+    if (!active && dialog.open) dialog.close();
+  }, [active]);
+
+  function closePreview() {
+    previewDialogRef.current?.close();
+    setActive(null);
+  }
+
+  async function deleteGeneration(id: string): Promise<boolean> {
     setDeletingId(id);
+    setError(null);
     try {
       const res = await fetch(`/api/archive/${id}`, { method: "DELETE" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error ?? "couldn't delete that");
       setGenerations((prev) => (prev ? prev.filter((g) => g.id !== id) : prev));
       setActive((prev) => (prev?.id === id ? null : prev));
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "couldn't delete that");
+      return false;
     } finally {
       setDeletingId(null);
     }
   }
 
-  return (
-    <div className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
-      <div className="mb-6 flex items-center justify-between">
-        <h1 className="font-display text-base font-semibold">archive</h1>
-        {generations && generations.length > 0 && (
-          <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">
-            {generations.length} generation{generations.length === 1 ? "" : "s"}
-          </span>
-        )}
-      </div>
+  async function confirmDelete() {
+    if (!deleteTarget) return;
+    const deleted = await deleteGeneration(deleteTarget.id);
+    if (deleted) setDeleteTarget(null);
+  }
 
+  return (
+    <div
+      className="studio-page studio-route--archive mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-6 py-8"
+      aria-busy={generations === null}
+    >
       {error && (
         <p role="alert" className="mb-4 text-sm text-accent-ink">
           {error}
         </p>
       )}
 
-      {generations === null && <p className="text-sm text-ink-2">loading…</p>}
+      {generations === null && (
+        <p role="status" className="text-sm text-ink-2">
+          loading archive…
+        </p>
+      )}
 
       {generations !== null && generations.length === 0 && !error && (
         <div className="card flex flex-col items-center gap-3 px-6 py-16 text-center text-ink-2">
@@ -109,10 +133,14 @@ export function ArchiveClient() {
       {generations && generations.length > 0 && (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
           {generations.map((g) => (
-            <div key={g.id} className="card group relative flex flex-col overflow-hidden transition-shadow hover:shadow-sm">
+            <article
+              key={g.id}
+              className="studio-archive-card card group relative flex flex-col [contain-intrinsic-size:320px] [content-visibility:auto]"
+            >
               <button
                 type="button"
                 onClick={() => setActive(g)}
+                aria-haspopup="dialog"
                 className="flex flex-1 flex-col overflow-hidden text-left"
               >
                 <div className="aspect-square w-full overflow-hidden bg-paper-2">
@@ -121,7 +149,11 @@ export function ArchiveClient() {
                     <img
                       src={`/api/archive/${g.id}/file`}
                       alt={g.prompt}
-                      className="h-full w-full object-cover transition-transform group-hover:scale-105"
+                      width={512}
+                      height={512}
+                      loading="lazy"
+                      decoding="async"
+                      className="h-full w-full object-cover"
                     />
                   ) : (
                     <video
@@ -129,6 +161,7 @@ export function ArchiveClient() {
                       muted
                       playsInline
                       preload="metadata"
+                      aria-label={`Video preview: ${g.prompt}`}
                       className="h-full w-full object-cover"
                     />
                   )}
@@ -145,7 +178,7 @@ export function ArchiveClient() {
                 download={downloadName(g)}
                 onClick={(e) => e.stopPropagation()}
                 aria-label={`download ${g.prompt}`}
-                className="absolute top-2 left-2 grid h-7 w-7 place-items-center rounded-full bg-ink/60 text-paper opacity-0 transition-opacity group-hover:opacity-100 hover:bg-ink/80 focus-visible:opacity-100"
+                className="absolute top-2 left-2 grid h-11 w-11 place-items-center rounded-full bg-ink/80 text-paper opacity-90 transition-opacity hover:opacity-100"
               >
                 <DownloadIcon />
               </a>
@@ -153,11 +186,11 @@ export function ArchiveClient() {
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  deleteGeneration(g.id);
+                  setDeleteTarget(g);
                 }}
                 disabled={deletingId === g.id}
                 aria-label={`delete ${g.prompt}`}
-                className="absolute top-2 right-2 grid h-7 w-7 place-items-center rounded-full bg-ink/60 text-paper opacity-0 transition-opacity group-hover:opacity-100 hover:bg-ink/80 focus-visible:opacity-100 disabled:opacity-50"
+                className="absolute top-2 right-2 grid h-11 w-11 place-items-center rounded-full bg-ink/80 text-paper opacity-90 transition-opacity hover:opacity-100 disabled:opacity-50"
               >
                 {deletingId === g.id ? (
                   <span className="mono-label text-[10px]">…</span>
@@ -167,26 +200,31 @@ export function ArchiveClient() {
                   </svg>
                 )}
               </button>
-            </div>
+            </article>
           ))}
         </div>
       )}
 
-      {active && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={active.prompt}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/60 p-6"
-          onClick={() => setActive(null)}
-        >
-          <div
-            className="card flex max-h-full w-full max-w-2xl flex-col overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-              <h2 className="font-display text-base font-semibold">{active.kind === "image" ? "image" : "video"}</h2>
-              <div className="flex items-center gap-2">
+      <dialog
+        ref={previewDialogRef}
+        aria-labelledby="archive-preview-title"
+        className="studio-archive-dialog m-auto max-h-[calc(100dvh-3rem)] w-[min(42rem,calc(100%-3rem))] overflow-hidden rounded-[var(--radius-card)] border border-rule bg-paper p-0 text-ink shadow-2xl backdrop:bg-black/70"
+        onCancel={(event) => {
+          event.preventDefault();
+          closePreview();
+        }}
+        onClose={() => setActive(null)}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closePreview();
+        }}
+      >
+        {active && (
+          <div className="flex max-h-[calc(100dvh-3rem)] min-w-0 flex-col overflow-hidden">
+            <div className="flex flex-col gap-3 border-b border-rule px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <h2 id="archive-preview-title" className="font-display text-lg font-semibold">
+                {active.kind === "image" ? "image" : "video"}
+              </h2>
+              <div className="flex flex-wrap items-center gap-2">
                 <a
                   href={`/api/archive/${active.id}/file`}
                   download={downloadName(active)}
@@ -196,43 +234,59 @@ export function ArchiveClient() {
                 </a>
                 <button
                   type="button"
-                  onClick={() => deleteGeneration(active.id)}
+                  onClick={() => setDeleteTarget(active)}
                   disabled={deletingId === active.id}
                   className="btn btn--outline btn--sm text-accent-ink disabled:opacity-50"
                 >
                   {deletingId === active.id ? "deleting…" : "delete"}
                 </button>
-                <button type="button" onClick={() => setActive(null)} className="btn btn--outline btn--sm">
+                <button type="button" onClick={closePreview} className="btn btn--outline btn--sm">
                   close
                 </button>
               </div>
             </div>
-            <div className="flex items-center justify-center bg-paper-2 p-4">
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-paper-2 p-4 overscroll-contain">
               {active.kind === "image" ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={`/api/archive/${active.id}/file`}
                   alt={active.prompt}
+                  width={1024}
+                  height={1024}
                   className="max-h-[60vh] w-full rounded-md object-contain"
                 />
               ) : (
                 <video
                   src={`/api/archive/${active.id}/file`}
                   controls
-                  autoPlay
+                  aria-label={`Generated video: ${active.prompt}`}
                   className="max-h-[60vh] w-full rounded-md"
                 />
               )}
             </div>
             <div className="flex flex-col gap-1 px-5 py-3.5">
-              <p className="text-[15px] text-pretty">{active.prompt}</p>
+              <p className="break-words text-[15px] text-pretty">{active.prompt}</p>
               <span className="mono-label">
                 {active.model} · {formatDate(active.created_at)}
               </span>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </dialog>
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="delete this generation?"
+        description={
+          deleteTarget
+            ? `This permanently removes “${deleteTarget.prompt}” and its local file.`
+            : "This permanently removes the generation and its local file."
+        }
+        confirmLabel="delete generation"
+        pending={deleteTarget !== null && deletingId === deleteTarget.id}
+        onConfirm={() => void confirmDelete()}
+        onClose={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }
