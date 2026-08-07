@@ -7,6 +7,7 @@ import { CharacterContextPanel, type ContextTab, type LoreEntry } from "@/compon
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ModelPicker } from "@/components/ModelPicker";
 import { Logomark } from "@/components/Logomark";
+import { MarkdownMessage } from "@/components/MarkdownMessage";
 import type { ChatAttachment, ModelInfo } from "@/lib/api";
 
 type InlineImageAttachment = ChatAttachment & { image_base64?: string };
@@ -853,15 +854,15 @@ export function ChatClient({
                     {m.role === "user" ? userName : safeAssistantName} · {m.time}
                   </span>
                   {m.text && (
-                    <p
+                    <div
                       className={
                         m.role === "user"
                           ? "rounded-2xl rounded-tr-sm bg-ink px-4 py-3 text-[15px] leading-relaxed text-paper text-pretty break-words"
                           : "rounded-2xl rounded-tl-sm border border-rule bg-paper-2 px-4 py-3 text-[15px] leading-relaxed text-pretty break-words font-reply"
                       }
                     >
-                      {m.text}
-                    </p>
+                      <MarkdownMessage>{m.text}</MarkdownMessage>
+                    </div>
                   )}
                   {m.attachment && (
                     <figure className="max-w-[34rem] overflow-hidden rounded-2xl rounded-tl-sm border border-rule bg-paper-2">
