@@ -172,7 +172,7 @@ export function InstalledModelPicker({
   }
 
   return (
-    <div ref={pickerRef} className="studio-model-picker relative flex min-w-0 flex-col gap-1.5">
+    <div ref={pickerRef} className="app-model-picker relative flex min-w-0 flex-col gap-1.5">
       <label htmlFor={controlId} className="sr-only">
         {label} model
       </label>
@@ -202,7 +202,7 @@ export function InstalledModelPicker({
               id={menuId}
               role="listbox"
               aria-label={`Installed ${label} models`}
-              className={`studio-model-picker__menu absolute ${menuPositionClass} right-0 z-30 w-full overflow-hidden border border-rule bg-paper-2 shadow-md`}
+              className={`app-model-picker__menu absolute ${menuPositionClass} right-0 z-30 w-full overflow-hidden border border-rule bg-paper-2 shadow-md`}
             >
               <div className="flex items-center gap-2 border-b border-rule px-3 focus-within:ring-1 focus-within:ring-inset focus-within:ring-accent-ink">
                 <span className="shrink-0 text-ink-2">
@@ -238,7 +238,7 @@ export function InstalledModelPicker({
                             chooseModel(model);
                           }
                         }}
-                        className="studio-model-picker__option flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-paper hover:text-ink focus-visible:bg-paper"
+                        className="app-model-picker__option flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-paper hover:text-ink focus-visible:bg-paper"
                       >
                         <span className="min-w-0 flex-1 truncate font-mono">{shortModelLabel(model)}</span>
                         {selected && (
@@ -282,7 +282,7 @@ export function InstalledModelPicker({
               }
             }}
             title={selectedModel?.label}
-            className={`studio-model-picker__trigger flex min-h-11 min-w-0 w-full items-center justify-between gap-2 border border-transparent bg-paper-2 px-3.5 py-2 text-left text-sm text-ink transition-[background-color,box-shadow] duration-[var(--dur-short)] ease-[var(--ease-out)] hover:bg-paper-2/80 focus-visible:outline-2 focus-visible:outline-accent-ink focus-visible:outline-offset-2 ${open ? `${triggerOpenClass} shadow-md` : "rounded-full"}`}
+            className={`app-model-picker__trigger flex min-h-11 min-w-0 w-full items-center justify-between gap-2 border border-transparent bg-paper-2 px-3.5 py-2 text-left text-sm text-ink transition-[background-color,box-shadow] duration-[var(--dur-short)] ease-[var(--ease-out)] hover:bg-paper-2/80 focus-visible:outline-2 focus-visible:outline-accent-ink focus-visible:outline-offset-2 ${open ? `${triggerOpenClass} shadow-md` : "rounded-full"}`}
           >
             <span className="min-w-0 flex-1 truncate font-mono">
               {selectedModel ? shortModelLabel(selectedModel) : `choose a ${label} model`}

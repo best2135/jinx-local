@@ -35,16 +35,16 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
           : "";
 
   return (
-    <div className="studio-workbench studio-workbench--video grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
-      <section className="studio-panel studio-panel--controls card overflow-hidden lg:col-span-5" aria-labelledby="video-controls-title">
-        <div className="studio-control-header flex items-center justify-between border-b border-rule px-5 py-4">
+    <div className="app-workbench app-workbench--video grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
+      <section className="app-panel app-panel--controls card overflow-hidden lg:col-span-5" aria-labelledby="video-controls-title">
+        <div className="app-control-header flex items-center justify-between border-b border-rule px-5 py-4">
           <div>
-            <p className="eyebrow">video / queue</p>
+            <p className="eyebrow">Create</p>
             <h2 id="video-controls-title" className="mt-1 font-display text-[18px] font-semibold tracking-[-0.03em]">
-              Direct a clip
+              Create a video
             </h2>
           </div>
-          <span className="studio-runtime-tag mono-label"><span aria-hidden className="studio-runtime-dot" /> local</span>
+          <span className="app-runtime-tag mono-label"><span aria-hidden className="app-runtime-dot" /> local</span>
         </div>
 
         <form
@@ -57,7 +57,7 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
         >
           <div>
             <label htmlFor="video-prompt" className="mb-2 block font-display text-sm font-semibold">
-              Describe the shot
+              Prompt
             </label>
             <textarea
               id="video-prompt"
@@ -91,7 +91,7 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
             }
             className="btn btn--accent self-start"
           >
-            {submitting ? "starting…" : rendering ? "rendering…" : "generate video"}
+            {submitting ? "Starting…" : rendering ? "Rendering…" : "Generate video"}
           </button>
         </form>
 
@@ -102,9 +102,9 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
         )}
       </section>
 
-      <section className="studio-panel studio-panel--preview flex flex-col lg:col-span-7" aria-labelledby="video-preview-title">
+      <section className="app-panel app-panel--preview flex flex-col lg:col-span-7" aria-labelledby="video-preview-title">
           <div className="card flex min-h-[24rem] flex-1 flex-col overflow-hidden lg:min-h-[32rem]">
-          <div className="studio-stage-header flex items-center justify-between border-b border-rule px-5 py-4">
+          <div className="app-stage-header flex items-center justify-between border-b border-rule px-5 py-4">
             <div>
               <p className="eyebrow">render stage</p>
               <h2 id="video-preview-title" className="mt-1 font-display text-[18px] font-semibold tracking-[-0.03em]">
@@ -113,7 +113,7 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
             </div>
             {(submitting || jobStatus) && (
               <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">
-                {submitting ? "starting" : jobStatus === "done" ? "ready" : jobStatus}
+                {submitting ? "Starting" : jobStatus === "done" ? "Ready" : jobStatus}
               </span>
             )}
           </div>
@@ -129,7 +129,7 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
                   <PreviewIcon />
                 </span>
                 <p className="max-w-sm text-sm leading-6">
-                  Choose a downloaded model and start a render. It continues in the background if you leave this page.
+                  Choose an installed model and start a render. It continues in the background if you leave this page.
                 </p>
               </div>
             )}
@@ -140,7 +140,7 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
                   aria-hidden="true"
                   className="flex aspect-video w-full max-w-md animate-pulse items-center justify-center rounded-lg bg-paper-2 text-sm"
                 >
-                  {submitting ? "starting…" : jobStatus === "queued" ? "queued…" : "rendering…"}
+                  {submitting ? "Starting…" : jobStatus === "queued" ? "Queued…" : "Rendering…"}
                 </div>
                 <p className="max-w-md text-sm leading-6">
                   Video generation runs locally in the background. You can leave this page and check back later.
@@ -150,7 +150,7 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
 
             {error && !submitting && !rendering && (
               <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center">
-                <p className="font-display text-base font-semibold text-accent-ink">video generation failed</p>
+                <p className="font-display text-base font-semibold text-accent-ink">Video generation failed</p>
                 <p className="text-sm leading-6 text-ink-2">{error}</p>
               </div>
             )}
@@ -164,13 +164,13 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
                   aria-label="Generated video"
                 />
                 <figcaption className="flex items-center justify-between px-1 pb-1 font-mono text-xs text-ink-2">
-                  <span>local render</span>
+                  <span>Local render</span>
                   <a
                     href={`/api/video/result/${jobId}`}
                     download={`jinx-video-${jobId}.mp4`}
                     className="font-medium text-accent-ink underline-offset-4 hover:underline"
                   >
-                    download video
+                    Download video
                   </a>
                 </figcaption>
               </figure>

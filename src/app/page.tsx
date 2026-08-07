@@ -65,10 +65,10 @@ function ChatPreview() {
     <div
       role="group"
       aria-label="Example local chat"
-      className="card studio-home-preview w-full max-w-sm overflow-hidden"
+      className="card app-home-preview w-full max-w-sm overflow-hidden"
     >
       <div className="flex items-center justify-between border-b border-rule px-4 py-3">
-        <span className="mono-label">chat</span>
+          <span className="mono-label">Chat</span>
         <span className="flex items-center gap-1.5 text-xs text-ink-2">
           <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-accent-ink" />
           running locally
@@ -80,12 +80,12 @@ function ChatPreview() {
             <Logomark size={12} />
           </span>
           <p className="rounded-2xl rounded-tl-md bg-paper-2 px-3.5 py-2 text-[13px] leading-snug">
-            yo what can you actually do
+            What can you do?
           </p>
         </div>
         <div className="flex justify-end">
           <p className="max-w-[85%] rounded-2xl rounded-tr-md bg-ink px-3.5 py-2 text-[13px] leading-snug text-paper">
-            chat, images, video. all on your own hardware, your pick of model for each.
+            Chat, images, and video — on your own hardware.
           </p>
         </div>
       </div>
@@ -122,60 +122,59 @@ const CAPABILITIES = [
 
 export default function Home() {
   return (
-    <div className="studio-page studio-home mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-4 sm:px-7">
-      <section className="studio-home__hero grid flex-1 grid-cols-1 items-center gap-12 border-b border-rule pt-12 pb-16 sm:pt-16 sm:pb-24 lg:grid-cols-12 lg:gap-16 lg:pt-20 lg:pb-28">
-        <div className="studio-home__copy flex flex-col gap-6 lg:col-span-7">
+    <div className="app-page app-home mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-4 sm:px-7">
+      <section className="app-home__hero grid flex-1 grid-cols-1 items-center gap-12 border-b border-rule pt-12 pb-16 sm:pt-16 sm:pb-24 lg:grid-cols-12 lg:gap-16 lg:pt-20 lg:pb-28">
+        <div className="app-home__copy flex flex-col gap-6 lg:col-span-7">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="eyebrow">local creative workstation</span>
+            <span className="eyebrow">Private by default</span>
             <span className="inline-flex items-center gap-2 border-l border-rule pl-3 text-xs text-ink-2">
-              <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-mint" />
+              <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-ink-2" />
               ready on this machine
             </span>
           </div>
           <h1 className="max-w-2xl font-display text-4xl leading-none font-semibold tracking-tight text-balance sm:text-5xl lg:text-6xl">
-            A private studio for local models.
+            Private AI, on your machine.
           </h1>
           <p className="max-w-lg text-lg leading-relaxed text-ink-2 text-pretty">
-            Talk to your models, render images, and queue video jobs from one
-            calm workspace. Everything runs on your hardware, with the model
-            you choose.
+            Chat with local models, create images, and queue video jobs from one
+            focused workspace. You choose the model; your machine does the work.
           </p>
 
           <div className="flex flex-wrap gap-3">
             <Link href="/chat" className="btn btn--accent">
-              open chat
+              Open chat
             </Link>
             <Link href="/image" className="btn btn--outline">
-              generate an image
+              Generate an image
             </Link>
             <Link href="/video" className="btn btn--outline">
-              generate a video
+              Generate a video
             </Link>
           </div>
 
           <div className="flex flex-wrap items-center gap-4 border-t border-rule pt-4 text-xs text-ink-2">
-            <span className="mono-label">ollama / comfyui / sqlite</span>
-            <span>no account</span>
-            <span>no cloud fallback</span>
+            <span className="mono-label">Ollama / ComfyUI / SQLite</span>
+            <span>No account</span>
+            <span>No cloud fallback</span>
           </div>
         </div>
 
-        <div className="studio-home__preview hidden justify-center lg:col-span-5 lg:flex lg:justify-end">
+        <div className="app-home__preview hidden justify-center lg:col-span-5 lg:flex lg:justify-end">
           <ChatPreview />
         </div>
       </section>
 
       <section
         aria-labelledby="capabilities-heading"
-        className="studio-home__capabilities grid gap-8 py-14 sm:py-16 lg:grid-cols-12 lg:gap-12"
+        className="app-home__capabilities grid gap-8 py-14 sm:py-16 lg:grid-cols-12 lg:gap-12"
       >
         <div className="lg:col-span-4">
-          <p className="mono-label mb-3">capability index</p>
+          <p className="mono-label mb-3">What you can do</p>
           <h2
             id="capabilities-heading"
             className="max-w-xs font-display text-2xl font-semibold tracking-tight text-balance sm:text-3xl"
           >
-            Three surfaces. One local runtime.
+            One workspace for conversation and creation.
           </h2>
         </div>
 
@@ -184,7 +183,7 @@ export default function Home() {
             <li key={href} className="border-t border-rule first:border-t-0 lg:first:border-t">
               <Link
                 href={href}
-                className="studio-home__capability group -mx-3 grid min-h-28 gap-4 rounded-xl px-3 py-6 transition-colors hover:bg-paper-2 sm:grid-cols-[2.5rem_2.75rem_minmax(10rem,0.8fr)_minmax(0,1.2fr)_1.5rem] sm:items-start"
+                className="app-home__capability group -mx-3 grid min-h-28 gap-4 rounded-xl px-3 py-6 transition-colors hover:bg-paper-2 sm:grid-cols-[2.5rem_2.75rem_minmax(10rem,0.8fr)_minmax(0,1.2fr)_1.5rem] sm:items-start"
               >
                 <span className="mono-label pt-1">{number}</span>
                 <span className="grid h-10 w-10 place-items-center rounded-full bg-paper-2 text-ink transition-colors group-hover:bg-paper">

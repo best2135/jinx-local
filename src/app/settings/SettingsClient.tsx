@@ -124,7 +124,7 @@ function PairedDevicesSection() {
 
   return (
     <>
-      <section id="devices" className="studio-panel card scroll-mt-6 overflow-hidden">
+      <section id="devices" className="app-panel card scroll-mt-6 overflow-hidden">
         <div className="flex items-center justify-between border-b border-rule px-5 py-4">
           <h2 className="font-display text-lg font-semibold tracking-[-0.015em]">Paired devices</h2>
         </div>
@@ -599,23 +599,23 @@ export function SettingsClient({
   }
 
   return (
-    <div className="studio-page studio-route--settings mx-auto flex w-full max-w-[1040px] flex-col gap-6 px-4 py-7 sm:px-7 sm:py-8">
-      <header className="studio-route-heading flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-5">
+    <div className="app-page app-route--settings mx-auto flex w-full max-w-[1040px] flex-col gap-6 px-4 py-7 sm:px-7 sm:py-8">
+      <header className="app-route-heading flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-5">
         <div>
-          <p className="eyebrow">control room / local runtime</p>
+          <p className="eyebrow">Workspace</p>
           <h1 className="mt-2 font-display text-3xl font-semibold tracking-[-0.055em] sm:text-4xl">Settings</h1>
         </div>
-        <p className="max-w-xs text-right text-sm leading-relaxed text-ink-2">Shape the assistant, install models, and pair the devices that can reach this machine.</p>
+        <p className="max-w-xs text-right text-sm leading-relaxed text-ink-2">Manage the assistant, installed models, and devices that can reach this machine.</p>
       </header>
-      <nav aria-label="Settings sections" className="studio-settings-nav flex flex-wrap gap-x-5 gap-y-2 border-b border-rule pb-3">
+      <nav aria-label="Settings sections" className="app-settings-nav flex flex-wrap gap-x-5 gap-y-2 border-b border-rule pb-3">
         <a href="#assistant" className="text-sm font-medium text-ink-2 hover:text-ink">
-          assistant
+          Assistant
         </a>
         <a href="#models" className="text-sm font-medium text-ink-2 hover:text-ink">
-          models
+          Models
         </a>
         <a href="#devices" className="text-sm font-medium text-ink-2 hover:text-ink">
-          paired devices
+          Paired devices
         </a>
       </nav>
 
@@ -628,7 +628,7 @@ export function SettingsClient({
           void save();
         }}
       >
-        <section id="assistant" className="studio-panel card scroll-mt-6 overflow-hidden">
+        <section id="assistant" className="app-panel card scroll-mt-6 overflow-hidden">
           <div className="flex items-center justify-between border-b border-rule px-5 py-4">
             <h2 className="font-display text-lg font-semibold tracking-[-0.015em]">Assistant</h2>
           </div>
@@ -643,7 +643,7 @@ export function SettingsClient({
           <fieldset disabled={!settingsAvailable} className="flex flex-col gap-5 p-5 disabled:opacity-60">
             <div>
               <label htmlFor="assistant-name" className="mb-2 block font-display text-sm font-semibold">
-                assistant name
+                Assistant name
               </label>
               <p id="assistant-name-help" className="mb-2 text-sm text-ink-2">
                 used anywhere the system prompt below references <code>{"{{name}}"}</code>.
@@ -666,7 +666,7 @@ export function SettingsClient({
 
             <div>
               <label htmlFor="assistant-tagline" className="mb-2 block font-display text-sm font-semibold">
-                character tagline
+                Character tagline
               </label>
               <p id="assistant-tagline-help" className="mb-2 text-sm text-ink-2">
                 the short line that introduces this assistant in the chat workspace.
@@ -689,7 +689,7 @@ export function SettingsClient({
 
             <div>
               <label htmlFor="system-prompt" className="mb-2 block font-display text-sm font-semibold">
-                system prompt
+                System prompt
               </label>
               <textarea
                 id="system-prompt"
@@ -708,7 +708,7 @@ export function SettingsClient({
 
             <div>
               <label htmlFor="hf-token" className="mb-2 block font-display text-sm font-semibold">
-                hugging face token
+                Hugging Face token
               </label>
               <p id="hf-token-help" className="mb-2 text-sm text-ink-2">
                 only needed for gated downloads below (Flux.1 Dev). Get one at{" "}
@@ -741,7 +741,7 @@ export function SettingsClient({
           </fieldset>
         </section>
 
-        <section id="models" className="studio-panel card scroll-mt-6 overflow-hidden">
+        <section id="models" className="app-panel card scroll-mt-6 overflow-hidden">
           <div className="flex items-center justify-between border-b border-rule px-5 py-4">
             <h2 className="font-display text-lg font-semibold tracking-[-0.015em]">Models</h2>
           </div>
@@ -749,7 +749,7 @@ export function SettingsClient({
           <div className="flex flex-col gap-7 p-5">
             <section aria-labelledby="image-models-heading">
               <h3 id="image-models-heading" className="mb-3 font-display text-sm font-semibold">
-                image generation
+                Image generation
               </h3>
               {!imageModelsAvailable ? (
                 <p role="alert" className="text-sm text-accent-ink">
@@ -777,7 +777,7 @@ export function SettingsClient({
 
             <section aria-labelledby="video-models-heading" className="border-t border-rule pt-7">
               <h3 id="video-models-heading" className="mb-3 font-display text-sm font-semibold">
-                video generation
+                Video generation
               </h3>
               {!videoModelsAvailable ? (
                 <p role="alert" className="text-sm text-accent-ink">
@@ -805,7 +805,7 @@ export function SettingsClient({
 
             <section aria-labelledby="chat-model-heading" className="border-t border-rule pt-7">
               <h3 id="chat-model-heading" className="mb-3 font-display text-sm font-semibold">
-                chat default
+                Chat default
               </h3>
               <ChatModelSection
                 chatModel={chatModel}
@@ -821,7 +821,7 @@ export function SettingsClient({
           </div>
         </section>
 
-        <div className="studio-settings-savebar sticky bottom-4 z-20 flex flex-col gap-3 rounded-[var(--radius-card)] border border-rule bg-paper p-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="app-settings-savebar sticky bottom-4 z-20 flex flex-col gap-3 rounded-[var(--radius-card)] border border-rule bg-paper p-3 sm:flex-row sm:items-center sm:justify-between">
           <div aria-live="polite" className="min-w-0 text-sm text-ink-2">
             {error ? (
               <p role="alert" className="text-accent-ink">

@@ -749,7 +749,7 @@ export function ChatClient({
     (typeof assistantTagline === "string" ? assistantTagline.trim() : "") || "a local mind with a sharp edge.";
 
   return (
-    <div className="studio-page studio-route--chat chat-workspace mx-auto flex w-full max-w-[88rem] flex-1 flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6 lg:min-h-0">
+    <div className="app-page app-route--chat chat-workspace mx-auto flex w-full max-w-[88rem] flex-1 flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6 lg:min-h-0">
       <div className="flex min-h-0 flex-1 flex-col gap-5 lg:grid lg:grid-cols-[17rem_minmax(0,1fr)]">
         <div className="card chat-panel relative order-2 flex min-h-[32rem] min-w-0 flex-col overflow-hidden lg:order-none lg:col-start-2 lg:row-start-1 lg:min-h-0">
         <div className="flex min-w-0 items-center justify-between gap-4 border-b border-rule px-5 py-4 sm:px-6">
@@ -758,7 +758,7 @@ export function ChatClient({
               <Logomark size={20} />
             </span>
             <div className="min-w-0">
-              <p className="eyebrow">current room</p>
+              <p className="eyebrow">Conversation</p>
               <h2 className="truncate font-display text-lg font-semibold tracking-[-0.03em]">{safeAssistantName}</h2>
               <p className="truncate text-xs text-ink-2">{safeAssistantTagline}</p>
             </div>
@@ -817,8 +817,8 @@ export function ChatClient({
                 </span>
               </div>
               <div className="max-w-md space-y-2">
-                <p className="eyebrow">{safeAssistantName} / private room</p>
-                <h3 className="font-display text-2xl font-semibold tracking-[-0.045em] sm:text-3xl">Start somewhere real.</h3>
+                <p className="eyebrow">{safeAssistantName} · local conversation</p>
+                <h3 className="font-display text-2xl font-semibold tracking-[-0.045em] sm:text-3xl">Start a conversation.</h3>
                 <p className="text-sm leading-relaxed text-ink-2">
                   {safeAssistantTagline} Give the room a question, a half-formed thought, or something you want sharpened.
                 </p>
@@ -946,7 +946,7 @@ export function ChatClient({
           }}
         >
           <div className="flex items-center justify-between px-1">
-            <p className="mono-label">{activeSessionId ? "saved in this room" : "new room"}</p>
+            <p className="mono-label">{activeSessionId ? "saved conversation" : "new conversation"}</p>
             {contextCount > 0 && <p className="mono-label text-accent-ink">{contextCount} context notes</p>}
           </div>
           <label htmlFor="chat-input" className="sr-only">
@@ -964,7 +964,7 @@ export function ChatClient({
               }
             }}
             rows={1}
-            placeholder="write into the room..."
+            placeholder="Message Jinx…"
             autoComplete="off"
             className="min-h-16 max-h-40 w-full min-w-0 resize-y rounded-[var(--radius-input)] border border-transparent bg-transparent px-3 py-2.5 text-[15px] text-ink outline-none placeholder:text-ink-2 focus-visible:border-transparent focus-visible:outline-2 focus-visible:outline-accent-ink focus-visible:outline-offset-2"
           />
@@ -1071,9 +1071,9 @@ export function ChatClient({
         >
         <div className="flex items-center justify-between border-b border-rule px-4 py-3.5">
           <div>
-            <p className="eyebrow">private rooms</p>
+            <p className="eyebrow">Conversations</p>
             <h2 id="chat-sessions-heading" className="mt-1 font-display text-base font-semibold tracking-[-0.02em]">
-              Your chats
+              Your conversations
             </h2>
           </div>
           <button
@@ -1165,7 +1165,7 @@ export function ChatClient({
               <Logomark size={17} />
             </span>
             <div className="min-w-0">
-              <p className="eyebrow">the room is yours</p>
+              <p className="eyebrow">Local assistant</p>
               <p className="truncate text-sm font-medium">{safeAssistantName}</p>
               <p className="truncate text-xs text-ink-2">{safeAssistantTagline}</p>
             </div>

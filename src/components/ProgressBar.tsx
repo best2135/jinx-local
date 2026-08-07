@@ -16,7 +16,7 @@ export function ProgressBar({ progress, label = "Download progress" }: { progres
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuetext={roundedPct === null ? "In progress" : `${roundedPct}% complete`}
-      className="studio-progress h-1.5 w-full overflow-hidden rounded-full bg-paper-2"
+      className="app-progress h-1.5 w-full overflow-hidden rounded-full bg-paper-2"
     >
       <div
         className={

@@ -106,12 +106,12 @@ export function ArchiveClient() {
 
   return (
     <div
-      className="studio-page studio-route--archive mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-6 px-4 py-7 sm:px-7 sm:py-8"
+      className="app-page app-route--archive mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-6 px-4 py-7 sm:px-7 sm:py-8"
       aria-busy={generations === null}
     >
-      <header className="studio-route-heading flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-5">
+      <header className="app-route-heading flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-5">
         <div>
-          <p className="eyebrow">library / local outputs</p>
+          <p className="eyebrow">Library</p>
           <h1 className="mt-2 font-display text-3xl font-semibold tracking-[-0.055em] sm:text-4xl">Archive</h1>
         </div>
         <p className="mono-label">{generations === null ? "loading" : `${generations.length} ${generations.length === 1 ? "item" : "items"}`}</p>
@@ -134,7 +134,7 @@ export function ArchiveClient() {
           <span className="grid h-11 w-11 place-items-center rounded-full bg-paper-2">
             <EmptyIcon />
           </span>
-          <p className="text-sm">nothing here yet. images and videos you generate land in this archive.</p>
+          <p className="text-sm">Nothing here yet. Images and videos you generate land in this archive.</p>
         </div>
       )}
 
@@ -143,7 +143,7 @@ export function ArchiveClient() {
           {generations.map((g) => (
             <article
               key={g.id}
-              className="studio-archive-card card group relative flex flex-col [contain-intrinsic-size:320px] [content-visibility:auto]"
+              className="app-archive-card card group relative flex flex-col [contain-intrinsic-size:320px] [content-visibility:auto]"
             >
               <button
                 type="button"
@@ -216,7 +216,7 @@ export function ArchiveClient() {
       <dialog
         ref={previewDialogRef}
         aria-labelledby="archive-preview-title"
-        className="studio-archive-dialog m-auto max-h-[calc(100dvh-3rem)] w-[min(42rem,calc(100%-3rem))] overflow-hidden rounded-[var(--radius-card)] border border-rule bg-paper p-0 text-ink shadow-2xl backdrop:bg-black/70"
+        className="app-archive-dialog m-auto max-h-[calc(100dvh-3rem)] w-[min(42rem,calc(100%-3rem))] overflow-hidden rounded-[var(--radius-card)] border border-rule bg-paper p-0 text-ink shadow-2xl backdrop:bg-black/70"
         onCancel={(event) => {
           event.preventDefault();
           closePreview();

@@ -37,16 +37,16 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
       : "";
 
   return (
-    <div className="studio-workbench studio-workbench--image grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
-      <section className="studio-panel studio-panel--controls card overflow-hidden lg:col-span-5" aria-labelledby="image-controls-title">
-        <div className="studio-control-header flex items-center justify-between border-b border-rule px-5 py-4">
+    <div className="app-workbench app-workbench--image grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
+      <section className="app-panel app-panel--controls card overflow-hidden lg:col-span-5" aria-labelledby="image-controls-title">
+        <div className="app-control-header flex items-center justify-between border-b border-rule px-5 py-4">
           <div>
-            <p className="eyebrow">image / create</p>
+            <p className="eyebrow">Create</p>
             <h2 id="image-controls-title" className="mt-1 font-display text-[18px] font-semibold tracking-[-0.03em]">
-              Build a frame
+              Create an image
             </h2>
           </div>
-          <span className="studio-runtime-tag mono-label"><span aria-hidden className="studio-runtime-dot" /> local</span>
+          <span className="app-runtime-tag mono-label"><span aria-hidden className="app-runtime-dot" /> local</span>
         </div>
 
         <form
@@ -59,7 +59,7 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
         >
           <div>
             <label htmlFor="image-prompt" className="mb-2 block font-display text-sm font-semibold">
-              Describe the scene
+              Prompt
             </label>
             <textarea
               id="image-prompt"
@@ -87,7 +87,7 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
             disabled={pending || !prompt.trim() || !hasSelectedInstalledModel || Boolean(modelLoadError)}
             className="btn btn--accent self-start"
           >
-            {pending ? "generating…" : "generate image"}
+            {pending ? "Generating…" : "Generate image"}
           </button>
         </form>
 
@@ -98,16 +98,16 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
         )}
       </section>
 
-      <section className="studio-panel studio-panel--preview flex flex-col lg:col-span-7" aria-labelledby="image-preview-title">
+      <section className="app-panel app-panel--preview flex flex-col lg:col-span-7" aria-labelledby="image-preview-title">
         <div className="card flex min-h-[24rem] flex-1 flex-col overflow-hidden lg:min-h-[32rem]">
-          <div className="studio-stage-header flex items-center justify-between border-b border-rule px-5 py-4">
+          <div className="app-stage-header flex items-center justify-between border-b border-rule px-5 py-4">
             <div>
               <p className="eyebrow">render stage</p>
               <h2 id="image-preview-title" className="mt-1 font-display text-[18px] font-semibold tracking-[-0.03em]">
                 Image output
               </h2>
             </div>
-            {result && <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">local render</span>}
+            {result && <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">Local render</span>}
           </div>
 
           <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
@@ -121,7 +121,7 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
                   <PreviewIcon />
                 </span>
                 <p className="max-w-sm text-sm leading-6">
-                  Your generated image appears here. Choose a downloaded model and describe what to render.
+                  Your image will appear here. Choose an installed model and write a prompt to begin.
                 </p>
               </div>
             )}
@@ -131,13 +131,13 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
                 aria-hidden="true"
                 className="flex aspect-square w-full max-w-md animate-pulse items-center justify-center rounded-lg bg-paper-2 text-sm text-ink-2"
               >
-                rendering locally…
+                Rendering locally…
               </div>
             )}
 
             {error && !pending && (
               <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center">
-                <p className="font-display text-base font-semibold">generation stopped</p>
+                <p className="font-display text-base font-semibold">Generation stopped</p>
                 <p className="text-sm leading-6 text-ink-2">Adjust the prompt or model, then try again.</p>
               </div>
             )}
@@ -160,7 +160,7 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
                       download={result.filename}
                       className="font-medium text-accent-ink underline-offset-4 hover:underline"
                     >
-                      download image
+                      Download image
                     </a>
                   </figcaption>
                 </figure>

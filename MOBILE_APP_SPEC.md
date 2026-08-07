@@ -253,19 +253,20 @@ not so fast it hammers `nvidia-smi`).
 
 ## Step 3 — Component Tokens & States
 
-Direct port of `design.md`/`globals.css` — values unchanged, oklch converted to
-sRGB for RN's `StyleSheet` (RN has no native `oklch()`; treat `globals.css` as
-the source of truth if these ever drift and regenerate rather than hand-edit):
+The mobile client uses the same semantic neutral tokens as the web app. Keep
+these values aligned with `design.md`/`globals.css`; oklch is converted to sRGB
+for RN's `StyleSheet` (RN has no native `oklch()`). Regenerate this table when
+the web token source changes rather than hand-editing component colors:
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| `paper` | `oklch(96% 0.008 35)` ≈ `#F4F1EE` | `oklch(0% 0 0)` = `#000000` | screen bg |
-| `paper-2` | `oklch(93% 0.01 35)` ≈ `#EBE6E2` | `oklch(17% 0 0)` ≈ `#2B2B2B` | card/bubble/badge bg |
-| `ink` | `oklch(20% 0.01 35)` ≈ `#2E2A28` | `oklch(96% 0 0)` ≈ `#F5F5F5` | text, button fill |
-| `ink-2` | `oklch(42% 0.01 35)` ≈ `#665F5B` | `oklch(65% 0 0)` ≈ `#A6A6A6` | muted text, mono-labels |
-| `accent` | `oklch(62% 0.16 32)` ≈ `#D9714A` | `oklch(72% 0.14 32)` ≈ `#E89A78` | tints only, never a fill |
-| `accent-ink` | `oklch(50% 0.16 32)` ≈ `#B14E29` | `oklch(76% 0.15 32)` ≈ `#EFA787` | focus ring, links, error text |
-| `rule` | `oklch(88% 0.008 35)` ≈ `#DDD8D4` | `oklch(24% 0 0)` ≈ `#3D3D3D` | borders |
+| `paper` | `#FFFFFF` | `#2E2E2E` | screen bg |
+| `paper-2` | `#F7F7F7` | `#383838` | card/bubble/badge bg |
+| `ink` | `#383838` | `#F5F5F5` | text, button fill |
+| `ink-2` | `#777777` | `#B8B8B8` | muted text, mono-labels |
+| `accent` | `#58677A` | `#B8C7DA` | focus/link tint only |
+| `accent-ink` | `#425064` | `#C4D3E5` | focus ring, links, status text |
+| `rule` | `#E1E1E1` | `#4E4E4E` | borders |
 
 - **Spacing** (px): 3xs 4 · 2xs 8 · xs 12 · sm 16 · md 24 · lg 32 · xl 48 ·
   2xl 72 · 3xl 112.
@@ -274,12 +275,7 @@ the source of truth if these ever drift and regenerate rather than hand-edit):
   Mono for eyebrows/mono-labels (11px, 0.08em tracking, uppercase, `ink-2`),
   Inter for chat-reply bubbles only — do not extend Inter anywhere else,
   matching the web app's explicit scoping of it.
-- **Button**: ink-filled pill is the only primary CTA — `backgroundColor: ink`,
-  `borderRadius: 999`, ~11×20px padding, `color: paper`, 15px/500. **Coral must
-  never fill a button background anywhere in the app** — this is the rule most
-  likely to get silently violated by a generic UI kit's default "primary"
-  color slot, so call it out explicitly in any component library setup.
-  `.btn--outline`: transparent bg, 1px `rule` border, `ink` text.
+- **Button**: compact neutral primary control — `backgroundColor: ink`, `borderRadius: 999`, ~11×20px padding, `color: paper`, 15px/500. Accent color never fills a button; reserve it for focus, links, and status copy. `.btn--outline`: transparent bg, 1px `rule` border, `ink` text.\n
 - **Motion**: 120–180ms, `Easing.bezier(0.16, 1, 0.3, 1)`, opacity/scale only,
   no spring/bounce anywhere, collapse to 0ms when
   `AccessibilityInfo.isReduceMotionEnabled()` is true.

@@ -34,8 +34,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f3f1ec" },
-    { media: "(prefers-color-scheme: dark)", color: "#11151a" },
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#2e2e2e" },
   ],
 };
 
@@ -67,7 +67,7 @@ export default function RootLayout({
             :root[data-theme] blocks. */}
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
-      <body className="studio-shell flex h-dvh flex-col overflow-hidden bg-paper text-ink font-sans">
+      <body className="app-shell flex h-dvh flex-col overflow-hidden bg-paper text-ink font-sans">
         <a
           href="#main-content"
           className="btn sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50"
@@ -79,7 +79,7 @@ export default function RootLayout({
           <main
             id="main-content"
             tabIndex={-1}
-            className="studio-main flex min-h-0 flex-1 flex-col overflow-y-auto"
+            className="app-main flex min-h-0 flex-1 flex-col overflow-y-auto"
           >
             <ViewTransition default="none" enter="fade-in" exit="fade-out">
               {children}
