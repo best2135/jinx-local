@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import type { ModelInfo } from "@/lib/api";
 
@@ -19,7 +20,16 @@ interface InstalledModelPickerProps {
   loading?: boolean;
   updating?: boolean;
   disabled?: boolean;
-  menuPlacement?: "above" | "below";
+  compact?: boolean;
+  menuPlacement?: "above" | "below" | "auto";
+}
+
+interface MenuPosition {
+  left: number;
+  width: number;
+  maxHeight: number;
+  top?: number;
+  bottom?: number;
 }
 
 function ManageModelsLink({ compact = false }: { compact?: boolean }) {
@@ -92,6 +102,7 @@ export function InstalledModelPicker({
   loading = false,
   updating = false,
   disabled = false,
+  compact = false,
   menuPlacement = "above",
 }: InstalledModelPickerProps) {
   const id = useId();
@@ -100,9 +111,11 @@ export function InstalledModelPicker({
   const helperId = `${controlId}-help`;
   const pickerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
   const installedModels = models.filter((model) => model.installed);
   const selectedModel = installedModels.find((model) => model.key === selectedKey) ?? null;
   const selectedUnavailable = Boolean(selectedKey) && selectedModel === null;
@@ -113,14 +126,6 @@ export function InstalledModelPicker({
   });
   const label = kindLabel(kind);
   const resolvedEmptyMessage = emptyMessage ?? `No ${label} models installed.`;
-  const menuPositionClass =
-    menuPlacement === "below"
-      ? "top-full rounded-t-none rounded-b-[var(--radius-input)] border-t-0"
-      : "bottom-full rounded-b-none rounded-t-[var(--radius-input)] border-b-0";
-  const triggerOpenClass =
-    menuPlacement === "below"
-      ? "rounded-t-full rounded-b-none border-rule"
-      : "rounded-t-none rounded-b-full border-rule";
   const visibleStatus = selectionError
     ? selectionError
     : selectedUnavailable
@@ -129,12 +134,51 @@ export function InstalledModelPicker({
         ? `saving this ${label} model…`
         : null;
 
+  const updateMenuPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger || typeof window === "undefined") return;
+
+    const rect = trigger.getBoundingClientRect();
+    const viewportPadding = 8;
+    const width = Math.min(
+      compact ? 320 : Math.max(rect.width, 288),
+      window.innerWidth - viewportPadding * 2,
+    );
+    const left = Math.max(
+      viewportPadding,
+      Math.min(rect.right - width, window.innerWidth - width - viewportPadding),
+    );
+    const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - viewportPadding - 4);
+    const spaceAbove = Math.max(0, rect.top - viewportPadding - 4);
+    const placement =
+      menuPlacement === "auto"
+        ? spaceBelow >= 300 || spaceBelow >= spaceAbove
+          ? "below"
+          : "above"
+        : menuPlacement;
+
+    setMenuPosition({
+      left,
+      width,
+      maxHeight: Math.max(160, placement === "above" ? spaceAbove : spaceBelow),
+      ...(placement === "above"
+        ? { bottom: Math.max(viewportPadding, window.innerHeight - rect.top + 4) }
+        : { top: Math.min(window.innerHeight - viewportPadding, rect.bottom + 4) }),
+    });
+  }, [compact, menuPlacement]);
+
   useEffect(() => {
     if (!open) return;
 
     const closeOnOutsidePointer = (event: PointerEvent) => {
       const target = event.target;
-      if (target instanceof Node && !pickerRef.current?.contains(target)) setOpen(false);
+      if (
+        target instanceof Node &&
+        !pickerRef.current?.contains(target) &&
+        !menuRef.current?.contains(target)
+      ) {
+        setOpen(false);
+      }
     };
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -144,13 +188,32 @@ export function InstalledModelPicker({
 
     document.addEventListener("pointerdown", closeOnOutsidePointer);
     document.addEventListener("keydown", closeOnEscape);
-    requestAnimationFrame(() => searchRef.current?.focus());
 
     return () => {
       document.removeEventListener("pointerdown", closeOnOutsidePointer);
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+
+    updateMenuPosition();
+    const update = () => updateMenuPosition();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    window.visualViewport?.addEventListener("resize", update);
+    window.visualViewport?.addEventListener("scroll", update);
+    const focusFrame = requestAnimationFrame(() => searchRef.current?.focus());
+
+    return () => {
+      cancelAnimationFrame(focusFrame);
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+      window.visualViewport?.removeEventListener("resize", update);
+      window.visualViewport?.removeEventListener("scroll", update);
+    };
+  }, [open, updateMenuPosition]);
 
   useEffect(() => {
     if ((!disabled && !updating) || !open) return;
@@ -171,8 +234,81 @@ export function InstalledModelPicker({
     requestAnimationFrame(() => triggerRef.current?.focus());
   }
 
+  const menu = open && menuPosition && typeof document !== "undefined" ? (
+    <div
+      ref={menuRef}
+      id={menuId}
+      role="listbox"
+      aria-label={`Installed ${label} models`}
+      className={`app-model-picker__menu fixed z-[60] ${compact ? "w-[min(20rem,calc(100vw-1rem))]" : "w-[min(22rem,calc(100vw-1rem))]"} overflow-hidden rounded-xl border border-rule bg-paper-2 shadow-md`}
+      style={{
+        left: menuPosition.left,
+        width: menuPosition.width,
+        maxHeight: menuPosition.maxHeight,
+        ...(menuPosition.top !== undefined ? { top: menuPosition.top } : { bottom: menuPosition.bottom }),
+      }}
+    >
+      <div className="flex items-center gap-2 border-b border-rule px-3 focus-within:ring-1 focus-within:ring-inset focus-within:ring-accent-ink">
+        <span className="shrink-0 text-ink-2">
+          <SearchIcon />
+        </span>
+        <input
+          ref={searchRef}
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Find model…"
+          aria-label={`Find installed ${label} model`}
+          autoComplete="off"
+          className="h-11 min-w-0 flex-1 border-0 bg-transparent px-0 text-sm text-ink outline-none placeholder:text-ink-2 focus-visible:!outline-none"
+        />
+      </div>
+
+      <div className="max-h-56 overflow-y-auto p-1.5">
+        {filteredModels.length > 0 ? (
+          filteredModels.map((model) => {
+            const selected = model.key === selectedKey;
+            return (
+              <button
+                key={model.key}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                title={model.label}
+                onClick={() => chooseModel(model)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    chooseModel(model);
+                  }
+                }}
+                className="app-model-picker__option flex min-h-10 w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-paper hover:text-ink focus-visible:bg-paper"
+              >
+                <span className="min-w-0 flex-1 truncate">{shortModelLabel(model)}</span>
+                {selected && (
+                  <span className="shrink-0 text-ink-2">
+                    <CheckIcon />
+                  </span>
+                )}
+              </button>
+            );
+          })
+        ) : (
+          <p role="status" className="px-3 py-4 text-sm text-ink-2">
+            No installed models match.
+          </p>
+        )}
+      </div>
+
+      <div className="flex items-center justify-between gap-3 border-t border-rule px-3 py-2.5">
+        <span className="mono-label">{installedModels.length} installed</span>
+        <ManageModelsLink compact />
+      </div>
+    </div>
+  ) : null;
+
   return (
-    <div ref={pickerRef} className="app-model-picker relative flex min-w-0 flex-col gap-1.5">
+    <div ref={pickerRef} className={`app-model-picker relative flex min-w-0 flex-col ${compact ? "gap-0" : "gap-1.5"}`}>
       <label htmlFor={controlId} className="sr-only">
         {label} model
       </label>
@@ -197,72 +333,6 @@ export function InstalledModelPicker({
         </div>
       ) : (
         <>
-          {open && (
-            <div
-              id={menuId}
-              role="listbox"
-              aria-label={`Installed ${label} models`}
-              className={`app-model-picker__menu absolute ${menuPositionClass} right-0 z-30 w-full overflow-hidden border border-rule bg-paper-2 shadow-md`}
-            >
-              <div className="flex items-center gap-2 border-b border-rule px-3 focus-within:ring-1 focus-within:ring-inset focus-within:ring-accent-ink">
-                <span className="shrink-0 text-ink-2">
-                  <SearchIcon />
-                </span>
-                <input
-                  ref={searchRef}
-                  type="search"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Find model…"
-                  aria-label={`Find installed ${label} model`}
-                  autoComplete="off"
-                  className="h-12 min-w-0 flex-1 border-0 bg-transparent px-0 text-sm text-ink outline-none placeholder:text-ink-2 focus-visible:!outline-none"
-                />
-              </div>
-
-              <div className="max-h-56 overflow-y-auto p-1.5">
-                {filteredModels.length > 0 ? (
-                  filteredModels.map((model) => {
-                    const selected = model.key === selectedKey;
-                    return (
-                      <button
-                        key={model.key}
-                        type="button"
-                        role="option"
-                        aria-selected={selected}
-                        title={model.label}
-                        onClick={() => chooseModel(model)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
-                            chooseModel(model);
-                          }
-                        }}
-                        className="app-model-picker__option flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-paper hover:text-ink focus-visible:bg-paper"
-                      >
-                        <span className="min-w-0 flex-1 truncate font-mono">{shortModelLabel(model)}</span>
-                        {selected && (
-                          <span className="shrink-0 text-ink-2">
-                            <CheckIcon />
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })
-                ) : (
-                  <p role="status" className="px-3 py-4 text-sm text-ink-2">
-                    No installed models match.
-                  </p>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between gap-3 border-t border-rule px-3 py-2.5">
-                <span className="mono-label">{installedModels.length} installed</span>
-                <ManageModelsLink compact />
-              </div>
-            </div>
-          )}
-
           <button
             ref={triggerRef}
             id={controlId}
@@ -282,9 +352,9 @@ export function InstalledModelPicker({
               }
             }}
             title={selectedModel?.label}
-            className={`app-model-picker__trigger flex min-h-11 min-w-0 w-full items-center justify-between gap-2 border border-transparent bg-paper-2 px-3.5 py-2 text-left text-sm text-ink transition-[background-color,box-shadow] duration-[var(--dur-short)] ease-[var(--ease-out)] hover:bg-paper-2/80 focus-visible:outline-2 focus-visible:outline-accent-ink focus-visible:outline-offset-2 ${open ? `${triggerOpenClass} shadow-md` : "rounded-full"}`}
+            className={`app-model-picker__trigger flex min-w-0 w-full items-center justify-between gap-2 border text-left text-ink transition-[background-color,border-color,box-shadow] duration-[var(--dur-short)] ease-[var(--ease-out)] hover:bg-paper-2/80 focus-visible:outline-2 focus-visible:outline-accent-ink focus-visible:outline-offset-2 ${compact ? "min-h-9 rounded-xl border-transparent bg-transparent px-2 py-1 text-[13px]" : "min-h-11 rounded-full border-transparent bg-paper-2 px-3.5 py-2 text-sm"} ${open ? "border-ink bg-paper shadow-sm" : ""}`}
           >
-            <span className="min-w-0 flex-1 truncate font-mono">
+            <span className="min-w-0 flex-1 truncate">
               {selectedModel ? shortModelLabel(selectedModel) : `choose a ${label} model`}
             </span>
             <span className="shrink-0 text-ink-2">
@@ -305,6 +375,7 @@ export function InstalledModelPicker({
           </p>
         </>
       )}
+      {menu && createPortal(menu, document.body)}
     </div>
   );
 }

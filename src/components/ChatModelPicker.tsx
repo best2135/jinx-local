@@ -12,9 +12,10 @@ interface ChatModelPickerProps {
   selectionError: string | null;
   loading?: boolean;
   updating?: boolean;
+  compact?: boolean;
   disabled?: boolean;
 }
 
 export function ChatModelPicker(props: ChatModelPickerProps) {
-  return <InstalledModelPicker kind="chat" {...props} />;
+  return <InstalledModelPicker kind="chat" menuPlacement="auto" {...props} />;
 }

@@ -266,16 +266,24 @@ make rich media expandable, preserve edits, and expose accessible loading,
 error, and selection states. This is a set of interaction principles, not an
 OpenAI brand or layout clone.
 
+The shell also draws interaction inspiration from the current
+[Open WebUI](https://github.com/open-webui/open-webui) frontend: a compact
+workspace rail, a quiet route bar, a joined composer, and viewport-aware model
+menus. It is a reference implementation only. Do not import its Svelte app or
+backend; Jinx stays a Next.js presentation wrapper over the local Ollama,
+ComfyUI, SQLite, archive, and pairing logic already in this repository.
+
 `src/app/globals.css` owns semantic tokens and the shared `.btn`, `.card`,
 `.field-control`, and model-picker primitives. Keep it compact. Existing API,
 chat/session, generation, archive, model-management, pairing, and local-only
 behavior are business logic and must remain unchanged during visual work.
 
-The shared shell keeps the desktop navigation, fixed header/footer, and the
-scrolling main region. `ThemeToggle.tsx` persists `data-theme` before first
-paint using the inline script in `layout.tsx`; retain `suppressHydrationWarning`
-when changing that flow. Motion is limited to short opacity/position transitions
-and must respect `prefers-reduced-motion`.
+The shared shell keeps a compact desktop rail, a small fixed header, and the
+scrolling main region; the previous global footer is intentionally omitted so
+chat keeps its working height. `ThemeToggle.tsx` persists `data-theme` before
+first paint using the inline script in `layout.tsx`; retain
+`suppressHydrationWarning` when changing that flow. Motion is limited to short
+opacity/position transitions and must respect `prefers-reduced-motion`.
 
 Visual QA should use the cached Playwright/Chromium setup described below. Scope
 interactive selectors tightly and check keyboard focus, loading, empty, error,

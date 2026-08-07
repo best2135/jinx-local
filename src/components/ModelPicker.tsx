@@ -16,6 +16,7 @@ interface ModelPickerProps {
   selectedKey: string;
   onSelectionChange: (key: string) => void;
   loadError: string | null;
+  compact?: boolean;
 }
 
 const MODEL_SELECTION_STORAGE_VERSION = "v1";
@@ -47,6 +48,7 @@ export function ModelPicker({
   selectedKey,
   onSelectionChange,
   loadError,
+  compact = false,
 }: ModelPickerProps) {
   useEffect(() => {
     if (loadError) return;
@@ -81,6 +83,7 @@ export function ModelPicker({
         `Choose an installed ${kind} model.`
       }
       loadError={loadError}
+      compact={compact}
       emptyMessage={
         models.length === 0
           ? `No ${kind} models are configured in the local model registry.`

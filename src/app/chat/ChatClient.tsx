@@ -749,18 +749,18 @@ export function ChatClient({
     (typeof assistantTagline === "string" ? assistantTagline.trim() : "") || "a local mind with a sharp edge.";
 
   return (
-    <div className="app-page app-route--chat chat-workspace mx-auto flex w-full max-w-[88rem] flex-1 flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6 lg:min-h-0">
-      <div className="flex min-h-0 flex-1 flex-col gap-5 lg:grid lg:grid-cols-[17rem_minmax(0,1fr)]">
+    <div className="app-page app-route--chat chat-workspace mx-auto flex w-full max-w-[96rem] flex-1 flex-col gap-3 px-3 py-3 sm:px-5 sm:py-4 lg:min-h-0">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 lg:grid lg:grid-cols-[17rem_minmax(0,1fr)]">
         <div className="card chat-panel relative order-2 flex min-h-[32rem] min-w-0 flex-col overflow-hidden lg:order-none lg:col-start-2 lg:row-start-1 lg:min-h-0">
-        <div className="flex min-w-0 items-center justify-between gap-4 border-b border-rule px-5 py-4 sm:px-6">
+        <div className="flex min-w-0 items-center justify-between gap-4 border-b border-rule px-4 py-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-3">
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[14px] border border-accent-ink/30 bg-paper-2 text-ink">
               <Logomark size={20} />
             </span>
             <div className="min-w-0">
-              <p className="eyebrow">Conversation</p>
+              <p className="eyebrow">conversation</p>
               <h2 className="truncate font-display text-lg font-semibold tracking-[-0.03em]">{safeAssistantName}</h2>
-              <p className="truncate text-xs text-ink-2">{safeAssistantTagline}</p>
+              <p className="truncate text-xs text-ink-2">{backend ? `via ${backend}` : safeAssistantTagline}</p>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -792,7 +792,7 @@ export function ChatClient({
           aria-label="Conversation"
           aria-live="polite"
           aria-busy={conversationLoading || pending}
-          className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 sm:p-6"
+          className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6"
         >
           {sessionsLoading && !activeSessionId && (
             <p role="status" className="flex h-full items-center justify-center text-sm text-ink-2">
@@ -939,16 +939,12 @@ export function ChatClient({
         <form
           name="chat-composer"
           aria-label="Send a message"
-          className="m-3 flex min-w-0 flex-col gap-2 rounded-[var(--radius-card)] border border-rule bg-paper-2 p-3.5 sm:m-4 sm:p-4"
+          className="chat-composer m-2.5 flex min-w-0 flex-col gap-1.5 rounded-[1.45rem] border border-rule bg-paper-2 p-2.5 sm:m-4 sm:p-3"
           onSubmit={(e) => {
             e.preventDefault();
             void send(draft);
           }}
         >
-          <div className="flex items-center justify-between px-1">
-            <p className="mono-label">{activeSessionId ? "saved conversation" : "new conversation"}</p>
-            {contextCount > 0 && <p className="mono-label text-accent-ink">{contextCount} context notes</p>}
-          </div>
           <label htmlFor="chat-input" className="sr-only">
             Message
           </label>
@@ -966,78 +962,84 @@ export function ChatClient({
             rows={1}
             placeholder="Message Jinx…"
             autoComplete="off"
-            className="min-h-16 max-h-40 w-full min-w-0 resize-y rounded-[var(--radius-input)] border border-transparent bg-transparent px-3 py-2.5 text-[15px] text-ink outline-none placeholder:text-ink-2 focus-visible:border-transparent focus-visible:outline-2 focus-visible:outline-accent-ink focus-visible:outline-offset-2"
+            className="chat-composer__input min-h-20 max-h-40 w-full min-w-0 resize-y rounded-[1.05rem] border border-transparent bg-transparent px-3 py-2.5 text-[15px] leading-6 text-ink outline-none placeholder:text-ink-2 focus-visible:border-transparent focus-visible:outline-2 focus-visible:outline-accent-ink focus-visible:outline-offset-2"
           />
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 sm:gap-3">
-            <button
-              type="button"
-              aria-pressed={visualsEnabled}
-              disabled={
-                !hasInstalledImageModel ||
-                Boolean(imageModelsError) ||
-                pending ||
-                conversationLoading ||
-                creatingSession ||
-                deletingSessionId !== null ||
-                branchingMessageIndex !== null
-              }
-              title={
-                imageModelsError
-                  ? imageModelsError
-                  : hasInstalledImageModel
-                    ? "Let Jinx render a scene from the current roleplay when it helps."
-                    : "Install an image model in Settings to render scenes."
-              }
-              onClick={() => setVisualsEnabled((current) => !current)}
-              className="btn btn--outline btn--sm shrink-0 gap-1.5 aria-pressed:bg-ink aria-pressed:text-paper"
-            >
-              <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none">
-                <path d="m12 3 1.4 5.6L19 10l-5.6 1.4L12 17l-1.4-5.6L5 10l5.6-1.4L12 3Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
-                <path d="m19 16 .6 2.4L22 19l-2.4.6L19 22l-.6-2.4L16 19l2.4-.6L19 16Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-              </svg>
-              <span>visuals {visualsEnabled ? "on" : "off"}</span>
-            </button>
-            {visualsEnabled && (
-              <div className="min-w-0 flex-1 sm:w-64 sm:flex-none">
-                <ModelPicker
-                  kind="image"
-                  models={initialImageModels}
-                  selectedKey={imageModel}
-                  onSelectionChange={setImageModel}
-                  loadError={imageModelsError}
+          <div className="chat-composer__toolbar flex min-w-0 items-center justify-between gap-2 px-1 pb-0.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={visualsEnabled}
+                disabled={
+                  !hasInstalledImageModel ||
+                  Boolean(imageModelsError) ||
+                  pending ||
+                  conversationLoading ||
+                  creatingSession ||
+                  deletingSessionId !== null ||
+                  branchingMessageIndex !== null
+                }
+                title={
+                  imageModelsError
+                    ? imageModelsError
+                    : hasInstalledImageModel
+                      ? "Let Jinx render a scene from the current roleplay when it helps."
+                      : "Install an image model in Settings to render scenes."
+                }
+                onClick={() => setVisualsEnabled((current) => !current)}
+                className="chat-composer__tool grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-2 transition-colors hover:bg-paper hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 aria-pressed:bg-paper aria-pressed:text-ink"
+              >
+                <svg aria-hidden width="16" height="16" viewBox="0 0 24 24" fill="none">
+                  <path d="m12 3 1.4 5.6L19 10l-5.6 1.4L12 17l-1.4-5.6L5 10l5.6-1.4L12 3Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+                  <path d="m19 16 .6 2.4L22 19l-2.4.6L19 22l-.6-2.4L16 19l2.4-.6L19 16Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+                </svg>
+                <span className="sr-only">{visualsEnabled ? "Disable roleplay visuals" : "Enable roleplay visuals"}</span>
+              </button>
+              {visualsEnabled && (
+                <div className="chat-composer__image-picker min-w-0 max-w-[13rem]">
+                  <ModelPicker
+                    kind="image"
+                    models={initialImageModels}
+                    selectedKey={imageModel}
+                    onSelectionChange={setImageModel}
+                    loadError={imageModelsError}
+                    compact
+                  />
+                </div>
+              )}
+              {!hasInstalledImageModel && !imageModelsError && (
+                <span className="mono-label hidden max-w-40 truncate sm:inline">install an image model in Settings</span>
+              )}
+            </div>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <div className="chat-composer__chat-picker min-w-0 max-w-[15rem]">
+                <ChatModelPicker
+                  models={initialModels}
+                  selectedKey={selectedModel}
+                  onSelectionChange={(model) => void changeSelectedModel(model)}
+                  helperText={
+                    activeSessionId
+                      ? "Saved with this conversation."
+                      : "Used when the first message creates this conversation."
+                  }
+                  loadError={modelsError}
+                  selectionError={modelError}
+                  updating={modelUpdatePending}
+                  compact
+                  disabled={pending || conversationLoading || creatingSession || deletingSessionId !== null || branchingMessageIndex !== null}
                 />
               </div>
-            )}
-            {!hasInstalledImageModel && !imageModelsError && (
-              <span className="mono-label max-w-40 text-right">install an image model in Settings</span>
-            )}
-            <div className="min-w-0 flex-1 sm:w-72 sm:flex-none">
-              <ChatModelPicker
-                models={initialModels}
-                selectedKey={selectedModel}
-                onSelectionChange={(model) => void changeSelectedModel(model)}
-                helperText={
-                  activeSessionId
-                    ? "Saved with this conversation."
-                    : "Used when the first message creates this conversation."
-                }
-                loadError={modelsError}
-                selectionError={modelError}
-                updating={modelUpdatePending}
-                disabled={pending || conversationLoading || creatingSession || deletingSessionId !== null || branchingMessageIndex !== null}
-              />
+              <button
+                type="submit"
+                aria-label={pending ? "sending" : "send"}
+                disabled={pending || composerUnavailable || !draft.trim() || !modelReady}
+                className="btn chat-composer__send h-9 w-9 shrink-0 rounded-full p-0"
+              >
+                <svg aria-hidden width="17" height="17" viewBox="0 0 24 24" fill="none">
+                  <path d="M12 18V6m0 0L7.5 10.5M12 6l4.5 4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                <span className="sr-only">{pending ? "sending…" : "send"}</span>
+              </button>
             </div>
-            <button
-              type="submit"
-              aria-label={pending ? "sending" : "send"}
-              disabled={pending || composerUnavailable || !draft.trim() || !modelReady}
-              className="btn h-11 w-11 shrink-0 p-0"
-            >
-              <svg aria-hidden width="18" height="18" viewBox="0 0 24 24" fill="none">
-                <path d="M12 18V6m0 0L7.5 10.5M12 6l4.5 4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <span className="sr-only">{pending ? "sending…" : "send"}</span>
-            </button>
           </div>
         </form>
 

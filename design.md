@@ -18,6 +18,12 @@ clear, make rich media expandable, preserve user edits, and provide accessible
 states for loading, error, and selection. These are principles, not a copy of
 OpenAI branding or layout.
 
+The shared shell now takes interaction cues from the current
+[Open WebUI](https://github.com/open-webui/open-webui) project: a compact
+workspace rail, route-level content, a quiet top bar, and a joined composer.
+Open WebUI is a visual/interaction reference only; Jinx remains a Next.js
+wrapper over its own local Ollama, ComfyUI, SQLite, archive, and pairing APIs.
+
 ## Visual system
 
 - **Palette:** neutral white/grey in light mode and charcoal in dark mode. A
@@ -31,8 +37,9 @@ OpenAI branding or layout.
   offset shadows.
 - **Controls:** 44px minimum targets, explicit labels, clear focus, and one
   primary action per task. Model selectors are one joined control with a
-  searchable installed-only menu; chat opens above the composer while image
-  and video open below it.
+  searchable installed-only menu; menus are portal-positioned against the
+  viewport so they cannot be clipped by a workbench card. Chat chooses an
+  automatic side while image and video prefer dropping below their trigger.
 - **Motion:** short opacity/position transitions only. Every animation must
   respect `prefers-reduced-motion` and must never delay a task.
 
@@ -49,6 +56,9 @@ OpenAI branding or layout.
 - `/settings` is a labeled form with anchored sections for the assistant,
   model management, and paired devices. Keep save state visible without
   covering the work.
+- The shared shell uses a compact desktop rail for route navigation and keeps
+  the existing horizontal links as a small-screen fallback. Do not re-add a
+  persistent footer that reduces the chat work area.
 - The homepage may explain the product briefly, but it must send users into a
   task quickly and must not invent decorative illustrations.
 
