@@ -106,9 +106,17 @@ export function ArchiveClient() {
 
   return (
     <div
-      className="studio-page studio-route--archive mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-6 py-8"
+      className="studio-page studio-route--archive mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-6 px-4 py-7 sm:px-7 sm:py-8"
       aria-busy={generations === null}
     >
+      <header className="studio-route-heading flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-5">
+        <div>
+          <p className="eyebrow">library / local outputs</p>
+          <h1 className="mt-2 font-display text-3xl font-semibold tracking-[-0.055em] sm:text-4xl">Archive</h1>
+        </div>
+        <p className="mono-label">{generations === null ? "loading" : `${generations.length} ${generations.length === 1 ? "item" : "items"}`}</p>
+      </header>
+
       {error && (
         <p role="alert" className="mb-4 text-sm text-accent-ink">
           {error}

@@ -37,13 +37,16 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
       : "";
 
   return (
-    <div className="studio-workbench grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
+    <div className="studio-workbench studio-workbench--image grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
       <section className="studio-panel studio-panel--controls card overflow-hidden lg:col-span-5" aria-labelledby="image-controls-title">
-        <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-          <h2 id="image-controls-title" className="font-display text-[17px] font-semibold tracking-[-0.015em]">
-            Prompt and model
-          </h2>
-          <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">local</span>
+        <div className="studio-control-header flex items-center justify-between border-b border-rule px-5 py-4">
+          <div>
+            <p className="eyebrow">image / create</p>
+            <h2 id="image-controls-title" className="mt-1 font-display text-[18px] font-semibold tracking-[-0.03em]">
+              Build a frame
+            </h2>
+          </div>
+          <span className="studio-runtime-tag mono-label"><span aria-hidden className="studio-runtime-dot" /> local</span>
         </div>
 
         <form
@@ -56,7 +59,7 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
         >
           <div>
             <label htmlFor="image-prompt" className="mb-2 block font-display text-sm font-semibold">
-              Prompt
+              Describe the scene
             </label>
             <textarea
               id="image-prompt"
@@ -97,10 +100,13 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
 
       <section className="studio-panel studio-panel--preview flex flex-col lg:col-span-7" aria-labelledby="image-preview-title">
         <div className="card flex min-h-[24rem] flex-1 flex-col overflow-hidden lg:min-h-[32rem]">
-          <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-            <h2 id="image-preview-title" className="font-display text-[17px] font-semibold tracking-[-0.015em]">
-              Preview
-            </h2>
+          <div className="studio-stage-header flex items-center justify-between border-b border-rule px-5 py-4">
+            <div>
+              <p className="eyebrow">render stage</p>
+              <h2 id="image-preview-title" className="mt-1 font-display text-[18px] font-semibold tracking-[-0.03em]">
+                Image output
+              </h2>
+            </div>
             {result && <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">local render</span>}
           </div>
 

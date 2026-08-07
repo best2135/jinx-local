@@ -35,13 +35,16 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
           : "";
 
   return (
-    <div className="studio-workbench grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
+    <div className="studio-workbench studio-workbench--video grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
       <section className="studio-panel studio-panel--controls card overflow-hidden lg:col-span-5" aria-labelledby="video-controls-title">
-        <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-          <h2 id="video-controls-title" className="font-display text-[17px] font-semibold tracking-[-0.015em]">
-            Prompt and model
-          </h2>
-          <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">local</span>
+        <div className="studio-control-header flex items-center justify-between border-b border-rule px-5 py-4">
+          <div>
+            <p className="eyebrow">video / queue</p>
+            <h2 id="video-controls-title" className="mt-1 font-display text-[18px] font-semibold tracking-[-0.03em]">
+              Direct a clip
+            </h2>
+          </div>
+          <span className="studio-runtime-tag mono-label"><span aria-hidden className="studio-runtime-dot" /> local</span>
         </div>
 
         <form
@@ -54,7 +57,7 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
         >
           <div>
             <label htmlFor="video-prompt" className="mb-2 block font-display text-sm font-semibold">
-              Prompt
+              Describe the shot
             </label>
             <textarea
               id="video-prompt"
@@ -100,11 +103,14 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
       </section>
 
       <section className="studio-panel studio-panel--preview flex flex-col lg:col-span-7" aria-labelledby="video-preview-title">
-        <div className="card flex min-h-[24rem] flex-1 flex-col overflow-hidden lg:min-h-[32rem]">
-          <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-            <h2 id="video-preview-title" className="font-display text-[17px] font-semibold tracking-[-0.015em]">
-              Preview
-            </h2>
+          <div className="card flex min-h-[24rem] flex-1 flex-col overflow-hidden lg:min-h-[32rem]">
+          <div className="studio-stage-header flex items-center justify-between border-b border-rule px-5 py-4">
+            <div>
+              <p className="eyebrow">render stage</p>
+              <h2 id="video-preview-title" className="mt-1 font-display text-[18px] font-semibold tracking-[-0.03em]">
+                Video output
+              </h2>
+            </div>
             {(submitting || jobStatus) && (
               <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">
                 {submitting ? "starting" : jobStatus === "done" ? "ready" : jobStatus}

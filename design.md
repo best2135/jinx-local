@@ -6,6 +6,14 @@ Do not regenerate per page — extend or amend this file when the system needs t
 
 ## Changelog
 
+- **2026-08-08 - local workstation redesign.** The user requested a complete
+  product-wide revamp based on local-AI workspaces (Open WebUI/LM Studio),
+  ComfyUI's queue/history language, and Runway's media-studio flow. The active
+  system is now a graphite workbench with paper mode, warm action amber, cool
+  runtime signals, crisp dividers, square-edged controls, and one coherent
+  visual vocabulary across chat, generation, archive, and settings. Business
+  logic, routes, model persistence, and local-only guarantees are unchanged.
+
 - **2026-08-07 - roleplay scene images.** Chat can now keep an optional local
   image model beside the conversation model. The control stays inside the
   existing quiet composer language: a small `visuals` toggle reveals the same
@@ -18,7 +26,7 @@ Do not regenerate per page — extend or amend this file when the system needs t
   ambient effects, and accent-filled primary buttons are disabled; the
   newer model and character-workspace functionality remains unchanged.
 
-## Active visual contract — monochrome Coral
+## Historical visual contract — monochrome Coral (superseded 2026-08-08)
 
 Jinx is back to its original quiet near-black/white foundation. Light mode is
 warm grey paper; dark mode is true black. Coral is the only chromatic note and
@@ -157,8 +165,27 @@ routes, but their expressive visual treatment is intentionally neutralized.
   star-burst, color-shift tinted cards, marquee footer) are gone entirely — Coral
   doesn't use any of them.
 
+## Current visual contract - local workbench
+
+The active system treats the website as a private creative workstation rather
+than a marketing shell. Dark mode uses graphite surfaces and pale instrument
+text; light mode uses warm paper. A single warm amber action colour marks
+generation and focus, while cool runtime signals communicate local status.
+There are no purple-blue AI gradients, glass cards, decorative glows, or
+celebration animations.
+
+Surfaces are layered with thin rules and shallow print-like offsets. Cards are
+reserved for real work areas: conversation, prompt controls, render stages,
+archive items, and settings sections. Controls use compact corners; large
+pills are limited to selectors and status tags. Motion is transform and
+opacity only, with reduced-motion fallbacks.
+
+`src/app/globals.css` is the active source of truth. The visual language is
+informed by Open WebUI, LM Studio, ComfyUI, and Runway, but the implementation
+remains native to this app and does not copy their branding or layouts.
+
 ## Genre
-modern-minimal
+local-workbench
 
 ## Macrostructure family
 
@@ -253,6 +280,10 @@ Composed, not celebratory. Silent success everywhere, including the "reply arriv
   restraint; function carries the page.
 
 ## What pages MUST share
+
+The historical bullets below describe earlier implementation decisions. For
+current work, the `Current visual contract - local workbench` section above and
+the live tokens in `src/app/globals.css` take precedence.
 
 - The `Logomark` glyph in the shared studio badge, with no character animation.
 - The monochrome Coral token family (ink/paper base and restrained coral

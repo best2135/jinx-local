@@ -122,16 +122,23 @@ const CAPABILITIES = [
 
 export default function Home() {
   return (
-    <div className="studio-page studio-home mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 sm:px-6">
-      <section className="studio-home__hero grid flex-1 grid-cols-1 items-center gap-12 pt-12 pb-16 sm:pt-16 sm:pb-24 lg:grid-cols-12 lg:pt-20 lg:pb-28">
+    <div className="studio-page studio-home mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-4 sm:px-7">
+      <section className="studio-home__hero grid flex-1 grid-cols-1 items-center gap-12 border-b border-rule pt-12 pb-16 sm:pt-16 sm:pb-24 lg:grid-cols-12 lg:gap-16 lg:pt-20 lg:pb-28">
         <div className="studio-home__copy flex flex-col gap-6 lg:col-span-7">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="eyebrow">local creative workstation</span>
+            <span className="inline-flex items-center gap-2 border-l border-rule pl-3 text-xs text-ink-2">
+              <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-mint" />
+              ready on this machine
+            </span>
+          </div>
           <h1 className="max-w-2xl font-display text-4xl leading-none font-semibold tracking-tight text-balance sm:text-5xl lg:text-6xl">
-            Local AI models, set up and ready to use.
+            A private studio for local models.
           </h1>
           <p className="max-w-lg text-lg leading-relaxed text-ink-2 text-pretty">
-            Chat, image generation, and video generation. One install, running
-            entirely on your own machine. No cloud, no accounts, nothing leaves
-            your computer.
+            Talk to your models, render images, and queue video jobs from one
+            calm workspace. Everything runs on your hardware, with the model
+            you choose.
           </p>
 
           <div className="flex flex-wrap gap-3">
@@ -146,9 +153,11 @@ export default function Home() {
             </Link>
           </div>
 
-          <p className="max-w-md text-sm text-ink-2">
-            jinx doesn&rsquo;t do the enthusiastic-assistant voice. it just answers.
-          </p>
+          <div className="flex flex-wrap items-center gap-4 border-t border-rule pt-4 text-xs text-ink-2">
+            <span className="mono-label">ollama / comfyui / sqlite</span>
+            <span>no account</span>
+            <span>no cloud fallback</span>
+          </div>
         </div>
 
         <div className="studio-home__preview hidden justify-center lg:col-span-5 lg:flex lg:justify-end">
@@ -158,7 +167,7 @@ export default function Home() {
 
       <section
         aria-labelledby="capabilities-heading"
-        className="studio-home__capabilities grid gap-8 border-t border-rule py-14 sm:py-16 lg:grid-cols-12 lg:gap-12"
+        className="studio-home__capabilities grid gap-8 py-14 sm:py-16 lg:grid-cols-12 lg:gap-12"
       >
         <div className="lg:col-span-4">
           <p className="mono-label mb-3">capability index</p>
@@ -166,7 +175,7 @@ export default function Home() {
             id="capabilities-heading"
             className="max-w-xs font-display text-2xl font-semibold tracking-tight text-balance sm:text-3xl"
           >
-            Three local workflows. One machine.
+            Three surfaces. One local runtime.
           </h2>
         </div>
 

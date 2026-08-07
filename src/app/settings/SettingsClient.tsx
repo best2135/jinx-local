@@ -599,7 +599,14 @@ export function SettingsClient({
   }
 
   return (
-    <div className="studio-page studio-route--settings mx-auto flex w-full max-w-4xl flex-col gap-6 px-6 py-8">
+    <div className="studio-page studio-route--settings mx-auto flex w-full max-w-[1040px] flex-col gap-6 px-4 py-7 sm:px-7 sm:py-8">
+      <header className="studio-route-heading flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-5">
+        <div>
+          <p className="eyebrow">control room / local runtime</p>
+          <h1 className="mt-2 font-display text-3xl font-semibold tracking-[-0.055em] sm:text-4xl">Settings</h1>
+        </div>
+        <p className="max-w-xs text-right text-sm leading-relaxed text-ink-2">Shape the assistant, install models, and pair the devices that can reach this machine.</p>
+      </header>
       <nav aria-label="Settings sections" className="studio-settings-nav flex flex-wrap gap-x-5 gap-y-2 border-b border-rule pb-3">
         <a href="#assistant" className="text-sm font-medium text-ink-2 hover:text-ink">
           assistant
