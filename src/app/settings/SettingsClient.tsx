@@ -689,8 +689,11 @@ export function SettingsClient({
 
             <div>
               <label htmlFor="system-prompt" className="mb-2 block font-display text-sm font-semibold">
-                System prompt
+                System prompt <span className="font-normal text-ink-2">(optional)</span>
               </label>
+              <p id="system-prompt-help" className="mb-2 text-sm text-ink-2">
+                leave this blank for a neutral model with no additional behavior instructions.
+              </p>
               <textarea
                 id="system-prompt"
                 name="system_prompt"
@@ -702,6 +705,7 @@ export function SettingsClient({
                 rows={14}
                 autoComplete="off"
                 spellCheck={false}
+                aria-describedby="system-prompt-help"
                 className="field-control font-mono text-sm"
               />
             </div>

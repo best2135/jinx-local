@@ -513,8 +513,6 @@ async def update_settings(req: SettingsUpdateRequest, x_internal_secret: str | N
     system_prompt = req.system_prompt.strip()
     if not name:
         raise HTTPException(status_code=400, detail="name can't be empty")
-    if not system_prompt:
-        raise HTTPException(status_code=400, detail="system prompt can't be empty")
 
     tagline = req.tagline.strip() or settings_store.DEFAULT_TAGLINE
     await settings_store.set_assistant_settings(name, system_prompt, tagline)

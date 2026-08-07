@@ -25,8 +25,8 @@ export async function PUT(request: Request) {
   if (typeof name !== "string" || !name.trim()) {
     return NextResponse.json({ error: "name can't be empty" }, { status: 400 });
   }
-  if (typeof systemPrompt !== "string" || !systemPrompt.trim()) {
-    return NextResponse.json({ error: "system prompt can't be empty" }, { status: 400 });
+  if (typeof systemPrompt !== "string") {
+    return NextResponse.json({ error: "system prompt must be a string" }, { status: 400 });
   }
 
   try {
