@@ -165,15 +165,15 @@ class SessionInfo(BaseModel):
     title: str
     updated_at: str
     model: str
+    pinned: bool = False
+    snippet: str | None = None
 
 
-class SessionModelUpdateRequest(BaseModel):
+class SessionUpdateRequest(BaseModel):
     user_id: str
-    model: str
-
-
-class SessionModelResponse(BaseModel):
-    model: str
+    model: str | None = None
+    title: str | None = None
+    pinned: bool | None = None
 
 
 class SessionBranchRequest(BaseModel):
@@ -428,10 +428,17 @@ async def create_chat_session(req: SessionCreateRequest, x_internal_secret: str 
 
 
 @app.get("/chat/sessions", response_model=SessionListResponse)
-async def list_chat_sessions(user_id: str, x_internal_secret: str | None = Header(default=None)):
+async def list_chat_sessions(
+    user_id: str,
+    q: str | None = None,
+    x_internal_secret: str | None = Header(default=None),
+):
     _require_internal_secret(x_internal_secret)
+    query = q.strip() if q else ""
+    if len(query) > 120:
+        raise HTTPException(status_code=400, detail="search query must be 120 characters or fewer")
     default_model = await settings_store.get_chat_model()
-    sessions = await chat_store.list_sessions(user_id, default_model)
+    sessions = await chat_store.list_sessions(user_id, default_model, query or None)
     return SessionListResponse(sessions=[SessionInfo(**s) for s in sessions])
 
 
@@ -450,22 +457,51 @@ async def get_chat_session_messages(
     return MessagesResponse(messages=[MessageInfo(**m) for m in messages], model=session["model"])
 
 
-@app.patch("/chat/sessions/{session_id}", response_model=SessionModelResponse)
-async def update_chat_session_model(
+@app.patch("/chat/sessions/{session_id}", response_model=SessionInfo)
+async def update_chat_session(
     session_id: str,
-    req: SessionModelUpdateRequest,
+    req: SessionUpdateRequest,
     x_internal_secret: str | None = Header(default=None),
 ):
     _require_internal_secret(x_internal_secret)
-    session = await chat_store.get_session(session_id, req.user_id)
+    default_model = await settings_store.get_chat_model()
+    session = await chat_store.get_session(session_id, req.user_id, default_model)
     if session is None:
         raise HTTPException(status_code=404, detail="unknown session")
 
-    model = await _resolve_installed_chat_model(req.model)
-    updated = await chat_store.update_session_model(session_id, req.user_id, model)
-    if not updated:
+    if req.model is None and req.title is None and req.pinned is None:
+        raise HTTPException(status_code=400, detail="at least one session field is required")
+
+    title = None
+    if req.title is not None:
+        title = req.title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="title cannot be empty")
+        if len(title) > 120:
+            raise HTTPException(status_code=400, detail="title must be 120 characters or fewer")
+
+    if req.model is not None:
+        model_tag = req.model.strip()
+        if not model_tag:
+            raise HTTPException(status_code=400, detail="model cannot be empty")
+        model = await _resolve_installed_chat_model(model_tag)
+        if not await chat_store.update_session_model(session_id, req.user_id, model):
+            raise HTTPException(status_code=404, detail="unknown session")
+
+    if title is not None or req.pinned is not None:
+        updated = await chat_store.update_session_metadata(
+            session_id,
+            req.user_id,
+            title=title,
+            pinned=req.pinned,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="unknown session")
+
+    updated_session = await chat_store.get_session(session_id, req.user_id, default_model)
+    if updated_session is None:
         raise HTTPException(status_code=404, detail="unknown session")
-    return SessionModelResponse(model=model)
+    return SessionInfo(**updated_session)
 
 
 @app.post("/chat/sessions/{session_id}/branch", response_model=SessionInfo)
@@ -475,7 +511,8 @@ async def branch_chat_session(
     x_internal_secret: str | None = Header(default=None),
 ):
     _require_internal_secret(x_internal_secret)
-    source = await chat_store.get_session(session_id, req.user_id)
+    default_model = await settings_store.get_chat_model()
+    source = await chat_store.get_session(session_id, req.user_id, default_model)
     if source is None:
         raise HTTPException(status_code=404, detail="unknown session")
     branch = await chat_store.branch_session(

@@ -12,8 +12,12 @@ async def create_session(user_id: str, model: str | None = None) -> str:
     return await asyncio.to_thread(db.create_session, user_id, model)
 
 
-async def list_sessions(user_id: str, fallback_model: str | None = None) -> list[dict]:
-    return await asyncio.to_thread(db.list_sessions, user_id, fallback_model)
+async def list_sessions(
+    user_id: str,
+    fallback_model: str | None = None,
+    query: str | None = None,
+) -> list[dict]:
+    return await asyncio.to_thread(db.list_sessions, user_id, fallback_model, query)
 
 
 async def get_session(session_id: str, user_id: str, fallback_model: str | None = None) -> dict | None:
@@ -22,6 +26,22 @@ async def get_session(session_id: str, user_id: str, fallback_model: str | None 
 
 async def update_session_model(session_id: str, user_id: str, model: str) -> bool:
     return await asyncio.to_thread(db.update_session_model, session_id, user_id, model)
+
+
+async def update_session_metadata(
+    session_id: str,
+    user_id: str,
+    *,
+    title: str | None = None,
+    pinned: bool | None = None,
+) -> bool:
+    return await asyncio.to_thread(
+        db.update_session_metadata,
+        session_id,
+        user_id,
+        title=title,
+        pinned=pinned,
+    )
 
 
 async def get_messages(session_id: str, user_id: str) -> list[dict] | None:

@@ -8,8 +8,13 @@ export async function GET(request: Request) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
 
+  const query = new URL(request.url).searchParams.get("q")?.trim() ?? "";
+  if (query.length > 120) {
+    return NextResponse.json({ error: "search query must be 120 characters or fewer" }, { status: 400 });
+  }
+
   try {
-    const result = await listChatSessions(LOCAL_USER_ID);
+    const result = await listChatSessions(LOCAL_USER_ID, query || undefined);
     return NextResponse.json(result);
   } catch (err) {
     if (err instanceof BackendError) {

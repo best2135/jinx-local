@@ -134,10 +134,14 @@ export interface ChatSession {
   title: string;
   updated_at: string;
   model: string;
+  pinned: boolean;
+  snippet?: string | null;
 }
 
-export function listChatSessions(userId: string): Promise<{ sessions: ChatSession[] }> {
-  return callBackendGet<{ sessions: ChatSession[] }>(`/chat/sessions?user_id=${encodeURIComponent(userId)}`);
+export function listChatSessions(userId: string, query?: string): Promise<{ sessions: ChatSession[] }> {
+  const params = new URLSearchParams({ user_id: userId });
+  if (query) params.set("q", query);
+  return callBackendGet<{ sessions: ChatSession[] }>(`/chat/sessions?${params.toString()}`);
 }
 
 export function createChatSession(userId: string, model?: string): Promise<{ session_id: string; model: string }> {
@@ -163,12 +167,26 @@ export function getSessionMessages(
   );
 }
 
+export interface ChatSessionUpdate {
+  model?: string;
+  title?: string;
+  pinned?: boolean;
+}
+
+export function updateChatSession(
+  sessionId: string,
+  userId: string,
+  update: ChatSessionUpdate,
+): Promise<ChatSession> {
+  return callBackendPatch<ChatSession>(`/chat/sessions/${sessionId}`, { user_id: userId, ...update });
+}
+
 export function updateChatSessionModel(
   sessionId: string,
   userId: string,
   model: string,
-): Promise<{ model: string }> {
-  return callBackendPatch<{ model: string }>(`/chat/sessions/${sessionId}`, { user_id: userId, model });
+): Promise<ChatSession> {
+  return updateChatSession(sessionId, userId, { model });
 }
 
 export function branchChatSession(

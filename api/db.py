@@ -14,6 +14,8 @@ import json
 import sqlite3
 import time
 import uuid
+from contextlib import contextmanager
+from collections.abc import Iterator
 from pathlib import Path
 
 _DB_FILE = Path(__file__).resolve().parent / "data" / "jinx.db"
@@ -24,6 +26,7 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
   user_id TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT 'New chat',
   model TEXT,
+  pinned INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -69,12 +72,17 @@ CREATE INDEX IF NOT EXISTS idx_devices_token_hash ON devices(token_hash);
 """
 
 
-def _connect() -> sqlite3.Connection:
+@contextmanager
+def _connect() -> Iterator[sqlite3.Connection]:
     _DB_FILE.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(_DB_FILE)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def init_db():
@@ -86,6 +94,15 @@ def init_db():
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(chat_sessions)")}
         if "model" not in columns:
             conn.execute("ALTER TABLE chat_sessions ADD COLUMN model TEXT")
+        if "pinned" not in columns:
+            conn.execute("ALTER TABLE chat_sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+        # This index must be created after the additive migration above. On an
+        # existing database, putting it in _SCHEMA would reference `pinned`
+        # before that column exists.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_user_pinned_updated "
+            "ON chat_sessions(user_id, pinned DESC, updated_at DESC)"
+        )
         message_columns = {row["name"] for row in conn.execute("PRAGMA table_info(chat_messages)")}
         if "attachment" not in message_columns:
             conn.execute("ALTER TABLE chat_messages ADD COLUMN attachment TEXT")
@@ -136,24 +153,83 @@ def create_session(user_id: str, model: str | None = None) -> str:
     return session_id
 
 
-def list_sessions(user_id: str, fallback_model: str | None = None) -> list[dict]:
+def _matching_message_snippet(conn: sqlite3.Connection, session_id: str, query: str) -> str | None:
+    row = conn.execute(
+        "SELECT message FROM chat_messages "
+        "WHERE session_id = ? AND instr(lower(message), lower(?)) > 0 "
+        "ORDER BY id ASC LIMIT 1",
+        (session_id, query),
+    ).fetchone()
+    if row is None:
+        return None
+
+    text = " ".join(row["message"].split())
+    if not text:
+        return None
+
+    limit = 180
+    match_at = text.lower().find(query.lower())
+    if match_at < 0 or len(text) <= limit:
+        return text[:limit]
+
+    start = max(0, match_at - 56)
+    end = min(len(text), start + limit)
+    if end - start < limit:
+        start = max(0, end - limit)
+    return f"{'…' if start else ''}{text[start:end]}{'…' if end < len(text) else ''}"
+
+
+def list_sessions(
+    user_id: str,
+    fallback_model: str | None = None,
+    query: str | None = None,
+) -> list[dict]:
+    normalized_query = query.strip() if query else ""
     with _connect() as conn:
-        rows = conn.execute(
-            "SELECT id, title, updated_at, COALESCE(model, ?) AS model "
-            "FROM chat_sessions WHERE user_id = ? ORDER BY updated_at DESC",
-            (fallback_model, user_id),
-        ).fetchall()
-    return [dict(r) for r in rows]
+        if normalized_query:
+            rows = conn.execute(
+                "SELECT s.id, s.title, s.updated_at, COALESCE(s.model, ?) AS model, s.pinned "
+                "FROM chat_sessions AS s "
+                "WHERE s.user_id = ? AND ("
+                "instr(lower(s.title), lower(?)) > 0 OR EXISTS ("
+                "SELECT 1 FROM chat_messages AS m "
+                "WHERE m.session_id = s.id AND instr(lower(m.message), lower(?)) > 0"
+                ")) ORDER BY s.pinned DESC, s.updated_at DESC",
+                (fallback_model, user_id, normalized_query, normalized_query),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, title, updated_at, COALESCE(model, ?) AS model, pinned "
+                "FROM chat_sessions WHERE user_id = ? ORDER BY pinned DESC, updated_at DESC",
+                (fallback_model, user_id),
+            ).fetchall()
+
+        sessions = []
+        for row in rows:
+            session = dict(row)
+            session["pinned"] = bool(session["pinned"])
+            session["snippet"] = (
+                _matching_message_snippet(conn, session["id"], normalized_query)
+                if normalized_query and normalized_query.lower() not in session["title"].lower()
+                else None
+            )
+            sessions.append(session)
+    return sessions
 
 
 def get_session(session_id: str, user_id: str, fallback_model: str | None = None) -> dict | None:
     with _connect() as conn:
         row = conn.execute(
-            "SELECT id, title, updated_at, COALESCE(model, ?) AS model "
+            "SELECT id, title, updated_at, COALESCE(model, ?) AS model, pinned "
             "FROM chat_sessions WHERE id = ? AND user_id = ?",
             (fallback_model, session_id, user_id),
         ).fetchone()
-    return dict(row) if row else None
+    if row is None:
+        return None
+    session = dict(row)
+    session["pinned"] = bool(session["pinned"])
+    session["snippet"] = None
+    return session
 
 
 def update_session_model(session_id: str, user_id: str, model: str) -> bool:
@@ -161,6 +237,38 @@ def update_session_model(session_id: str, user_id: str, model: str) -> bool:
         cur = conn.execute(
             "UPDATE chat_sessions SET model = ? WHERE id = ? AND user_id = ?",
             (model, session_id, user_id),
+        )
+    return cur.rowcount > 0
+
+
+def update_session_metadata(
+    session_id: str,
+    user_id: str,
+    *,
+    title: str | None = None,
+    pinned: bool | None = None,
+) -> bool:
+    assignments: list[str] = []
+    values: list[object] = []
+    if title is not None:
+        title = title.strip()
+        if not title:
+            raise ValueError("title cannot be empty")
+        if len(title) > 120:
+            raise ValueError("title must be 120 characters or fewer")
+        assignments.append("title = ?")
+        values.append(title)
+    if pinned is not None:
+        assignments.append("pinned = ?")
+        values.append(1 if pinned else 0)
+    if not assignments:
+        return False
+
+    values.extend((session_id, user_id))
+    with _connect() as conn:
+        cur = conn.execute(
+            f"UPDATE chat_sessions SET {', '.join(assignments)} WHERE id = ? AND user_id = ?",
+            values,
         )
     return cur.rowcount > 0
 
@@ -232,7 +340,11 @@ def append_turn(session_id: str, role: str, message: str, attachment: dict | Non
                 "SELECT COUNT(*) AS c FROM chat_messages WHERE session_id = ? AND role = 'USER'",
                 (session_id,),
             ).fetchone()["c"] == 1
-            if first_user_turn:
+            current_title = conn.execute(
+                "SELECT title FROM chat_sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            if first_user_turn and current_title is not None and current_title["title"] == "New chat":
                 title = message.strip()[:40]
                 conn.execute("UPDATE chat_sessions SET title = ? WHERE id = ?", (title, session_id))
         conn.execute("UPDATE chat_sessions SET updated_at = ? WHERE id = ?", (now, session_id))
@@ -301,6 +413,8 @@ def branch_session(
         "title": branch_title[:120],
         "updated_at": now,
         "model": effective_model,
+        "pinned": False,
+        "snippet": None,
     }
 
 

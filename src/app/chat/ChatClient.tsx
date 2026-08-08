@@ -3,6 +3,7 @@
 import { startTransition, useEffect, useMemo, useRef, useState, ViewTransition } from "react";
 
 import { ChatModelPicker } from "@/components/ChatModelPicker";
+import { ChatSessionItem, type ChatSessionSummary } from "@/components/ChatSessionItem";
 import { CharacterContextPanel, type ContextTab, type LoreEntry } from "@/components/CharacterContextPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ModelPicker } from "@/components/ModelPicker";
@@ -19,13 +20,6 @@ interface Message {
   time: string;
   attachment?: InlineImageAttachment;
   imageError?: string;
-}
-
-interface SessionSummary {
-  id: string;
-  title: string;
-  updated_at: string;
-  model: string;
 }
 
 interface SessionMessage {
@@ -52,23 +46,6 @@ interface StoredContext {
 
 function timestamp(iso?: string) {
   return new Date(iso ?? Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-const relativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, {
-  numeric: "auto",
-  style: "short",
-});
-
-function relativeTime(iso: string) {
-  const time = new Date(iso).getTime();
-  if (Number.isNaN(time)) return "recently";
-
-  const seconds = (time - Date.now()) / 1000;
-  const absoluteSeconds = Math.abs(seconds);
-  if (absoluteSeconds < 45) return relativeTimeFormatter.format(0, "second");
-  if (absoluteSeconds < 3600) return relativeTimeFormatter.format(Math.round(seconds / 60), "minute");
-  if (absoluteSeconds < 86400) return relativeTimeFormatter.format(Math.round(seconds / 3600), "hour");
-  return relativeTimeFormatter.format(Math.round(seconds / 86400), "day");
 }
 
 async function readJson(response: Response): Promise<Record<string, unknown>> {
@@ -106,6 +83,35 @@ function parseImageAttachment(value: unknown): InlineImageAttachment | undefined
   };
 }
 
+function parseSessionSummary(value: unknown): ChatSessionSummary | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as Partial<ChatSessionSummary>;
+  if (
+    typeof candidate.id !== "string" ||
+    !candidate.id ||
+    typeof candidate.title !== "string" ||
+    typeof candidate.updated_at !== "string" ||
+    typeof candidate.model !== "string"
+  ) {
+    return null;
+  }
+  return {
+    id: candidate.id,
+    title: candidate.title,
+    updated_at: candidate.updated_at,
+    model: candidate.model,
+    pinned: candidate.pinned === true,
+    snippet: typeof candidate.snippet === "string" && candidate.snippet ? candidate.snippet : null,
+  };
+}
+
+function sortSessions(sessions: ChatSessionSummary[]) {
+  return [...sessions].sort((left, right) => {
+    if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
+    return new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime();
+  });
+}
+
 interface ChatClientProps {
   userName: string;
   assistantName: string;
@@ -129,15 +135,19 @@ export function ChatClient({
   defaultImageModel,
   imageModelsError,
 }: ChatClientProps) {
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [sessionsSearching, setSessionsSearching] = useState(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [sessionActionError, setSessionActionError] = useState<string | null>(null);
+  const [sessionSearch, setSessionSearch] = useState("");
   const [conversationLoading, setConversationLoading] = useState(false);
   const [creatingSession, setCreatingSession] = useState(false);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
-  const [sessionToDelete, setSessionToDelete] = useState<SessionSummary | null>(null);
+  const [mutatingSessionId, setMutatingSessionId] = useState<string | null>(null);
+  const [sessionToDelete, setSessionToDelete] = useState<ChatSessionSummary | null>(null);
   const [pending, setPending] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -162,6 +172,8 @@ export function ChatClient({
   const conversationAbortRef = useRef<AbortController | null>(null);
   const sessionsRequestIdRef = useRef(0);
   const sessionsAbortRef = useRef<AbortController | null>(null);
+  const sessionSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sessionSearchRef = useRef("");
   const modelUpdateInFlightRef = useRef(false);
 
   const hasInstalledImageModel = initialImageModels.some((model) => model.installed);
@@ -340,7 +352,11 @@ export function ChatClient({
     conversationAbortRef.current = null;
   }
 
-  async function refreshSessions({ showLoading = false }: { showLoading?: boolean } = {}) {
+  async function refreshSessions({
+    showLoading = false,
+    query = sessionSearchRef.current,
+    searching = false,
+  }: { showLoading?: boolean; query?: string; searching?: boolean } = {}) {
     const requestId = sessionsRequestIdRef.current + 1;
     sessionsRequestIdRef.current = requestId;
     sessionsAbortRef.current?.abort();
@@ -348,16 +364,28 @@ export function ChatClient({
     sessionsAbortRef.current = controller;
 
     if (showLoading) setSessionsLoading(true);
+    if (searching) setSessionsSearching(true);
     setSessionsError(null);
 
     try {
-      const res = await fetch("/api/chat/sessions", { signal: controller.signal });
+      const normalizedQuery = query.trim().slice(0, 120);
+      const url = normalizedQuery
+        ? `/api/chat/sessions?q=${encodeURIComponent(normalizedQuery)}`
+        : "/api/chat/sessions";
+      const res = await fetch(url, { signal: controller.signal });
       const data = await readJson(res);
       if (!res.ok) throw new Error(responseError(data, "couldn't load your chats"));
 
-      const nextSessions = Array.isArray(data.sessions) ? (data.sessions as SessionSummary[]) : [];
-      if (sessionsRequestIdRef.current !== requestId) return null;
-      setSessions(nextSessions);
+      const nextSessions = Array.isArray(data.sessions)
+        ? data.sessions.map(parseSessionSummary).filter((session): session is ChatSessionSummary => session !== null)
+        : [];
+      if (
+        sessionsRequestIdRef.current !== requestId ||
+        normalizedQuery !== sessionSearchRef.current.trim().slice(0, 120)
+      ) {
+        return null;
+      }
+      setSessions(sortSessions(nextSessions));
       return nextSessions;
     } catch (err) {
       if (isAbortError(err) || sessionsRequestIdRef.current !== requestId) return null;
@@ -366,9 +394,23 @@ export function ChatClient({
     } finally {
       if (sessionsRequestIdRef.current === requestId) {
         setSessionsLoading(false);
+        setSessionsSearching(false);
         sessionsAbortRef.current = null;
       }
     }
+  }
+
+  function changeSessionSearch(value: string) {
+    const nextQuery = value.slice(0, 120);
+    sessionSearchRef.current = nextQuery;
+    setSessionSearch(nextQuery);
+    setSessionsSearching(true);
+    setSessionActionError(null);
+    if (sessionSearchTimerRef.current) clearTimeout(sessionSearchTimerRef.current);
+    sessionSearchTimerRef.current = setTimeout(() => {
+      void refreshSessions({ query: nextQuery, searching: true });
+      sessionSearchTimerRef.current = null;
+    }, 275);
   }
 
   async function openSession(
@@ -442,6 +484,7 @@ export function ChatClient({
 
     return () => {
       mounted = false;
+      if (sessionSearchTimerRef.current) clearTimeout(sessionSearchTimerRef.current);
       sessionsRequestIdRef.current += 1;
       sessionsAbortRef.current?.abort();
       cancelConversationRequest();
@@ -484,19 +527,94 @@ export function ChatClient({
       setConversationLoading(false);
       setBackend(null);
       setSessionsError(null);
-      setSessions((prev) => [
-        {
-          id: data.session_id as string,
-          title: "New chat",
-          updated_at: new Date().toISOString(),
-          model: sessionModel,
-        },
-        ...prev,
-      ]);
+      changeSessionSearch("");
+      setSessions((prev) =>
+        sortSessions([
+          {
+            id: data.session_id as string,
+            title: "New chat",
+            updated_at: new Date().toISOString(),
+            model: sessionModel,
+            pinned: false,
+          },
+          ...prev,
+        ]),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "couldn't start a new chat");
     } finally {
       setCreatingSession(false);
+    }
+  }
+
+  async function toggleSessionPin(session: ChatSessionSummary) {
+    if (mutatingSessionId) return;
+
+    const nextPinned = !session.pinned;
+    setMutatingSessionId(session.id);
+    setSessionActionError(null);
+    setSessions((current) =>
+      sortSessions(current.map((item) => (item.id === session.id ? { ...item, pinned: nextPinned } : item))),
+    );
+
+    try {
+      const res = await fetch(`/api/chat/sessions/${session.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pinned: nextPinned }),
+      });
+      const data = await readJson(res);
+      if (!res.ok) throw new Error(responseError(data, "couldn't update that conversation"));
+      const updated = parseSessionSummary(data);
+      if (!updated) throw new Error("the updated conversation was incomplete");
+      setSessions((current) =>
+        sortSessions(
+          current.map((item) =>
+            item.id === updated.id ? { ...item, ...updated, snippet: item.snippet } : item,
+          ),
+        ),
+      );
+    } catch (err) {
+      setSessions((current) =>
+        sortSessions(current.map((item) => (item.id === session.id ? { ...item, pinned: session.pinned } : item))),
+      );
+      setSessionActionError(err instanceof Error ? err.message : "couldn't update that conversation");
+    } finally {
+      setMutatingSessionId(null);
+    }
+  }
+
+  async function renameSession(session: ChatSessionSummary, title: string) {
+    if (mutatingSessionId) return false;
+
+    setMutatingSessionId(session.id);
+    setSessionActionError(null);
+    try {
+      const res = await fetch(`/api/chat/sessions/${session.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+      });
+      const data = await readJson(res);
+      if (!res.ok) throw new Error(responseError(data, "couldn't rename that conversation"));
+      const updated = parseSessionSummary(data);
+      if (!updated) throw new Error("the renamed conversation was incomplete");
+      setSessions((current) =>
+        sortSessions(
+          current.map((item) =>
+            item.id === updated.id ? { ...item, ...updated, snippet: item.snippet } : item,
+          ),
+        ),
+      );
+      if (sessionSearchRef.current.trim()) {
+        void refreshSessions({ query: sessionSearchRef.current, searching: true });
+      }
+      return true;
+    } catch (err) {
+      setSessionActionError(err instanceof Error ? err.message : "couldn't rename that conversation");
+      return false;
+    } finally {
+      setMutatingSessionId(null);
     }
   }
 
@@ -563,13 +681,15 @@ export function ChatClient({
       if (!res.ok) throw new Error(responseError(data, "couldn't branch this chat"));
       if (typeof data.id !== "string" || !data.id) throw new Error("the new branch did not get an id");
 
-      const branch: SessionSummary = {
+      const branch: ChatSessionSummary = {
         id: data.id,
         title: typeof data.title === "string" && data.title ? data.title : "Branched chat",
         updated_at: typeof data.updated_at === "string" ? data.updated_at : new Date().toISOString(),
         model: typeof data.model === "string" && data.model ? data.model : selectedModel,
+        pinned: data.pinned === true,
       };
-      setSessions((current) => [branch, ...current.filter((session) => session.id !== branch.id)]);
+      changeSessionSearch("");
+      setSessions((current) => sortSessions([branch, ...current.filter((session) => session.id !== branch.id)]));
       await openSession(branch.id, { force: true, summaryModel: branch.model });
     } catch (err) {
       setError(err instanceof Error ? err.message : "couldn't branch this chat");
@@ -618,15 +738,19 @@ export function ChatClient({
         selectSession(sessionId);
         setSelectedModel(sessionModel);
         setSessionsError(null);
-        setSessions((prev) => [
-          {
-            id: sessionId as string,
-            title: "New chat",
-            updated_at: new Date().toISOString(),
-            model: sessionModel,
-          },
-          ...prev,
-        ]);
+        changeSessionSearch("");
+        setSessions((prev) =>
+          sortSessions([
+            {
+              id: sessionId as string,
+              title: "New chat",
+              updated_at: new Date().toISOString(),
+              model: sessionModel,
+              pinned: false,
+            },
+            ...prev,
+          ]),
+        );
       }
 
       const userMessage: Message = { id: nextId(), role: "user", text: trimmed, time: timestamp() };
@@ -1070,7 +1194,7 @@ export function ChatClient({
 
         <aside
           aria-labelledby="chat-sessions-heading"
-          className="card order-1 flex min-h-[10rem] min-w-0 flex-col overflow-hidden lg:order-none lg:col-start-1 lg:row-start-1 lg:min-h-0"
+          className="card order-1 flex min-h-[22rem] min-w-0 flex-col overflow-hidden lg:order-none lg:col-start-1 lg:row-start-1 lg:min-h-0"
         >
         <div className="flex items-center justify-between border-b border-rule px-4 py-3.5">
           <div>
@@ -1089,7 +1213,67 @@ export function ChatClient({
             {creatingSession ? "creating…" : "+ new"}
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        <div className="border-b border-rule p-2.5">
+          <div className="relative">
+            <svg
+              aria-hidden
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-2"
+            >
+              <circle cx="11" cy="11" r="6.5" stroke="currentColor" strokeWidth="1.7" />
+              <path d="m16 16 4 4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+            </svg>
+            <label htmlFor="conversation-search" className="sr-only">
+              Search conversations
+            </label>
+            <input
+              id="conversation-search"
+              type="search"
+              value={sessionSearch}
+              maxLength={120}
+              autoComplete="off"
+              spellCheck={false}
+              aria-busy={sessionsSearching}
+              placeholder="Search conversations"
+              onChange={(event) => changeSessionSearch(event.target.value)}
+              className="field-control h-11 w-full px-9 pr-20 text-sm [&::-webkit-search-cancel-button]:appearance-none"
+            />
+            {sessionsSearching && (
+              <span
+                aria-hidden
+                className="absolute right-12 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin rounded-full border border-rule border-t-ink-2"
+              />
+            )}
+            {sessionSearch && (
+              <button
+                type="button"
+                onClick={() => changeSessionSearch("")}
+                className="absolute right-0 top-1/2 grid min-h-11 min-w-11 -translate-y-1/2 place-items-center rounded-md text-ink-2 hover:bg-paper-2 hover:text-ink"
+                aria-label="Clear conversation search"
+              >
+                <svg aria-hidden width="13" height="13" viewBox="0 0 24 24" fill="none">
+                  <path d="M6 6l12 12M18 6 6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
+          </div>
+          <span className="sr-only" role="status" aria-live="polite">
+            {sessionsSearching
+              ? "Searching conversations"
+              : sessionSearch.trim()
+                ? `${sessions.length} conversation${sessions.length === 1 ? "" : "s"} found`
+                : ""}
+          </span>
+          {sessionActionError && (
+            <p role="alert" className="mt-2 px-1 text-xs leading-5 text-accent-ink">
+              {sessionActionError}
+            </p>
+          )}
+        </div>
+        <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
           {sessionsLoading && (
             <p role="status" className="px-3 py-4 text-sm text-ink-2">
               loading chats…
@@ -1112,8 +1296,10 @@ export function ChatClient({
             </div>
           )}
 
-          {!sessionsLoading && !sessionsError && sessions.length === 0 && (
-            <p className="px-3 py-4 text-sm text-ink-2">no rooms yet. start one below.</p>
+          {!sessionsLoading && !sessionsError && !sessionsSearching && sessions.length === 0 && (
+            <p className="px-3 py-4 text-sm text-ink-2">
+              {sessionSearch.trim() ? "No conversations match that search." : "No conversations yet. Start one above."}
+            </p>
           )}
 
           {!sessionsLoading &&
@@ -1122,43 +1308,18 @@ export function ChatClient({
               const loading = active && conversationLoading;
 
               return (
-                <div
+                <ChatSessionItem
                   key={session.id}
-                  className={
-                    "group flex items-center gap-1 rounded-lg transition-colors " +
-                    (active ? "bg-paper-2 text-ink" : "text-ink-2 hover:bg-paper-2/60")
-                  }
-                >
-                  <button
-                    type="button"
-                    aria-current={active ? "true" : undefined}
-                    aria-busy={loading}
-                    disabled={sessionControlsPending || loading}
-                    onClick={() => void openSession(session.id, { summaryModel: session.model })}
-                    className="min-h-11 min-w-0 flex-1 px-3 py-2.5 text-left text-sm disabled:cursor-wait"
-                  >
-                    <span className="block truncate">{session.title}</span>
-                    <span className="mono-label block truncate" title={session.model}>
-                      {loading ? "loading..." : session.model || relativeTime(session.updated_at)}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={sessionControlsPending}
-                    onClick={() => setSessionToDelete(session)}
-                    className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded text-ink-2 opacity-60 transition-opacity hover:text-accent-ink hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
-                    aria-label={`delete ${session.title}`}
-                  >
-                    <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none">
-                      <path
-                        d="M6 6l12 12M18 6 6 18"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                  </button>
-                </div>
+                  session={session}
+                  active={active}
+                  loading={loading}
+                  disabled={sessionControlsPending}
+                  mutating={mutatingSessionId === session.id}
+                  onOpen={() => void openSession(session.id, { summaryModel: session.model })}
+                  onTogglePin={() => void toggleSessionPin(session)}
+                  onRename={(title) => renameSession(session, title)}
+                  onDelete={() => setSessionToDelete(session)}
+                />
               );
             })}
         </div>

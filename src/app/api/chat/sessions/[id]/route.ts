@@ -6,7 +6,7 @@ import {
   branchChatSession,
   deleteChatSession,
   getSessionMessages,
-  updateChatSessionModel,
+  updateChatSession,
 } from "@/lib/api";
 import { requireDeviceOrLocal } from "@/lib/device-auth";
 
@@ -48,16 +48,44 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
 
-  const body = (await request.json().catch(() => ({}))) as { model?: unknown };
-  const model = typeof body.model === "string" ? body.model.trim() : "";
-  if (!model) {
-    return NextResponse.json({ error: "model is required" }, { status: 400 });
+  const body = (await request.json().catch(() => ({}))) as {
+    model?: unknown;
+    title?: unknown;
+    pinned?: unknown;
+  };
+  if (body.model !== undefined && typeof body.model !== "string") {
+    return NextResponse.json({ error: "model must be a string" }, { status: 400 });
+  }
+  if (body.title !== undefined && typeof body.title !== "string") {
+    return NextResponse.json({ error: "title must be a string" }, { status: 400 });
+  }
+  if (body.pinned !== undefined && typeof body.pinned !== "boolean") {
+    return NextResponse.json({ error: "pinned must be a boolean" }, { status: 400 });
+  }
+
+  const model = typeof body.model === "string" ? body.model.trim() : undefined;
+  const title = typeof body.title === "string" ? body.title.trim() : undefined;
+  if (body.model !== undefined && !model) {
+    return NextResponse.json({ error: "model cannot be empty" }, { status: 400 });
+  }
+  if (body.title !== undefined && !title) {
+    return NextResponse.json({ error: "title cannot be empty" }, { status: 400 });
+  }
+  if (title && title.length > 120) {
+    return NextResponse.json({ error: "title must be 120 characters or fewer" }, { status: 400 });
+  }
+  if (model === undefined && title === undefined && body.pinned === undefined) {
+    return NextResponse.json({ error: "at least one session field is required" }, { status: 400 });
   }
 
   const { id } = await params;
 
   try {
-    const result = await updateChatSessionModel(id, LOCAL_USER_ID, model);
+    const result = await updateChatSession(id, LOCAL_USER_ID, {
+      ...(model !== undefined ? { model } : {}),
+      ...(title !== undefined ? { title } : {}),
+      ...(typeof body.pinned === "boolean" ? { pinned: body.pinned } : {}),
+    });
     return NextResponse.json(result);
   } catch (err) {
     if (err instanceof BackendError) {
