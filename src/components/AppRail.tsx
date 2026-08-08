@@ -64,14 +64,10 @@ function SettingsIcon({ size = 19 }: IconProps) {
   return (
     <svg aria-hidden width={size} height={size} viewBox="0 0 24 24" fill="none">
       <path
-        d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"
-        stroke="currentColor"
-        strokeWidth="1.55"
-      />
-      <path
         d="m19.1 13.2 1.2.93-1.7 2.94-1.45-.55a7.4 7.4 0 0 1-1.33.77L15.6 18.8h-3.4l-.23-1.51a7.4 7.4 0 0 1-1.33-.77l-1.45.55-1.7-2.94 1.2-.93a7.3 7.3 0 0 1 0-1.54l-1.2-.93 1.7-2.94 1.45.55a7.4 7.4 0 0 1 1.33-.77L12.2 6.1h3.4l.23 1.47c.48.2.93.45 1.33.77l1.45-.55 1.7 2.94-1.2.93a7.3 7.3 0 0 1 0 1.54Z"
         stroke="currentColor"
         strokeWidth="1.25"
+        strokeLinecap="round"
         strokeLinejoin="round"
       />
     </svg>
