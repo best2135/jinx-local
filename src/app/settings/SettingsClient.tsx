@@ -125,15 +125,20 @@ function PairedDevicesSection() {
   return (
     <>
       <section id="devices" className="app-panel card scroll-mt-6 overflow-hidden">
-        <div className="flex items-center justify-between border-b border-rule px-5 py-4">
-          <h2 className="font-display text-lg font-semibold tracking-[-0.015em]">Paired devices</h2>
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-rule px-5 py-5 sm:px-6">
+          <div>
+            <p className="eyebrow">Mobile companion</p>
+            <h2 className="mt-2 font-display text-xl font-semibold tracking-[-0.02em]">Connect a phone</h2>
+            <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-2">
+              Use the Jinx mobile app as a remote control. Your phone talks to this computer; the models stay here.
+            </p>
+          </div>
+          <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">
+            {activeDevices.length} {activeDevices.length === 1 ? "device" : "devices"} connected
+          </span>
         </div>
 
-        <div className="flex flex-col gap-5 p-5">
-          <p className="text-sm leading-relaxed text-ink-2">
-            pair the jinx mobile app to this PC by scanning a QR code. the phone never runs any model itself, it just
-            talks to this machine.
-          </p>
+        <div className="flex flex-col gap-5 p-5 sm:p-6">
 
           {!pairing && (
             <button
@@ -266,6 +271,13 @@ function licenseLabel(license: ModelInfo["license"]) {
   return "open license";
 }
 
+function installedModelLabel(models: ModelInfo[], available: boolean) {
+  if (!available) return "unavailable";
+  if (models.length === 0) return "none configured";
+  const installed = models.filter((model) => model.installed).length;
+  return `${installed} of ${models.length} installed`;
+}
+
 function ModelCard({
   model,
   kind,
@@ -393,7 +405,7 @@ function ChatModelSection({
   return (
     <div className="flex flex-col gap-3">
       <p className="min-w-0 break-words text-sm text-ink-2">
-        saved default for new chats and legacy unpinned sessions:{" "}
+        New chats will use:{" "}
         <span className="font-mono text-ink">{savedChatModel || "none set"}</span>{" "}
         <span className="mono-label rounded-full bg-paper-2 px-2 py-0.5">
           {savedModelInstalled ? "installed" : "not installed"}
@@ -406,9 +418,14 @@ function ChatModelSection({
         </p>
       )}
 
-      <label htmlFor="chat-model-tag" className="font-display text-sm font-semibold">
-        model tag to pull
-      </label>
+      <div>
+        <label htmlFor="chat-model-tag" className="font-display text-sm font-semibold">
+          Install a chat model
+        </label>
+        <p id="chat-model-tag-help" className="mt-1 text-sm text-ink-2">
+          Type an Ollama model tag, or choose a suggestion below.
+        </p>
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <input
           id="chat-model-tag"
@@ -420,6 +437,7 @@ function ChatModelSection({
           autoComplete="off"
           spellCheck={false}
           disabled={disabled}
+          aria-describedby="chat-model-tag-help"
           className="field-control min-w-0 flex-1 text-[15px]"
         />
         <button
@@ -540,6 +558,12 @@ export function SettingsClient({
   const [downloadKind, downloadKey] = (download?.split(":") ?? [null, null]) as [ModelKind | null, string | null];
 
   const cardRefs = useRef(new Map<string, HTMLDivElement>());
+  const [advancedOpen, setAdvancedOpen] = useState(Boolean(initialSystemPrompt.trim() || initialHfToken.trim()));
+  const [imageModelsOpen, setImageModelsOpen] = useState(downloadKind === "image");
+  const [videoModelsOpen, setVideoModelsOpen] = useState(downloadKind === "video");
+
+  const installedImageCount = imageModels.filter((model) => model.installed).length;
+  const installedVideoCount = videoModels.filter((model) => model.installed).length;
 
   useEffect(() => {
     if (!downloadKind || !downloadKey) return;
@@ -599,14 +623,21 @@ export function SettingsClient({
   }
 
   return (
-    <div className="app-page app-route--settings mx-auto flex w-full max-w-[1040px] flex-col gap-6 px-4 py-7 sm:px-7 sm:py-8">
-      <header className="app-route-heading flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-5">
-        <div>
-          <p className="eyebrow">Workspace</p>
-          <h1 className="mt-2 font-display text-3xl font-semibold tracking-[-0.055em] sm:text-4xl">Settings</h1>
+    <div className="app-page app-route--settings mx-auto flex w-full max-w-[1120px] flex-col gap-6 px-4 py-7 sm:px-7 sm:py-10">
+      <header className="app-route-heading flex flex-wrap items-end justify-between gap-5 border-b border-rule pb-6">
+        <div className="max-w-2xl">
+          <p className="eyebrow">Getting started</p>
+          <h1 className="mt-2 font-display text-3xl font-semibold tracking-[-0.055em] sm:text-4xl">Set up Jinx</h1>
+          <p className="mt-3 max-w-xl text-sm leading-relaxed text-ink-2 sm:text-base">
+            Give your assistant a voice, then choose the local models it can use. You can change these settings any time.
+          </p>
         </div>
-        <p className="max-w-xs text-right text-sm leading-relaxed text-ink-2">Manage the assistant, installed models, and devices that can reach this machine.</p>
+        <div className="max-w-[15rem] text-left sm:text-right">
+          <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">private workspace</span>
+          <p className="mt-2 text-sm leading-relaxed text-ink-2">Your settings and model weights stay on this computer.</p>
+        </div>
       </header>
+
       <nav aria-label="Settings sections" className="app-settings-nav flex flex-wrap gap-x-5 gap-y-2 border-b border-rule pb-3">
         <a href="#assistant" className="text-sm font-medium text-ink-2 hover:text-ink">
           Assistant
@@ -615,235 +646,347 @@ export function SettingsClient({
           Models
         </a>
         <a href="#devices" className="text-sm font-medium text-ink-2 hover:text-ink">
-          Paired devices
+          Phone
         </a>
       </nav>
 
-      <form
-        name="assistant-settings"
-        className="flex flex-col gap-6"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setSaved(false);
-          void save();
-        }}
-      >
-        <section id="assistant" className="app-panel card scroll-mt-6 overflow-hidden">
-          <div className="flex items-center justify-between border-b border-rule px-5 py-4">
-            <h2 className="font-display text-lg font-semibold tracking-[-0.015em]">Assistant</h2>
-          </div>
-
-          {!settingsAvailable && (
-            <p role="alert" className="border-b border-rule px-5 py-3 text-sm text-accent-ink">
-              couldn&rsquo;t load saved settings. check that the local API is running, then refresh this page. editing is
-              disabled so blank fallback values cannot overwrite your configuration.
-            </p>
-          )}
-
-          <fieldset disabled={!settingsAvailable} className="flex flex-col gap-5 p-5 disabled:opacity-60">
-            <div>
-              <label htmlFor="assistant-name" className="mb-2 block font-display text-sm font-semibold">
-                Assistant name
-              </label>
-              <p id="assistant-name-help" className="mb-2 text-sm text-ink-2">
-                used anywhere the system prompt below references <code>{"{{name}}"}</code>.
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]">
+        <form
+          name="assistant-settings"
+          className="min-w-0 flex flex-col gap-5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setSaved(false);
+            void save();
+          }}
+        >
+          <section id="assistant" className="app-panel card scroll-mt-6 overflow-hidden">
+            <div className="border-b border-rule px-5 py-5 sm:px-6">
+              <p className="eyebrow">Step 1</p>
+              <h2 className="mt-2 font-display text-xl font-semibold tracking-[-0.02em]">Make it yours</h2>
+              <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-2">
+                Start with the two details you will notice in every conversation. The advanced options are optional.
               </p>
-              <input
-                id="assistant-name"
-                name="assistant_name"
-                type="text"
-                value={name}
-                required
-                aria-describedby="assistant-name-help"
-                onChange={(event) => {
-                  setName(event.target.value);
-                  setSaved(false);
-                }}
-                autoComplete="off"
-                className="field-control text-[15px]"
-              />
             </div>
 
-            <div>
-              <label htmlFor="assistant-tagline" className="mb-2 block font-display text-sm font-semibold">
-                Character tagline
-              </label>
-              <p id="assistant-tagline-help" className="mb-2 text-sm text-ink-2">
-                the short line that introduces this assistant in the chat workspace.
+            {!settingsAvailable && (
+              <p role="alert" className="border-b border-rule px-5 py-3 text-sm text-accent-ink sm:px-6">
+                Couldn&rsquo;t load saved settings. Check that the local API is running, then refresh this page. Editing is
+                disabled so blank fallback values cannot overwrite your configuration.
               </p>
-              <input
-                id="assistant-tagline"
-                name="assistant_tagline"
-                type="text"
-                value={tagline}
-                maxLength={120}
-                aria-describedby="assistant-tagline-help"
-                onChange={(event) => {
-                  setTagline(event.target.value);
-                  setSaved(false);
-                }}
-                autoComplete="off"
-                className="field-control text-[15px]"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="system-prompt" className="mb-2 block font-display text-sm font-semibold">
-                System prompt <span className="font-normal text-ink-2">(optional)</span>
-              </label>
-              <p id="system-prompt-help" className="mb-2 text-sm text-ink-2">
-                leave this blank for a neutral model with no additional behavior instructions.
-              </p>
-              <textarea
-                id="system-prompt"
-                name="system_prompt"
-                value={systemPrompt}
-                onChange={(event) => {
-                  setSystemPrompt(event.target.value);
-                  setSaved(false);
-                }}
-                rows={14}
-                autoComplete="off"
-                spellCheck={false}
-                aria-describedby="system-prompt-help"
-                className="field-control font-mono text-sm"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="hf-token" className="mb-2 block font-display text-sm font-semibold">
-                Hugging Face token
-              </label>
-              <p id="hf-token-help" className="mb-2 text-sm text-ink-2">
-                only needed for gated downloads below (Flux.1 Dev). Get one at{" "}
-                <a
-                  href="https://huggingface.co/settings/tokens"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-medium text-accent-ink hover:underline"
-                >
-                  huggingface.co/settings/tokens
-                </a>
-                . save the token before starting a gated download.
-              </p>
-              <input
-                id="hf-token"
-                name="hf_token"
-                type="password"
-                value={hfToken}
-                onChange={(event) => {
-                  setHfToken(event.target.value);
-                  setSaved(false);
-                }}
-                aria-describedby="hf-token-help"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="hf_…"
-                className="field-control text-[15px]"
-              />
-            </div>
-          </fieldset>
-        </section>
-
-        <section id="models" className="app-panel card scroll-mt-6 overflow-hidden">
-          <div className="flex items-center justify-between border-b border-rule px-5 py-4">
-            <h2 className="font-display text-lg font-semibold tracking-[-0.015em]">Models</h2>
-          </div>
-
-          <div className="flex flex-col gap-7 p-5">
-            <section aria-labelledby="image-models-heading">
-              <h3 id="image-models-heading" className="mb-3 font-display text-sm font-semibold">
-                Image generation
-              </h3>
-              {!imageModelsAvailable ? (
-                <p role="alert" className="text-sm text-accent-ink">
-                  image models are unavailable. check the local API, then refresh.
-                </p>
-              ) : (
-                <div className="divide-y divide-rule">
-                  {imageModels.map((modelInfo) => (
-                    <ModelCard
-                      key={modelInfo.key}
-                      model={modelInfo}
-                      kind="image"
-                      hfTokenSaved={!!persisted.hfToken.trim()}
-                      highlighted={downloadKind === "image" && downloadKey === modelInfo.key}
-                      registerRef={(element) => {
-                        if (element) cardRefs.current.set(`image:${modelInfo.key}`, element);
-                        else cardRefs.current.delete(`image:${modelInfo.key}`);
-                      }}
-                    />
-                  ))}
-                  {imageModels.length === 0 && <p className="py-3 text-sm text-ink-2">no image models configured.</p>}
-                </div>
-              )}
-            </section>
-
-            <section aria-labelledby="video-models-heading" className="border-t border-rule pt-7">
-              <h3 id="video-models-heading" className="mb-3 font-display text-sm font-semibold">
-                Video generation
-              </h3>
-              {!videoModelsAvailable ? (
-                <p role="alert" className="text-sm text-accent-ink">
-                  video models are unavailable. check the local API, then refresh.
-                </p>
-              ) : (
-                <div className="divide-y divide-rule">
-                  {videoModels.map((modelInfo) => (
-                    <ModelCard
-                      key={modelInfo.key}
-                      model={modelInfo}
-                      kind="video"
-                      hfTokenSaved={!!persisted.hfToken.trim()}
-                      highlighted={downloadKind === "video" && downloadKey === modelInfo.key}
-                      registerRef={(element) => {
-                        if (element) cardRefs.current.set(`video:${modelInfo.key}`, element);
-                        else cardRefs.current.delete(`video:${modelInfo.key}`);
-                      }}
-                    />
-                  ))}
-                  {videoModels.length === 0 && <p className="py-3 text-sm text-ink-2">no video models configured.</p>}
-                </div>
-              )}
-            </section>
-
-            <section aria-labelledby="chat-model-heading" className="border-t border-rule pt-7">
-              <h3 id="chat-model-heading" className="mb-3 font-display text-sm font-semibold">
-                Chat default
-              </h3>
-              <ChatModelSection
-                chatModel={chatModel}
-                savedChatModel={persisted.chatModel}
-                setChatModel={(value) => {
-                  setChatModel(value);
-                  setSaved(false);
-                }}
-                initialInstalled={initialChatModelInstalled}
-                disabled={!settingsAvailable}
-              />
-            </section>
-          </div>
-        </section>
-
-        <div className="app-settings-savebar sticky bottom-4 z-20 flex flex-col gap-3 rounded-[var(--radius-card)] border border-rule bg-paper p-3 sm:flex-row sm:items-center sm:justify-between">
-          <div aria-live="polite" className="min-w-0 text-sm text-ink-2">
-            {error ? (
-              <p role="alert" className="text-accent-ink">
-                {error}
-              </p>
-            ) : saved ? (
-              <p role="status">settings saved.</p>
-            ) : isDirty ? (
-              <p role="status">unsaved changes.</p>
-            ) : (
-              <p role="status">settings match the saved configuration.</p>
             )}
+
+            <fieldset disabled={!settingsAvailable} className="flex flex-col gap-5 p-5 disabled:opacity-60 sm:p-6">
+              <div className="grid gap-5 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="assistant-name" className="mb-2 block font-display text-sm font-semibold">
+                    Assistant name
+                  </label>
+                  <p id="assistant-name-help" className="mb-2 text-sm text-ink-2">
+                    Used where the system prompt references <code>{"{{name}}"}</code>.
+                  </p>
+                  <input
+                    id="assistant-name"
+                    name="assistant_name"
+                    type="text"
+                    value={name}
+                    required
+                    aria-describedby="assistant-name-help"
+                    onChange={(event) => {
+                      setName(event.target.value);
+                      setSaved(false);
+                    }}
+                    autoComplete="off"
+                    className="field-control text-[15px]"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="assistant-tagline" className="mb-2 block font-display text-sm font-semibold">
+                    Character tagline
+                  </label>
+                  <p id="assistant-tagline-help" className="mb-2 text-sm text-ink-2">
+                    The short line that introduces this assistant in chat.
+                  </p>
+                  <input
+                    id="assistant-tagline"
+                    name="assistant_tagline"
+                    type="text"
+                    value={tagline}
+                    maxLength={120}
+                    aria-describedby="assistant-tagline-help"
+                    onChange={(event) => {
+                      setTagline(event.target.value);
+                      setSaved(false);
+                    }}
+                    autoComplete="off"
+                    className="field-control text-[15px]"
+                  />
+                </div>
+              </div>
+
+              <details
+                open={advancedOpen}
+                onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+                className="border-t border-rule pt-4"
+              >
+                <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 font-display text-sm font-semibold">
+                  <span>
+                    Advanced behavior <span className="font-normal text-ink-2">(optional)</span>
+                  </span>
+                  <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">
+                    {systemPrompt.trim() || hfToken.trim() ? "configured" : "not set"}
+                  </span>
+                </summary>
+
+                <div className="mt-5 flex flex-col gap-5">
+                  <div>
+                    <label htmlFor="system-prompt" className="mb-2 block font-display text-sm font-semibold">
+                      System prompt
+                    </label>
+                    <p id="system-prompt-help" className="mb-2 text-sm text-ink-2">
+                      Add behavior instructions, or leave this blank for the model&rsquo;s natural behavior.
+                    </p>
+                    <textarea
+                      id="system-prompt"
+                      name="system_prompt"
+                      value={systemPrompt}
+                      onChange={(event) => {
+                        setSystemPrompt(event.target.value);
+                        setSaved(false);
+                      }}
+                      rows={10}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-describedby="system-prompt-help"
+                      className="field-control font-mono text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="hf-token" className="mb-2 block font-display text-sm font-semibold">
+                      Hugging Face token
+                    </label>
+                    <p id="hf-token-help" className="mb-2 text-sm text-ink-2">
+                      Only needed for gated downloads such as Flux. Get one at{" "}
+                      <a
+                        href="https://huggingface.co/settings/tokens"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-medium text-accent-ink hover:underline"
+                      >
+                        huggingface.co/settings/tokens
+                      </a>
+                      . Save it before starting a gated download.
+                    </p>
+                    <input
+                      id="hf-token"
+                      name="hf_token"
+                      type="password"
+                      value={hfToken}
+                      onChange={(event) => {
+                        setHfToken(event.target.value);
+                        setSaved(false);
+                      }}
+                      aria-describedby="hf-token-help"
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="hf_…"
+                      className="field-control text-[15px]"
+                    />
+                  </div>
+                </div>
+              </details>
+            </fieldset>
+          </section>
+
+          <section id="models" className="app-panel card scroll-mt-6 overflow-hidden">
+            <div className="border-b border-rule px-5 py-5 sm:px-6">
+              <p className="eyebrow">Step 2</p>
+              <h2 className="mt-2 font-display text-xl font-semibold tracking-[-0.02em]">Choose your local models</h2>
+              <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-2">
+                Install one chat model first. Image and video models are optional and can be added when you need them.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-4 p-5 sm:p-6">
+              <div className="rounded-[var(--radius-card)] border border-rule bg-paper-2 p-4 sm:p-5">
+                <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="eyebrow">Chat</p>
+                    <h3 id="chat-model-heading" className="mt-2 font-display text-lg font-semibold tracking-[-0.015em]">
+                      Default model
+                    </h3>
+                    <p className="mt-1 text-sm text-ink-2">Used for new conversations.</p>
+                  </div>
+                  <span className="mono-label rounded-full bg-paper px-2.5 py-1">
+                    {initialChatModelInstalled ? "ready" : persisted.chatModel ? "download needed" : "not set"}
+                  </span>
+                </div>
+                <ChatModelSection
+                  chatModel={chatModel}
+                  savedChatModel={persisted.chatModel}
+                  setChatModel={(value) => {
+                    setChatModel(value);
+                    setSaved(false);
+                  }}
+                  initialInstalled={initialChatModelInstalled}
+                  disabled={!settingsAvailable}
+                />
+              </div>
+
+              <details
+                open={imageModelsOpen}
+                onToggle={(event) => setImageModelsOpen(event.currentTarget.open)}
+                className="border-t border-rule pt-4"
+              >
+                <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3">
+                  <span>
+                    <span className="block font-display text-base font-semibold">Image models</span>
+                    <span className="mt-1 block text-sm text-ink-2">Optional models for image generation.</span>
+                  </span>
+                  <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">
+                    {installedModelLabel(imageModels, imageModelsAvailable)}
+                  </span>
+                </summary>
+                <div className="mt-4 border-t border-rule pt-2">
+                  {!imageModelsAvailable ? (
+                    <p role="alert" className="py-3 text-sm text-accent-ink">
+                      Image models are unavailable. Check the local API, then refresh.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-rule">
+                      {imageModels.map((modelInfo) => (
+                        <ModelCard
+                          key={modelInfo.key}
+                          model={modelInfo}
+                          kind="image"
+                          hfTokenSaved={!!persisted.hfToken.trim()}
+                          highlighted={downloadKind === "image" && downloadKey === modelInfo.key}
+                          registerRef={(element) => {
+                            if (element) cardRefs.current.set(`image:${modelInfo.key}`, element);
+                            else cardRefs.current.delete(`image:${modelInfo.key}`);
+                          }}
+                        />
+                      ))}
+                      {imageModels.length === 0 && <p className="py-3 text-sm text-ink-2">No image models configured.</p>}
+                    </div>
+                  )}
+                </div>
+              </details>
+
+              <details
+                open={videoModelsOpen}
+                onToggle={(event) => setVideoModelsOpen(event.currentTarget.open)}
+                className="border-t border-rule pt-4"
+              >
+                <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3">
+                  <span>
+                    <span className="block font-display text-base font-semibold">Video models</span>
+                    <span className="mt-1 block text-sm text-ink-2">Optional models for video generation.</span>
+                  </span>
+                  <span className="mono-label rounded-full bg-paper-2 px-2.5 py-1">
+                    {installedModelLabel(videoModels, videoModelsAvailable)}
+                  </span>
+                </summary>
+                <div className="mt-4 border-t border-rule pt-2">
+                  {!videoModelsAvailable ? (
+                    <p role="alert" className="py-3 text-sm text-accent-ink">
+                      Video models are unavailable. Check the local API, then refresh.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-rule">
+                      {videoModels.map((modelInfo) => (
+                        <ModelCard
+                          key={modelInfo.key}
+                          model={modelInfo}
+                          kind="video"
+                          hfTokenSaved={!!persisted.hfToken.trim()}
+                          highlighted={downloadKind === "video" && downloadKey === modelInfo.key}
+                          registerRef={(element) => {
+                            if (element) cardRefs.current.set(`video:${modelInfo.key}`, element);
+                            else cardRefs.current.delete(`video:${modelInfo.key}`);
+                          }}
+                        />
+                      ))}
+                      {videoModels.length === 0 && <p className="py-3 text-sm text-ink-2">No video models configured.</p>}
+                    </div>
+                  )}
+                </div>
+              </details>
+            </div>
+          </section>
+
+          {(isDirty || error || saved) && (
+            <div className="app-settings-savebar sticky bottom-4 z-20 flex flex-col gap-3 rounded-[var(--radius-card)] border border-rule bg-paper p-3 sm:flex-row sm:items-center sm:justify-between">
+              <div aria-live="polite" className="min-w-0 text-sm text-ink-2">
+                {error ? (
+                  <p role="alert" className="text-accent-ink">
+                    {error}
+                  </p>
+                ) : saved ? (
+                  <p role="status">All changes saved.</p>
+                ) : (
+                  <p role="status">You have unsaved changes.</p>
+                )}
+              </div>
+              <button type="submit" disabled={pending || !settingsAvailable || !isDirty} className="btn shrink-0">
+                {pending ? "Saving…" : "Save changes"}
+              </button>
+            </div>
+          )}
+        </form>
+
+        <aside className="order-first flex flex-col gap-4 lg:order-last lg:sticky lg:top-6">
+          <div className="card bg-paper-2 p-5">
+            <p className="eyebrow">Quick start</p>
+            <h2 className="mt-2 font-display text-lg font-semibold tracking-[-0.015em]">Three small steps</h2>
+            <ol className="mt-5 flex flex-col gap-4">
+              <li className="flex gap-3">
+                <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-paper font-mono text-xs">1</span>
+                <div>
+                  <p className="text-sm font-semibold">Name your assistant</p>
+                  <p className="mt-1 text-[13px] leading-relaxed text-ink-2">Give it a name and a short introduction.</p>
+                </div>
+              </li>
+              <li className="flex gap-3">
+                <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-paper font-mono text-xs">2</span>
+                <div>
+                  <p className="text-sm font-semibold">Choose a chat model</p>
+                  <p className="mt-1 text-[13px] leading-relaxed text-ink-2">
+                    {initialChatModelInstalled ? "Your default is ready to use." : "Pull one from Ollama to start chatting."}
+                  </p>
+                </div>
+              </li>
+              <li className="flex gap-3">
+                <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-paper font-mono text-xs">3</span>
+                <div>
+                  <p className="text-sm font-semibold">Add media later</p>
+                  <p className="mt-1 text-[13px] leading-relaxed text-ink-2">
+                    {installedImageCount + installedVideoCount > 0
+                      ? `${installedImageCount + installedVideoCount} media ${installedImageCount + installedVideoCount === 1 ? "model is" : "models are"} ready.`
+                      : "Image and video models are optional."}
+                  </p>
+                </div>
+              </li>
+            </ol>
+            <div className="mt-5 border-t border-rule pt-4">
+              <p className="mono-label">Private by default</p>
+              <p className="mt-2 text-[13px] leading-relaxed text-ink-2">
+                Jinx connects to Ollama and ComfyUI on this machine. Nothing is sent to a hosted model.
+              </p>
+            </div>
           </div>
-          <button type="submit" disabled={pending || !settingsAvailable || !isDirty} className="btn shrink-0">
-            {pending ? "saving…" : "save settings"}
-          </button>
-        </div>
-      </form>
+
+          <a href="#devices" className="card flex items-center justify-between gap-3 p-4 transition-colors hover:bg-paper-2">
+            <span>
+              <span className="block text-sm font-semibold">Connect a phone</span>
+              <span className="mt-1 block text-[13px] text-ink-2">Use Jinx mobile as a remote control.</span>
+            </span>
+            <span aria-hidden="true" className="text-lg text-ink-2">→</span>
+          </a>
+        </aside>
+      </div>
 
       <PairedDevicesSection />
     </div>
