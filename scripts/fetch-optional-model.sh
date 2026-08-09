@@ -23,6 +23,17 @@ URL="$1"
 SUBFOLDER="$2"
 FILENAME="$3"
 
+case "$SUBFOLDER" in
+  checkpoints|diffusion_models|text_encoders|vae) ;;
+  *) echo "Unsupported models subfolder: $SUBFOLDER" >&2; exit 1 ;;
+esac
+case "$FILENAME" in
+  ""|*/*|*..*|*[!A-Za-z0-9._-]*)
+    echo "Filename must be a simple model filename: $FILENAME" >&2
+    exit 1
+    ;;
+esac
+
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_DIR"
 
