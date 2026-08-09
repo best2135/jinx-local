@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 
-import { BackendError, getVideoModels } from "@/lib/api";
+import { getVideoModels } from "@/lib/api";
 import { requireDeviceOrLocal } from "@/lib/device-auth";
+import { backendErrorResponse } from "@/lib/route-errors";
 
 /** Mobile-facing counterpart to the web app's server-component model fetch. */
 export async function GET(request: Request) {
@@ -12,9 +13,6 @@ export async function GET(request: Request) {
     const result = await getVideoModels();
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "backend unreachable, try again in a sec");
   }
 }

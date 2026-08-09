@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
-import { BackendError, revokeDevice } from "@/lib/api";
+import { revokeDevice } from "@/lib/api";
+import { backendErrorResponse } from "@/lib/route-errors";
 
 /** Revoke button in the web Settings page's "Paired Devices" list. */
 export async function DELETE(_request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -9,9 +10,6 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
     await revokeDevice(id);
     return NextResponse.json({ ok: true });
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "backend unreachable, try again in a sec");
   }
 }

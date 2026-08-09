@@ -1,16 +1,14 @@
 import { NextResponse } from "next/server";
 
-import { BackendError, getAssistantSettings, updateAssistantSettings } from "@/lib/api";
+import { getAssistantSettings, updateAssistantSettings } from "@/lib/api";
+import { backendErrorResponse } from "@/lib/route-errors";
 
 export async function GET() {
   try {
     const result = await getAssistantSettings();
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "backend unreachable, try again in a sec");
   }
 }
 
@@ -39,9 +37,6 @@ export async function PUT(request: Request) {
     );
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "backend unreachable, try again in a sec");
   }
 }

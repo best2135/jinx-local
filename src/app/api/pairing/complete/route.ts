@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
-import { BackendError, completePairing } from "@/lib/api";
+import { completePairing } from "@/lib/api";
+import { backendErrorResponse } from "@/lib/route-errors";
 
 /**
  * Called by the phone itself (over LAN/Tailscale, no device token yet — that's
@@ -17,9 +18,6 @@ export async function POST(request: Request) {
     const result = await completePairing(code.trim(), typeof deviceName === "string" ? deviceName : "");
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "backend unreachable, try again in a sec");
   }
 }

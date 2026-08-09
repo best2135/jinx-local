@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 
-import { BackendError, getModelDownloadStatus } from "@/lib/api";
+import { getModelDownloadStatus } from "@/lib/api";
 import { requireDeviceOrLocal } from "@/lib/device-auth";
+import { backendErrorResponse } from "@/lib/route-errors";
 
 export async function GET(request: Request, { params }: { params: Promise<{ jobId: string }> }) {
   const denied = await requireDeviceOrLocal(request);
@@ -13,9 +14,6 @@ export async function GET(request: Request, { params }: { params: Promise<{ jobI
     const result = await getModelDownloadStatus(jobId);
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "backend unreachable, try again in a sec");
   }
 }

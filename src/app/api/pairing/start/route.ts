@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
-import { BackendError, startPairing } from "@/lib/api";
+import { startPairing } from "@/lib/api";
+import { backendErrorResponse } from "@/lib/route-errors";
 
 /**
  * Called from the web Settings page (trusted local traffic, no device token
@@ -11,9 +12,6 @@ export async function POST() {
     const result = await startPairing();
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "backend unreachable, try again in a sec");
   }
 }

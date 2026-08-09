@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
-import { BackendError, getChatModelStatus } from "@/lib/api";
+import { getChatModelStatus } from "@/lib/api";
+import { backendErrorResponse } from "@/lib/route-errors";
 
 export async function GET(request: Request) {
   const tag = new URL(request.url).searchParams.get("tag") ?? "";
@@ -12,9 +13,6 @@ export async function GET(request: Request) {
     const result = await getChatModelStatus(tag.trim());
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "backend unreachable, try again in a sec");
   }
 }

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 
-import { BackendError, startModelDownload, type ModelKind } from "@/lib/api";
+import { startModelDownload, type ModelKind } from "@/lib/api";
 import { requireDeviceOrLocal } from "@/lib/device-auth";
+import { backendErrorResponse } from "@/lib/route-errors";
 
 const VALID_KINDS: ModelKind[] = ["image", "video", "chat"];
 
@@ -21,9 +22,6 @@ export async function POST(request: Request) {
     const result = await startModelDownload(kind as ModelKind, key.trim());
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "backend unreachable, try again in a sec");
   }
 }

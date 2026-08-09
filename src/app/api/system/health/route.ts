@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 
-import { BackendError, getSystemHealth } from "@/lib/api";
+import { getSystemHealth } from "@/lib/api";
 import { requireDevice } from "@/lib/device-auth";
+import { backendErrorResponse } from "@/lib/route-errors";
 
 /**
  * Read-only GPU/VRAM/temp + container status. Unlike the shared chat/image/
@@ -17,9 +18,6 @@ export async function GET(request: Request) {
     const result = await getSystemHealth();
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "backend unreachable, try again in a sec");
   }
 }

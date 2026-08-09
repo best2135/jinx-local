@@ -2,13 +2,13 @@ import { NextResponse } from "next/server";
 
 import { LOCAL_USER_ID } from "@/lib/current-user";
 import {
-  BackendError,
   branchChatSession,
   deleteChatSession,
   getSessionMessages,
   updateChatSession,
 } from "@/lib/api";
 import { requireDeviceOrLocal } from "@/lib/device-auth";
+import { backendErrorResponse } from "@/lib/route-errors";
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const denied = await requireDeviceOrLocal(request);
@@ -20,10 +20,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const result = await getSessionMessages(id, LOCAL_USER_ID);
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "chat backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "chat backend unreachable, try again in a sec");
   }
 }
 
@@ -37,10 +34,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     await deleteChatSession(id, LOCAL_USER_ID);
     return NextResponse.json({ ok: true });
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "chat backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "chat backend unreachable, try again in a sec");
   }
 }
 
@@ -88,10 +82,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     });
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "chat backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "chat backend unreachable, try again in a sec");
   }
 }
 
@@ -115,9 +106,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     );
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "chat backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "chat backend unreachable, try again in a sec");
   }
 }

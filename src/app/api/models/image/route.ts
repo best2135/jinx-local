@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 
-import { BackendError, getImageModels } from "@/lib/api";
+import { getImageModels } from "@/lib/api";
 import { requireDeviceOrLocal } from "@/lib/device-auth";
+import { backendErrorResponse } from "@/lib/route-errors";
 
 /**
  * The web app fetches image models directly from a server component
@@ -16,9 +17,6 @@ export async function GET(request: Request) {
     const result = await getImageModels();
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BackendError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    return NextResponse.json({ error: "backend unreachable, try again in a sec" }, { status: 502 });
+    return backendErrorResponse(err, "backend unreachable, try again in a sec");
   }
 }
