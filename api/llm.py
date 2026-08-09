@@ -1,11 +1,11 @@
 import json
 import re
 import threading
-import urllib.request
 import urllib.error
+import urllib.request
 
-from api.config import LOCAL_LLM_URL, LOCAL_LLM_TIMEOUT
 from api.chat_visuals import attachment_context
+from api.config import LOCAL_LLM_TIMEOUT, LOCAL_LLM_URL
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 

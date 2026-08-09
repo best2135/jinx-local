@@ -7,7 +7,10 @@
     "dev:all": "bash scripts/dev.sh",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint src --max-warnings=0",
+    "lint:python": "python -m ruff check api",
+    "check:python": "python -m compileall -q api && npm run test:python",
+    "test:python": "python -m unittest discover -s api/tests -v"
   },
   "dependencies": {
     "next": "16.2.12",

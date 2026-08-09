@@ -12,6 +12,11 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Repository-local agent hooks and skill bundles are not application
+    // source. Keep them out of the production lint contract.
+    ".agents/**",
+    ".claude/**",
+    ".codex/**",
   ]),
 ]);
 

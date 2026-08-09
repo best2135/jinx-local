@@ -125,7 +125,7 @@ def list_chat_models() -> list[dict]:
         size = entry.get("size")
         size_gb = (
             round(size / 1_000_000_000, 2)
-            if isinstance(size, (int, float)) and not isinstance(size, bool)
+            if isinstance(size, int | float) and not isinstance(size, bool)
             else None
         )
         models_by_tag[tag] = {

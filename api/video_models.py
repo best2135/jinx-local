@@ -29,9 +29,8 @@ from pathlib import Path
 
 import requests
 
-from api.config import COMFYUI_URL
-
 from api import db
+from api.config import COMFYUI_URL
 from api.model_registry import load_registry
 
 MODEL_CHOICES = load_registry("video")

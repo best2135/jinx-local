@@ -22,11 +22,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
-from api.llm import _call_local, stream_local
-
 from api import chat_store, db, image_models, models_download, settings_store, system_health, video_models
+from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
 from api.image_models import MODEL_CHOICES, generate_image
+from api.llm import _call_local, stream_local
 
 PAIRING_CODE_TTL_SECONDS = 300
 
@@ -589,7 +588,7 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
         reply = (await asyncio.to_thread(_call_local, history, message, system_prompt, chat_model)).strip()
     except Exception as e:
         print(f"[api/chat] local llm failed: {e}")
-        raise HTTPException(status_code=502, detail="chat backend is down, try again in a sec")
+        raise HTTPException(status_code=502, detail="chat backend is down, try again in a sec") from e
 
     if not reply:
         raise HTTPException(status_code=502, detail="chat backend is down, try again in a sec")
@@ -736,10 +735,10 @@ async def image(req: ImageRequest, x_internal_secret: str | None = Header(defaul
     try:
         data, backend = await asyncio.to_thread(generate_image, prompt, req.model)
     except TimeoutError:
-        raise HTTPException(status_code=504, detail="image gen timed out, try again in a sec")
+        raise HTTPException(status_code=504, detail="image gen timed out, try again in a sec") from None
     except Exception as e:
         print(f"[api/image] generation failed: {e}")
-        raise HTTPException(status_code=502, detail="image gen is down, try again in a sec")
+        raise HTTPException(status_code=502, detail="image gen is down, try again in a sec") from e
 
     file_name = f"{uuid.uuid4().hex}.png"
     image_models.IMAGE_DIR.mkdir(parents=True, exist_ok=True)

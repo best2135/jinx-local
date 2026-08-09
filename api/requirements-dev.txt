@@ -1,0 +1,2 @@
+# Development-only checks. Runtime images install api/requirements.txt only.
+ruff==0.9.10

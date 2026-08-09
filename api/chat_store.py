@@ -3,9 +3,8 @@ run via asyncio.to_thread so a DB read/write never blocks the event loop.
 """
 import asyncio
 
-from api.config import HISTORY_SENT_TO_MODEL
-
 from api import db
+from api.config import HISTORY_SENT_TO_MODEL
 
 
 async def create_session(user_id: str, model: str | None = None) -> str:

@@ -11,7 +11,6 @@ from pathlib import Path
 import requests
 
 from api.config import COMFYUI_CKPT, COMFYUI_TIMEOUT, COMFYUI_URL
-
 from api.model_registry import load_registry
 
 _NEGATIVE_PROMPT = "worst quality, low quality, blurry, deformed, extra limbs, watermark, text"
