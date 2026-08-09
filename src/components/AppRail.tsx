@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useState } from "react";
 
 import { Logomark } from "@/components/Logomark";
 
@@ -75,6 +76,14 @@ function SettingsIcon({ size = 19 }: IconProps) {
   );
 }
 
+function SidebarIcon({ size = 18 }: IconProps) {
+  return (
+    <svg aria-hidden width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <path d="M4 6.5h16M4 12h16M4 17.5h16" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 const NAV_ITEMS = [
   { href: "/chat", label: "Chat", Icon: ChatIcon },
   { href: "/image", label: "Images", Icon: ImageIcon },
@@ -88,20 +97,56 @@ function isActivePath(pathname: string, href: string) {
 
 export function AppRail() {
   const pathname = usePathname();
+  const [expanded, setExpanded] = useState(false);
 
   return (
-    <aside className="app-rail hidden w-[4.25rem] shrink-0 flex-col border-r border-rule bg-paper-2/55 md:flex" aria-label="Workspace navigation">
-      <div className="flex h-14 items-center justify-center border-b border-rule">
+    <aside
+      className={`app-rail hidden shrink-0 flex-col border-r border-rule md:flex ${expanded ? "app-rail--expanded w-64" : "w-[4.25rem]"}`}
+      aria-label="Workspace navigation"
+    >
+      <div className={`flex h-14 items-center border-b border-rule ${expanded ? "justify-between px-3" : "justify-center"}`}>
         <Link
           href="/"
           aria-label="Jinx AI home"
-          className="grid h-9 w-9 place-items-center rounded-xl bg-paper text-ink transition-colors hover:bg-paper-3"
+          className={`app-rail__brand flex min-h-10 items-center gap-2 rounded-xl px-2 text-ink transition-colors hover:bg-paper-3 ${expanded ? "w-full" : "justify-center"}`}
         >
-          <Logomark size={19} />
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper text-ink">
+            <Logomark size={18} />
+          </span>
+          {expanded && <span className="truncate font-display text-sm font-medium">jinx ai</span>}
         </Link>
+        {expanded && (
+          <button
+            type="button"
+            aria-label="Collapse sidebar"
+            title="Collapse sidebar"
+            onClick={() => setExpanded(false)}
+            className="app-rail__toggle grid h-9 w-9 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-paper-3 hover:text-ink"
+          >
+            <SidebarIcon />
+          </button>
+        )}
       </div>
 
-      <nav className="flex flex-1 flex-col items-center gap-1.5 px-2 py-4" aria-label="Primary">
+      {!expanded && (
+        <button
+          type="button"
+          aria-label="Expand sidebar"
+          title="Expand sidebar"
+          onClick={() => setExpanded(true)}
+          className="app-rail__toggle mx-auto mt-3 grid h-9 w-9 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-paper hover:text-ink"
+        >
+          <SidebarIcon />
+        </button>
+      )}
+
+      <nav className={`flex flex-1 flex-col gap-1.5 py-3 ${expanded ? "px-2" : "items-center px-2"}`} aria-label="Primary">
+        {expanded && (
+          <Link href="/chat" className="app-rail__action mb-1 flex min-h-10 items-center gap-2 rounded-xl px-2.5 text-[13px] text-ink-2 hover:bg-paper hover:text-ink">
+            <span className="grid h-5 w-5 place-items-center text-ink"><ChatIcon size={17} /></span>
+            <span>New chat</span>
+          </Link>
+        )}
         {NAV_ITEMS.map(({ href, label, Icon }) => {
           const active = isActivePath(pathname, href);
           return (
@@ -112,30 +157,30 @@ export function AppRail() {
               aria-label={label}
               aria-current={active ? "page" : undefined}
               data-active={active ? "true" : "false"}
-              className="app-rail__link group relative grid h-10 w-10 place-items-center rounded-xl text-ink-2 transition-[background-color,color,transform] hover:bg-paper hover:text-ink active:translate-y-px"
+              className={`app-rail__link group relative flex min-h-10 items-center rounded-xl text-ink-2 transition-[background-color,color,transform] hover:bg-paper hover:text-ink active:translate-y-px ${expanded ? "w-full gap-2.5 px-2.5" : "w-10 justify-center"}`}
             >
               {active && <span aria-hidden className="absolute -left-2 h-5 w-0.5 rounded-r-full bg-ink" />}
               <Icon />
-              <span className="sr-only">{label}</span>
+              <span className={expanded ? "truncate text-[13px]" : "sr-only"}>{label}</span>
             </Link>
           );
         })}
       </nav>
 
-      <div className="flex flex-col items-center gap-1.5 border-t border-rule px-2 py-3">
+      <div className={`flex flex-col gap-1.5 border-t border-rule px-2 py-3 ${expanded ? "" : "items-center"}`}>
         <Link
           href="/settings"
           title="Settings"
           aria-label="Settings"
           aria-current={isActivePath(pathname, "/settings") ? "page" : undefined}
           data-active={isActivePath(pathname, "/settings") ? "true" : "false"}
-          className="app-rail__link group relative grid h-10 w-10 place-items-center rounded-xl text-ink-2 transition-[background-color,color,transform] hover:bg-paper hover:text-ink active:translate-y-px"
+          className={`app-rail__link group relative flex min-h-10 items-center rounded-xl text-ink-2 transition-[background-color,color,transform] hover:bg-paper hover:text-ink active:translate-y-px ${expanded ? "w-full gap-2.5 px-2.5" : "w-10 justify-center"}`}
         >
           {isActivePath(pathname, "/settings") && <span aria-hidden className="absolute -left-2 h-5 w-0.5 rounded-r-full bg-ink" />}
           <SettingsIcon />
-          <span className="sr-only">Settings</span>
+          <span className={expanded ? "truncate text-[13px]" : "sr-only"}>Settings</span>
         </Link>
-        <span className="mt-1 font-mono text-[9px] uppercase tracking-[0.14em] text-ink-2">local</span>
+        <span className={`${expanded ? "px-2.5" : ""} mt-1 font-mono text-[9px] uppercase tracking-[0.14em] text-ink-2`}>local</span>
       </div>
     </aside>
   );

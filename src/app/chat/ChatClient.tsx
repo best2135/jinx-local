@@ -129,6 +129,7 @@ export function ChatClient({
   imageModelsError,
 }: ChatClientProps) {
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
@@ -224,6 +225,7 @@ export function ChatClient({
   function selectSession(id: string | null) {
     activeSessionRef.current = id;
     setActiveSessionId(id);
+    setSessionsOpen(false);
   }
 
   function cancelConversationRequest() {
@@ -754,11 +756,23 @@ export function ChatClient({
     (typeof assistantTagline === "string" ? assistantTagline.trim() : "") || "a local mind with a sharp edge.";
 
   return (
-    <div className="app-page app-route--chat chat-workspace mx-auto flex w-full max-w-[96rem] flex-1 flex-col gap-3 px-3 py-3 sm:px-5 sm:py-4 lg:min-h-0">
-      <div className="flex min-h-0 flex-1 flex-col gap-3 lg:grid lg:grid-cols-[17rem_minmax(0,1fr)]">
-        <div className="card chat-panel relative order-2 flex min-h-[32rem] min-w-0 flex-col overflow-hidden lg:order-none lg:col-start-2 lg:row-start-1 lg:min-h-0">
+    <div className="app-page app-route--chat chat-workspace mx-auto flex w-full max-w-none flex-1 flex-col gap-0 px-0 py-0 lg:min-h-0">
+      <div className="flex min-h-0 flex-1 flex-col gap-0 lg:grid lg:grid-cols-[17rem_minmax(0,1fr)]">
+        <div className="chat-panel relative order-1 flex min-h-[32rem] min-w-0 flex-col overflow-hidden lg:order-none lg:col-start-2 lg:row-start-1 lg:min-h-0">
         <div className="flex min-w-0 items-center justify-between gap-4 border-b border-rule px-4 py-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              aria-label="Open conversations"
+              aria-controls="chat-sessions"
+              aria-expanded={sessionsOpen}
+              onClick={() => setSessionsOpen(true)}
+              className="chat-mobile-sidebar-trigger grid h-9 w-9 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-paper-2 hover:text-ink md:hidden"
+            >
+              <svg aria-hidden width="18" height="18" viewBox="0 0 24 24" fill="none">
+                <path d="M4 6.5h16M4 12h16M4 17.5h16" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+              </svg>
+            </button>
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[14px] border border-accent-ink/30 bg-paper-2 text-ink">
               <Logomark size={20} />
             </span>
@@ -847,23 +861,19 @@ export function ChatClient({
 
           {messages.map((m, index) => (
             <ViewTransition key={m.id} enter="fade-in" default="none">
-              <div className={m.role === "user" ? "group flex justify-end" : "group flex items-start gap-2.5"}>
+              <div className={`chat-message group ${m.role === "user" ? "chat-message--user" : ""}`}>
                 {m.role === "assistant" && (
                   <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-[11px] border border-rule bg-paper-2 text-ink">
                     <Logomark size={15} />
                   </span>
                 )}
-                <div className="max-w-[88%] space-y-1.5">
+                <div className="chat-message__content space-y-1.5">
                   <span className="mono-label block">
                     {m.role === "user" ? userName : safeAssistantName} · {m.time}
                   </span>
                   {m.text && (
                     <div
-                      className={
-                        m.role === "user"
-                          ? "rounded-2xl rounded-tr-sm bg-ink px-4 py-3 text-[15px] leading-relaxed text-paper text-pretty break-words"
-                          : "rounded-2xl rounded-tl-sm border border-rule bg-paper-2 px-4 py-3 text-[15px] leading-relaxed text-pretty break-words font-reply"
-                      }
+                      className={`chat-message__bubble ${m.role === "user" ? "chat-message__bubble--user" : "chat-message__bubble--assistant"}`}
                     >
                       <MarkdownMessage>{m.text}</MarkdownMessage>
                     </div>
@@ -916,13 +926,13 @@ export function ChatClient({
           ))}
 
           {pending && (
-            <div className="flex items-start gap-2.5">
+              <div className="chat-message">
               <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[11px] border border-rule bg-paper-2 text-ink">
                 <Logomark size={15} />
               </span>
-              <div className="max-w-[88%] space-y-1.5">
+              <div className="chat-message__content space-y-1.5">
                 <span className="mono-label block">{safeAssistantName}</span>
-                <p className="rounded-2xl rounded-tl-sm border border-rule bg-paper-2 px-4 py-3 text-[15px] text-ink-2 font-reply">
+                <p className="chat-message__bubble chat-message__bubble--assistant text-ink-2">
                   <span className="sr-only">{safeAssistantName} is typing</span>
                   <span aria-hidden className="inline-flex gap-1">
                     <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-2 [animation-delay:0ms]" />
@@ -1072,9 +1082,22 @@ export function ChatClient({
         )}
         </div>
 
+        {sessionsOpen && (
+          <button
+            type="button"
+            aria-label="Close conversations"
+            onClick={() => setSessionsOpen(false)}
+            className="chat-sidebar-backdrop fixed inset-0 z-[54] bg-ink/20 md:hidden"
+          />
+        )}
         <aside
+          id="chat-sessions"
           aria-labelledby="chat-sessions-heading"
-          className="card order-1 flex min-h-[22rem] min-w-0 flex-col overflow-hidden lg:order-none lg:col-start-1 lg:row-start-1 lg:min-h-0"
+          className={`chat-sidebar order-2 min-h-[22rem] min-w-0 flex-col overflow-hidden lg:order-none lg:col-start-1 lg:row-start-1 lg:min-h-0 ${
+            sessionsOpen
+              ? "chat-sidebar--open fixed inset-y-0 left-0 z-[55] flex w-[min(18rem,calc(100vw-1rem))] shadow-2xl"
+              : "hidden md:flex"
+          }`}
         >
         <div className="flex items-center justify-between border-b border-rule px-4 py-3.5">
           <div>
@@ -1083,15 +1106,27 @@ export function ChatClient({
               Your conversations
             </h2>
           </div>
-          <button
-            type="button"
-            disabled={sessionControlsPending || !canCreateDefaultSession}
-            onClick={() => void newSession()}
-            title={!canCreateDefaultSession ? "Install the saved default chat model in Settings first." : undefined}
-            className="btn btn--outline btn--sm"
-          >
-            {creatingSession ? "creating…" : "+ new"}
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={sessionControlsPending || !canCreateDefaultSession}
+              onClick={() => void newSession()}
+              title={!canCreateDefaultSession ? "Install the saved default chat model in Settings first." : undefined}
+              className="btn btn--outline btn--sm"
+            >
+              {creatingSession ? "creating…" : "+ new"}
+            </button>
+            <button
+              type="button"
+              aria-label="Close conversations"
+              onClick={() => setSessionsOpen(false)}
+              className="btn btn--ghost btn--sm grid h-10 w-10 place-items-center p-0 md:hidden"
+            >
+              <svg aria-hidden width="16" height="16" viewBox="0 0 24 24" fill="none">
+                <path d="M6 6l12 12M18 6 6 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
         </div>
         <div className="border-b border-rule p-2.5">
           <div className="relative">

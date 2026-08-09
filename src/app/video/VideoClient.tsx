@@ -36,7 +36,7 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
 
   return (
     <div className="app-workbench app-workbench--video grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
-      <section className="app-panel app-panel--controls card overflow-hidden lg:col-span-5" aria-labelledby="video-controls-title">
+      <section className="app-panel app-panel--controls overflow-hidden lg:col-span-5" aria-labelledby="video-controls-title">
         <div className="app-control-header flex items-center justify-between border-b border-rule px-5 py-4">
           <div>
             <p className="eyebrow">Create</p>
@@ -103,7 +103,7 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
       </section>
 
       <section className="app-panel app-panel--preview flex flex-col lg:col-span-7" aria-labelledby="video-preview-title">
-          <div className="card flex min-h-[24rem] flex-1 flex-col overflow-hidden lg:min-h-[32rem]">
+          <div className="app-generation-stage flex min-h-[24rem] flex-1 flex-col overflow-hidden lg:min-h-[32rem]">
           <div className="app-stage-header flex items-center justify-between border-b border-rule px-5 py-4">
             <div>
               <p className="eyebrow">render stage</p>
@@ -156,7 +156,7 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
             )}
 
             {jobStatus === "done" && jobId && (
-              <figure className="flex w-full max-w-md flex-col gap-2 rounded-lg border border-rule p-2">
+              <figure className="flex w-full max-w-md flex-col gap-2 rounded-2xl border border-rule bg-paper-2 p-2">
                 <video
                   src={`/api/video/result/${jobId}`}
                   controls
