@@ -124,7 +124,7 @@ function PairedDevicesSection() {
 
   return (
     <>
-      <section id="devices" className="app-panel card scroll-mt-6 overflow-hidden">
+      <section id="devices" className="app-panel card scroll-mt-6 shrink-0 overflow-hidden">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-rule px-5 py-5 sm:px-6">
           <div>
             <p className="eyebrow">Mobile companion</p>
