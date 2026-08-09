@@ -765,26 +765,34 @@ async def video(req: VideoRequest, x_internal_secret: str | None = Header(defaul
 
 
 @app.get("/video/status/{job_id}", response_model=VideoStatusResponse)
-async def video_status(job_id: str, x_internal_secret: str | None = Header(default=None)):
+async def video_status(
+    job_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
     _require_internal_secret(x_internal_secret)
 
-    job = video_models.get_job_status(job_id)
+    job = video_models.get_job_status(job_id, user_id)
     if job is None:
         raise HTTPException(status_code=404, detail="unknown job")
     return VideoStatusResponse(status=job["status"], error=job.get("error"))
 
 
 @app.get("/video/result/{job_id}")
-async def video_result(job_id: str, x_internal_secret: str | None = Header(default=None)):
+async def video_result(
+    job_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
     _require_internal_secret(x_internal_secret)
 
-    job = video_models.get_job_status(job_id)
+    job = video_models.get_job_status(job_id, user_id)
     if job is None:
         raise HTTPException(status_code=404, detail="unknown job")
     if job["status"] != "done":
         raise HTTPException(status_code=409, detail=f"job is {job['status']}, not ready yet")
 
-    path = video_models.get_job_result_path(job_id)
+    path = video_models.get_job_result_path(job_id, user_id)
     if path is None or not path.exists():
         raise HTTPException(status_code=404, detail="result file missing")
     return FileResponse(path, media_type="video/mp4", filename=f"jinx-video-{job_id}.mp4")

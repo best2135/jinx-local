@@ -24,7 +24,6 @@ Comfy-Org repackaged weights) — deliberately not a community
 import random
 import threading
 import time
-import uuid
 from pathlib import Path
 
 import requests
@@ -40,10 +39,6 @@ _NEGATIVE_PROMPT = "worst quality, low quality, blurry, static, watermark, text"
 _MAX_PROMPT_LEN = 400
 _VIDEO_TIMEOUT = 900  # seconds — generation takes minutes, COMFYUI_TIMEOUT (image default) is too short
 VIDEO_DIR = Path(__file__).resolve().parent / "data" / "videos"
-
-_jobs: dict[str, dict] = {}
-_jobs_lock = threading.Lock()
-
 
 def _workflow(prompt: str, seed: int, model_key: str) -> dict:
     profile = MODEL_CHOICES[model_key]
@@ -133,23 +128,18 @@ def _comfy_generate_video(prompt: str, model_key: str) -> bytes:
 
 
 def _run_job(job_id: str, prompt: str, model_key: str, user_id: str):
-    with _jobs_lock:
-        _jobs[job_id]["status"] = "running"
+    db.update_job(job_id, status="running")
     try:
         data = _comfy_generate_video(prompt, model_key)
         VIDEO_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.mp4"
         path = VIDEO_DIR / file_name
         path.write_bytes(data)
-        with _jobs_lock:
-            _jobs[job_id]["status"] = "done"
-            _jobs[job_id]["result_path"] = str(path)
+        db.update_job(job_id, status="done", result_file=file_name)
         db.record_generation(user_id, "video", model_key, prompt, file_name)
     except Exception as e:
         print(f"[api/video_models] job {job_id} failed: {e}")
-        with _jobs_lock:
-            _jobs[job_id]["status"] = "error"
-            _jobs[job_id]["error"] = str(e)
+        db.update_job(job_id, status="error", error=str(e))
 
 
 def start_job(prompt: str, user_id: str, model_key: str = DEFAULT_MODEL) -> str:
@@ -157,23 +147,18 @@ def start_job(prompt: str, user_id: str, model_key: str = DEFAULT_MODEL) -> str:
         model_key = DEFAULT_MODEL
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
 
-    job_id = uuid.uuid4().hex
-    with _jobs_lock:
-        _jobs[job_id] = {"status": "queued", "result_path": None, "error": None, "model": model_key}
+    job_id = db.create_job(user_id, "video", model_key)
 
     threading.Thread(target=_run_job, args=(job_id, prompt, model_key, user_id), daemon=True).start()
     return job_id
 
 
-def get_job_status(job_id: str) -> dict | None:
-    with _jobs_lock:
-        job = _jobs.get(job_id)
-        return dict(job) if job else None
+def get_job_status(job_id: str, user_id: str | None = None) -> dict | None:
+    return db.get_job(job_id, user_id)
 
 
-def get_job_result_path(job_id: str) -> Path | None:
-    with _jobs_lock:
-        job = _jobs.get(job_id)
-    if not job or job["status"] != "done":
+def get_job_result_path(job_id: str, user_id: str | None = None) -> Path | None:
+    job = db.get_job(job_id, user_id)
+    if not job or job["status"] != "done" or not job.get("result_file"):
         return None
-    return Path(job["result_path"])
+    return VIDEO_DIR / str(job["result_file"])

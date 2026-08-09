@@ -11,7 +11,6 @@ the app.
 """
 import json
 import threading
-import uuid
 from pathlib import Path
 
 import requests
@@ -42,10 +41,6 @@ _FIELD_SUBFOLDERS = {
         ("vae_name", "vae"),
     ],
 }
-
-_jobs: dict[str, dict] = {}
-_jobs_lock = threading.Lock()
-
 
 class OllamaUnavailableError(RuntimeError):
     """The local Ollama model registry could not be queried."""
@@ -182,9 +177,7 @@ def list_models(kind: str) -> list[dict]:
 
 
 def _set_job(job_id: str, **fields):
-    with _jobs_lock:
-        if job_id in _jobs:
-            _jobs[job_id].update(fields)
+    db.update_job(job_id, **fields)
 
 
 def _download_file(url: str, dest: Path, hf_token: str | None, on_progress):
@@ -264,9 +257,7 @@ def _run_chat_pull(job_id: str, tag: str):
 
 
 def start_download_job(kind: str, key: str) -> str:
-    job_id = uuid.uuid4().hex
-    with _jobs_lock:
-        _jobs[job_id] = {"status": "queued", "progress": None, "status_text": None, "error": None}
+    job_id = db.create_job("local", "model_download", f"{kind}:{key}")
 
     def _runner():
         _set_job(job_id, status="running")
@@ -280,6 +271,4 @@ def start_download_job(kind: str, key: str) -> str:
 
 
 def get_job_status(job_id: str) -> dict | None:
-    with _jobs_lock:
-        job = _jobs.get(job_id)
-        return dict(job) if job else None
+    return db.get_job(job_id)

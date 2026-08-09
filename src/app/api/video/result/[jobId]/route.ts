@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { LOCAL_USER_ID } from "@/lib/current-user";
 import { fetchVideoResult } from "@/lib/api";
 import { requireDeviceOrLocal } from "@/lib/device-auth";
 
@@ -8,7 +9,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ jobI
   if (denied) return denied;
 
   const { jobId } = await params;
-  const upstream = await fetchVideoResult(jobId, request.headers.get("range"));
+  const upstream = await fetchVideoResult(jobId, LOCAL_USER_ID, request.headers.get("range"));
 
   if (!upstream.ok || !upstream.body) {
     const detail = await upstream.json().catch(() => ({ detail: "video not available" }));

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { LOCAL_USER_ID } from "@/lib/current-user";
 import { BackendError, getVideoJobStatus } from "@/lib/api";
 import { requireDeviceOrLocal } from "@/lib/device-auth";
 
@@ -10,7 +11,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ jobI
   const { jobId } = await params;
 
   try {
-    const result = await getVideoJobStatus(jobId);
+    const result = await getVideoJobStatus(jobId, LOCAL_USER_ID);
     return NextResponse.json(result);
   } catch (err) {
     if (err instanceof BackendError) {

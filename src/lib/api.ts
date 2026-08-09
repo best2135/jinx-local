@@ -288,8 +288,10 @@ export interface VideoJobStatus {
   error: string | null;
 }
 
-export function getVideoJobStatus(jobId: string): Promise<VideoJobStatus> {
-  return callBackendGet<VideoJobStatus>(`/video/status/${jobId}`);
+export function getVideoJobStatus(jobId: string, userId: string): Promise<VideoJobStatus> {
+  return callBackendGet<VideoJobStatus>(
+    `/video/status/${jobId}?user_id=${encodeURIComponent(userId)}`,
+  );
 }
 
 /**
@@ -299,10 +301,10 @@ export function getVideoJobStatus(jobId: string): Promise<VideoJobStatus> {
  * `range` is forwarded verbatim so FastAPI's FileResponse (which already
  * supports HTTP Range) can serve partial content for seeking/scrubbing.
  */
-export function fetchVideoResult(jobId: string, range?: string | null): Promise<Response> {
+export function fetchVideoResult(jobId: string, userId: string, range?: string | null): Promise<Response> {
   const headers: Record<string, string> = { "X-Internal-Secret": API_SHARED_SECRET };
   if (range) headers["Range"] = range;
-  return fetch(`${FASTAPI_URL}/video/result/${jobId}`, { headers });
+  return fetch(`${FASTAPI_URL}/video/result/${jobId}?user_id=${encodeURIComponent(userId)}`, { headers });
 }
 
 export interface GenerationInfo {

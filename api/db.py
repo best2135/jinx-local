@@ -1,4 +1,4 @@
-"""SQLite persistence for chat sessions and the generation archive.
+"""SQLite persistence for chats, generations, devices, and background jobs.
 
 Single-file DB at api/data/jinx.db — matches this app's single-instance scope
 (see chat_store.py's docstring on why a flat JSON store was fine before this).
@@ -65,19 +65,38 @@ CREATE TABLE IF NOT EXISTS pairing_codes (
   expires_at TEXT NOT NULL,
   consumed INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  model TEXT,
+  status TEXT NOT NULL,
+  progress REAL,
+  status_text TEXT,
+  error TEXT,
+  result_file TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  applied_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON chat_sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_session ON chat_messages(session_id);
 CREATE INDEX IF NOT EXISTS idx_generations_user ON generations(user_id);
 CREATE INDEX IF NOT EXISTS idx_devices_token_hash ON devices(token_hash);
+CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs(user_id, created_at DESC);
 """
 
 
 @contextmanager
 def _connect() -> Iterator[sqlite3.Connection]:
     _DB_FILE.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(_DB_FILE)
+    conn = sqlite3.connect(_DB_FILE, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 15000")
     try:
         with conn:
             yield conn
@@ -85,31 +104,137 @@ def _connect() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in columns:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def _migration_base(_: sqlite3.Connection) -> None:
+    """The original schema is created by ``_SCHEMA`` for fresh databases."""
+
+
+def _migration_chat_metadata(conn: sqlite3.Connection) -> None:
+    # These columns were added after the first released database shape.
+    _add_column_if_missing(conn, "chat_sessions", "model", "TEXT")
+    _add_column_if_missing(conn, "chat_sessions", "pinned", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(conn, "chat_messages", "attachment", "TEXT")
+
+
+def _migration_jobs(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS jobs (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          model TEXT,
+          status TEXT NOT NULL,
+          progress REAL,
+          status_text TEXT,
+          error TEXT,
+          result_file TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs(user_id, created_at DESC)")
+
+
+_MIGRATIONS = (
+    (1, _migration_base),
+    (2, _migration_chat_metadata),
+    (3, _migration_jobs),
+)
+
+
+def _apply_migrations(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations "
+        "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
+    applied = {
+        row["version"]
+        for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
+    }
+    for version, migration in _MIGRATIONS:
+        if version in applied:
+            continue
+        migration(conn)
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+            (version, _now()),
+        )
+        conn.execute(f"PRAGMA user_version = {version}")
+
+
 def init_db():
     with _connect() as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(_SCHEMA)
-        # CREATE TABLE IF NOT EXISTS does not add columns to an existing
-        # installation. Keep this migration explicit so pre-model sessions
-        # retain NULL here and therefore continue following the global default.
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(chat_sessions)")}
-        if "model" not in columns:
-            conn.execute("ALTER TABLE chat_sessions ADD COLUMN model TEXT")
-        if "pinned" not in columns:
-            conn.execute("ALTER TABLE chat_sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
-        # This index must be created after the additive migration above. On an
-        # existing database, putting it in _SCHEMA would reference `pinned`
-        # before that column exists.
+        _apply_migrations(conn)
+        # This index must be created after the additive migration above.
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_sessions_user_pinned_updated "
             "ON chat_sessions(user_id, pinned DESC, updated_at DESC)"
         )
-        message_columns = {row["name"] for row in conn.execute("PRAGMA table_info(chat_messages)")}
-        if "attachment" not in message_columns:
-            conn.execute("ALTER TABLE chat_messages ADD COLUMN attachment TEXT")
+        # A process restart cannot resume Python threads safely. Make that
+        # interruption explicit instead of leaving clients polling forever.
+        conn.execute(
+            "UPDATE jobs SET status = 'error', error = ?, updated_at = ? "
+            "WHERE status IN ('queued', 'running')",
+            ("job interrupted by backend restart", _now()),
+        )
 
 
-def _now() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+# --- durable background jobs -----------------------------------------------
+
+_JOB_FIELDS = frozenset({"status", "progress", "status_text", "error", "result_file", "model"})
+
+
+def create_job(user_id: str, kind: str, model: str | None = None) -> str:
+    job_id = uuid.uuid4().hex
+    now = _now()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO jobs (id, user_id, kind, model, status, progress, status_text, error, result_file, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, 'queued', NULL, NULL, NULL, NULL, ?, ?)",
+            (job_id, user_id, kind, model, now, now),
+        )
+    return job_id
+
+
+def update_job(job_id: str, **fields: object) -> bool:
+    unsupported = set(fields).difference(_JOB_FIELDS)
+    if unsupported:
+        raise ValueError(f"Unsupported job fields: {sorted(unsupported)}")
+    if not fields:
+        return False
+    assignments = ", ".join(f"{field} = ?" for field in fields)
+    values = [fields[field] for field in fields]
+    with _connect() as conn:
+        cursor = conn.execute(
+            f"UPDATE jobs SET {assignments}, updated_at = ? WHERE id = ?",
+            (*values, _now(), job_id),
+        )
+    return cursor.rowcount > 0
+
+
+def get_job(job_id: str, user_id: str | None = None) -> dict | None:
+    with _connect() as conn:
+        if user_id is None:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE id = ? AND user_id = ?",
+                (job_id, user_id),
+            ).fetchone()
+    return dict(row) if row else None
 
 
 # --- settings ----------------------------------------------------------------
