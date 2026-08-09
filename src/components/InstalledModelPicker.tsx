@@ -32,7 +32,7 @@ interface MenuPosition {
   bottom?: number;
 }
 
-function ManageModelsLink({ compact = false, label }: { compact?: boolean; label?: string }) {
+function ManageModelsLink({ compact = false }: { compact?: boolean }) {
   return (
     <Link
       href="/settings#models"
@@ -42,7 +42,7 @@ function ManageModelsLink({ compact = false, label }: { compact?: boolean; label
           : "action-target inline-flex shrink-0 items-center rounded-md text-sm font-medium whitespace-nowrap text-accent-ink underline-offset-4 hover:underline"
       }
     >
-      {label ?? (compact ? "manage in Settings" : "manage models")}
+      {compact ? "manage in Settings" : "manage models"}
     </Link>
   );
 }
@@ -318,36 +318,18 @@ export function InstalledModelPicker({
           loading models…
         </div>
       ) : loadError ? (
-        <div className={compact ? "flex min-w-0 items-center gap-2" : "flex min-w-0 flex-wrap items-center justify-between gap-2"}>
-          <p
-            role="alert"
-            aria-label={loadError}
-            title={loadError}
-            className={
-              compact
-                ? "min-w-0 flex-1 truncate rounded-lg border border-accent-ink/40 px-2.5 py-1.5 text-xs leading-4 text-accent-ink"
-                : "min-h-11 min-w-0 flex-1 rounded-xl border border-accent-ink/40 px-4 py-2.5 text-sm leading-5 text-accent-ink"
-            }
-          >
-            {compact ? "model service unavailable" : loadError}
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <p role="alert" className="min-h-11 min-w-0 flex-1 rounded-full border border-accent-ink/40 px-4 py-2.5 text-sm text-accent-ink">
+            {loadError}
           </p>
-          <ManageModelsLink compact={compact} label={compact ? "settings" : undefined} />
+          <ManageModelsLink />
         </div>
       ) : installedModels.length === 0 ? (
-        <div className={compact ? "flex min-w-0 items-center gap-2" : "flex min-w-0 flex-wrap items-center justify-between gap-2"}>
-          <p
-            role="status"
-            aria-label={resolvedEmptyMessage}
-            title={resolvedEmptyMessage}
-            className={
-              compact
-                ? "min-w-0 flex-1 truncate rounded-lg border border-rule px-2.5 py-1.5 text-xs leading-4 text-ink-2"
-                : "min-h-11 min-w-0 flex-1 rounded-xl border border-rule px-4 py-2.5 text-sm leading-5 text-ink-2"
-            }
-          >
-            {compact ? "no models installed" : resolvedEmptyMessage}
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <p role="status" className="min-h-11 min-w-0 flex-1 rounded-full border border-rule px-4 py-2.5 text-sm text-ink-2">
+            {resolvedEmptyMessage}
           </p>
-          <ManageModelsLink compact={compact} label={compact ? "settings" : undefined} />
+          <ManageModelsLink />
         </div>
       ) : (
         <>
