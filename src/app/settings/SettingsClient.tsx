@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import QRCode from "qrcode";
 
@@ -8,7 +8,6 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useGeneration } from "@/components/GenerationProvider";
 import { ProgressBar } from "@/components/ProgressBar";
 import type { ModelInfo, ModelKind } from "@/lib/api";
-import { useSettingsForm } from "@/app/settings/useSettingsForm";
 
 interface DeviceInfo {
   id: string;
@@ -528,32 +527,31 @@ export function SettingsClient({
   videoModels: ModelInfo[];
   videoModelsAvailable: boolean;
 }) {
-  const {
-    name,
-    setName,
-    tagline,
-    setTagline,
-    systemPrompt,
-    setSystemPrompt,
-    hfToken,
-    setHfToken,
-    chatModel,
-    setChatModel,
-    pending,
-    error,
-    saved,
-    setSaved,
-    persisted,
-    isDirty,
-    save,
-  } = useSettingsForm({
-    initialName,
-    initialTagline,
-    initialSystemPrompt,
-    initialHfToken,
-    initialChatModel,
-    settingsAvailable,
+  const [name, setName] = useState(initialName);
+  const [tagline, setTagline] = useState(initialTagline);
+  const [systemPrompt, setSystemPrompt] = useState(initialSystemPrompt);
+  const [hfToken, setHfToken] = useState(initialHfToken);
+  const [chatModel, setChatModel] = useState(initialChatModel);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [persisted, setPersisted] = useState({
+    name: initialName,
+    tagline: initialTagline,
+    systemPrompt: initialSystemPrompt,
+    hfToken: initialHfToken,
+    chatModel: initialChatModel,
   });
+
+  const isDirty = useMemo(
+    () =>
+      name !== persisted.name ||
+      tagline !== persisted.tagline ||
+      systemPrompt !== persisted.systemPrompt ||
+      hfToken !== persisted.hfToken ||
+      chatModel !== persisted.chatModel,
+    [chatModel, hfToken, name, persisted, systemPrompt, tagline],
+  );
 
   const searchParams = useSearchParams();
   const download = searchParams.get("download");
@@ -574,6 +572,55 @@ export function SettingsClient({
       .get(`${downloadKind}:${downloadKey}`)
       ?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "center" });
   }, [downloadKind, downloadKey]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    function warnBeforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
+  }, [isDirty]);
+
+  async function save() {
+    if (!settingsAvailable) return;
+    setPending(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          tagline,
+          system_prompt: systemPrompt,
+          hf_token: hfToken,
+          chat_model: chatModel,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "save failed");
+      setName(data.name);
+      setTagline(data.tagline);
+      setSystemPrompt(data.system_prompt);
+      setHfToken(data.hf_token);
+      setChatModel(data.chat_model);
+      setPersisted({
+        name: data.name,
+        tagline: data.tagline,
+        systemPrompt: data.system_prompt,
+        hfToken: data.hf_token,
+        chatModel: data.chat_model,
+      });
+      setSaved(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "save failed");
+    } finally {
+      setPending(false);
+    }
+  }
 
   return (
     <div className="app-page app-route--settings mx-auto flex w-full max-w-[1120px] flex-col gap-6 px-4 py-7 sm:px-7 sm:py-10">
