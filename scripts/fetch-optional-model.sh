@@ -27,8 +27,12 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_DIR"
 
 echo "-- downloading into models/${SUBFOLDER}/${FILENAME} --"
-docker compose exec -T comfyui bash -c "
-  mkdir -p 'models/${SUBFOLDER}'
-  curl -L -o 'models/${SUBFOLDER}/${FILENAME}' '${URL}'
-"
+docker compose exec -T comfyui sh -c '
+  set -eu
+  subfolder="$1"
+  filename="$2"
+  url="$3"
+  mkdir -p -- "models/$subfolder"
+  curl --fail --location --show-error -o "models/$subfolder/$filename" -- "$url"
+' -- "$SUBFOLDER" "$FILENAME" "$URL"
 echo "done — restart the api container to pick up any registry changes: docker compose restart api"

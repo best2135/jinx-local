@@ -117,6 +117,7 @@ class ChatModelListResponse(BaseModel):
 class ModelDownloadRequest(BaseModel):
     kind: str
     key: str
+    user_id: str = "local"
 
 
 class ModelDownloadJobResponse(BaseModel):
@@ -387,15 +388,20 @@ async def models_download_start(req: ModelDownloadRequest, x_internal_secret: st
     if kind == "video" and key not in video_models.MODEL_CHOICES:
         raise HTTPException(status_code=400, detail="unknown video model")
 
-    job_id = await asyncio.to_thread(models_download.start_download_job, kind, key)
+    user_id = req.user_id.strip() or "local"
+    job_id = await asyncio.to_thread(models_download.start_download_job, kind, key, user_id)
     return ModelDownloadJobResponse(job_id=job_id)
 
 
 @app.get("/models/download/status/{job_id}", response_model=ModelDownloadStatusResponse)
-async def models_download_status(job_id: str, x_internal_secret: str | None = Header(default=None)):
+async def models_download_status(
+    job_id: str,
+    user_id: str = "local",
+    x_internal_secret: str | None = Header(default=None),
+):
     _require_internal_secret(x_internal_secret)
 
-    job = models_download.get_job_status(job_id)
+    job = models_download.get_job_status(job_id, user_id.strip() or "local")
     if job is None:
         raise HTTPException(status_code=404, detail="unknown job")
     return ModelDownloadStatusResponse(

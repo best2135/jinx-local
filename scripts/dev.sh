@@ -7,9 +7,9 @@ set -m  # job control: each background job gets its own process group, so we
         # can kill uvicorn's --reload child (and any other grandchildren) too
 
 WEB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-UVICORN="$WEB_DIR/api/.venv/bin/uvicorn"
-COMFYUI_DIR="$HOME/Downloads/stable/ComfyUI"
-COMFYUI_PYTHON="$COMFYUI_DIR/.venv/bin/python"
+UVICORN="${UVICORN:-$WEB_DIR/api/.venv/bin/uvicorn}"
+COMFYUI_DIR="${COMFYUI_DIR:-$HOME/Downloads/stable/ComfyUI}"
+COMFYUI_PYTHON="${COMFYUI_PYTHON:-$COMFYUI_DIR/.venv/bin/python}"
 
 pids=()
 cleanup() {

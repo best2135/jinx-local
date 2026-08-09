@@ -9,4 +9,3 @@ export function backendErrorResponse(error: unknown, fallback: string): NextResp
   }
   return NextResponse.json({ error: fallback }, { status: 502 });
 }
-

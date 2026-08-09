@@ -256,8 +256,8 @@ def _run_chat_pull(job_id: str, tag: str):
         _set_job(job_id, status="error", error=str(e))
 
 
-def start_download_job(kind: str, key: str) -> str:
-    job_id = db.create_job("local", "model_download", f"{kind}:{key}")
+def start_download_job(kind: str, key: str, user_id: str = "local") -> str:
+    job_id = db.create_job(user_id.strip() or "local", "model_download", f"{kind}:{key}")
 
     def _runner():
         _set_job(job_id, status="running")
@@ -270,5 +270,5 @@ def start_download_job(kind: str, key: str) -> str:
     return job_id
 
 
-def get_job_status(job_id: str) -> dict | None:
-    return db.get_job(job_id)
+def get_job_status(job_id: str, user_id: str | None = None) -> dict | None:
+    return db.get_job(job_id, user_id)

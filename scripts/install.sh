@@ -45,14 +45,17 @@ echo "-- pulling default chat model (${DEFAULT_CHAT_MODEL}) --"
 docker compose exec -T ollama ollama pull "$DEFAULT_CHAT_MODEL"
 
 echo "-- fetching default image checkpoint (${SDXL_CKPT}, ~6.5GB, skipped if already present) --"
-docker compose exec -T comfyui bash -c "
-  mkdir -p models/checkpoints
-  if [ -f models/checkpoints/${SDXL_CKPT} ]; then
-    echo 'already present, skipping download'
+docker compose exec -T comfyui sh -c '
+  set -eu
+  filename="$1"
+  url="$2"
+  mkdir -p -- models/checkpoints
+  if [ -f "models/checkpoints/$filename" ]; then
+    echo "already present, skipping download"
   else
-    curl -L -o models/checkpoints/${SDXL_CKPT} '${SDXL_URL}'
+    curl --fail --location --show-error -o "models/checkpoints/$filename" -- "$url"
   fi
-"
+' -- "$SDXL_CKPT" "$SDXL_URL"
 
 cat <<'EOF'
 

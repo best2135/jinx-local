@@ -17,15 +17,25 @@ class BackendError extends Error {
   }
 }
 
+function backendErrorMessage(payload: unknown, fallback: string) {
+  if (!payload || typeof payload !== "object") return fallback;
+  const candidate = payload as { detail?: unknown; error?: unknown };
+  if (typeof candidate.detail === "string" && candidate.detail.trim()) return candidate.detail;
+  if (typeof candidate.error === "string" && candidate.error.trim()) return candidate.error;
+  return fallback;
+}
+
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
-    const detail = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new BackendError(detail.detail ?? "backend request failed", res.status);
+    const payload = await res.json().catch(() => null);
+    throw new BackendError(backendErrorMessage(payload, res.statusText || "backend request failed"), res.status);
   }
   return res.json() as Promise<T>;
 }
 
-async function callBackend<T>(path: string, body: unknown): Promise<T> {
+type JsonObject = Record<string, unknown>;
+
+async function callBackend<T>(path: string, body: JsonObject): Promise<T> {
   const res = await fetch(`${FASTAPI_URL}${path}`, {
     method: "POST",
     headers: {
@@ -44,7 +54,7 @@ async function callBackendGet<T>(path: string): Promise<T> {
   return handleResponse<T>(res);
 }
 
-async function callBackendPatch<T>(path: string, body: unknown): Promise<T> {
+async function callBackendPatch<T>(path: string, body: JsonObject): Promise<T> {
   const res = await fetch(`${FASTAPI_URL}${path}`, {
     method: "PATCH",
     headers: {
@@ -256,8 +266,8 @@ export interface ModelDownloadJob {
   job_id: string;
 }
 
-export function startModelDownload(kind: ModelKind, key: string): Promise<ModelDownloadJob> {
-  return callBackend<ModelDownloadJob>("/models/download", { kind, key });
+export function startModelDownload(kind: ModelKind, key: string, userId = "local"): Promise<ModelDownloadJob> {
+  return callBackend<ModelDownloadJob>("/models/download", { kind, key, user_id: userId });
 }
 
 export interface ModelDownloadStatus {
@@ -267,8 +277,10 @@ export interface ModelDownloadStatus {
   error: string | null;
 }
 
-export function getModelDownloadStatus(jobId: string): Promise<ModelDownloadStatus> {
-  return callBackendGet<ModelDownloadStatus>(`/models/download/status/${jobId}`);
+export function getModelDownloadStatus(jobId: string, userId = "local"): Promise<ModelDownloadStatus> {
+  return callBackendGet<ModelDownloadStatus>(
+    `/models/download/status/${jobId}?user_id=${encodeURIComponent(userId)}`,
+  );
 }
 
 export function getChatModelStatus(tag: string): Promise<{ installed: boolean }> {

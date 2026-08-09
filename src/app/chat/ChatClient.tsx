@@ -1,15 +1,17 @@
 "use client";
 
-import { startTransition, useEffect, useMemo, useRef, useState, ViewTransition } from "react";
+import { startTransition, useEffect, useRef, useState, ViewTransition } from "react";
 
 import { ChatModelPicker } from "@/components/ChatModelPicker";
 import { ChatSessionItem, type ChatSessionSummary } from "@/components/ChatSessionItem";
-import { CharacterContextPanel, type ContextTab, type LoreEntry } from "@/components/CharacterContextPanel";
+import { CharacterContextPanel } from "@/components/CharacterContextPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ModelPicker } from "@/components/ModelPicker";
 import { Logomark } from "@/components/Logomark";
 import { MarkdownMessage } from "@/components/MarkdownMessage";
 import type { ChatAttachment, ModelInfo } from "@/lib/api";
+import { loadVisualPreference, saveVisualPreference } from "@/lib/chat-storage";
+import { useChatContext } from "@/app/chat/useChatContext";
 
 type InlineImageAttachment = ChatAttachment & { image_base64?: string };
 
@@ -34,15 +36,6 @@ const SUGGESTIONS = [
   "turn this into a sharper plan",
   "stay with me while i untangle this",
 ];
-
-const CONTEXT_STORAGE_KEY = "jinx.chat-context.v1";
-const VISUALS_STORAGE_KEY = "jinx.chat-visuals.v1";
-
-interface StoredContext {
-  persona?: unknown;
-  memories?: unknown;
-  lore?: unknown;
-}
 
 function timestamp(iso?: string) {
   return new Date(iso ?? Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -158,12 +151,23 @@ export function ChatClient({
   const [visualsHydrated, setVisualsHydrated] = useState(false);
   const [modelUpdatePending, setModelUpdatePending] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
-  const [contextOpen, setContextOpen] = useState(false);
-  const [contextTab, setContextTab] = useState<ContextTab>("overview");
-  const [persona, setPersona] = useState("");
-  const [memories, setMemories] = useState<string[]>([]);
-  const [lore, setLore] = useState<LoreEntry[]>([]);
-  const [contextHydrated, setContextHydrated] = useState(false);
+  const {
+    contextOpen,
+    contextTab,
+    contextPrompt,
+    contextCount,
+    persona,
+    memories,
+    lore,
+    setContextOpen,
+    setContextTab,
+    setPersona,
+    addMemory,
+    addLore,
+    removeMemory,
+    removeLore,
+    openContext,
+  } = useChatContext();
   const [branchingMessageIndex, setBranchingMessageIndex] = useState<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const idRef = useRef(0);
@@ -178,92 +182,10 @@ export function ChatClient({
 
   const hasInstalledImageModel = initialImageModels.some((model) => model.installed);
 
-  const contextPrompt = useMemo(() => {
-    const sections = [
-      persona.trim() ? `Persona\n${persona.trim()}` : "",
-      memories.length ? `Pinned memory\n${memories.map((memory) => `- ${memory}`).join("\n")}` : "",
-      lore.length
-        ? `Lorebook\n${lore
-            .map((entry) => `- ${entry.title}${entry.keywords ? ` [${entry.keywords}]` : ""}: ${entry.content}`)
-            .join("\n")}`
-        : "",
-    ].filter(Boolean);
-    return sections.join("\n\n").slice(0, 8000);
-  }, [lore, memories, persona]);
-
-  const contextCount = (persona.trim() ? 1 : 0) + memories.length + lore.length;
-
-  useEffect(() => {
-    let cancelled = false;
-    let nextPersona = "";
-    let nextMemories: string[] = [];
-    let nextLore: LoreEntry[] = [];
-    try {
-      const stored = window.localStorage.getItem(CONTEXT_STORAGE_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored) as StoredContext;
-        if (typeof parsed.persona === "string") nextPersona = parsed.persona.slice(0, 1600);
-        if (Array.isArray(parsed.memories)) {
-          nextMemories = parsed.memories
-            .filter((value): value is string => typeof value === "string")
-            .map((value) => value.slice(0, 280))
-            .slice(0, 24);
-        }
-        if (Array.isArray(parsed.lore)) {
-          nextLore = parsed.lore
-            .filter(
-              (entry): entry is LoreEntry =>
-                Boolean(entry) &&
-                typeof entry === "object" &&
-                typeof (entry as LoreEntry).id === "string" &&
-                typeof (entry as LoreEntry).title === "string" &&
-                typeof (entry as LoreEntry).keywords === "string" &&
-                typeof (entry as LoreEntry).content === "string",
-            )
-            .map((entry) => ({
-              id: entry.id,
-              title: entry.title.slice(0, 80),
-              keywords: entry.keywords.slice(0, 120),
-              content: entry.content.slice(0, 800),
-            }))
-            .slice(0, 24);
-        }
-      }
-    } catch {
-      // A malformed local context should never block the chat workspace.
-    }
-
-    queueMicrotask(() => {
-      if (cancelled) return;
-      setPersona(nextPersona);
-      setMemories(nextMemories);
-      setLore(nextLore);
-      setContextHydrated(true);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!contextHydrated) return;
-    try {
-      window.localStorage.setItem(CONTEXT_STORAGE_KEY, JSON.stringify({ persona, memories, lore }));
-    } catch {
-      // Local persistence is a convenience; a full storage bucket must not break chat.
-    }
-  }, [contextHydrated, lore, memories, persona]);
-
   useEffect(() => {
     let cancelled = false;
     let enabled = hasInstalledImageModel;
-    try {
-      const stored = window.localStorage.getItem(VISUALS_STORAGE_KEY);
-      if (stored === "1" || stored === "0") enabled = stored === "1";
-    } catch {
-      // Visual preferences are optional; default to the capability the server exposed.
-    }
+    enabled = loadVisualPreference(enabled);
     queueMicrotask(() => {
       if (cancelled) return;
       setVisualsEnabled(enabled && hasInstalledImageModel);
@@ -276,54 +198,12 @@ export function ChatClient({
 
   useEffect(() => {
     if (!visualsHydrated) return;
-    try {
-      window.localStorage.setItem(VISUALS_STORAGE_KEY, visualsEnabled ? "1" : "0");
-    } catch {
-      // Local persistence is a convenience; blocked storage must not break chat.
-    }
+    saveVisualPreference(visualsEnabled);
   }, [visualsEnabled, visualsHydrated]);
 
   function nextId() {
     idRef.current += 1;
     return `m${idRef.current}`;
-  }
-
-  function contextId(prefix: string) {
-    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-      return `${prefix}-${crypto.randomUUID()}`;
-    }
-    return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  }
-
-  function addMemory(value: string) {
-    const trimmed = value.trim().slice(0, 280);
-    if (!trimmed) return;
-    setMemories((current) => {
-      if (current.some((memory) => memory.toLowerCase() === trimmed.toLowerCase())) return current;
-      return [...current, trimmed].slice(-24);
-    });
-  }
-
-  function addLore(entry: Omit<LoreEntry, "id">) {
-    const title = entry.title.trim().slice(0, 80);
-    const content = entry.content.trim().slice(0, 800);
-    if (!title || !content) return;
-    setLore((current) =>
-      [
-        ...current,
-        {
-          id: contextId("lore"),
-          title,
-          keywords: entry.keywords.trim().slice(0, 120),
-          content,
-        },
-      ].slice(-24),
-    );
-  }
-
-  function openContext(tab: ContextTab = "overview") {
-    setContextTab(tab);
-    setContextOpen(true);
   }
 
   function scrollToEnd() {
@@ -1182,9 +1062,9 @@ export function ChatClient({
               onTabChange={setContextTab}
               onPersonaChange={(value) => setPersona(value.slice(0, 1600))}
               onAddMemory={addMemory}
-              onRemoveMemory={(value) => setMemories((current) => current.filter((memory) => memory !== value))}
+              onRemoveMemory={removeMemory}
               onAddLore={addLore}
-              onRemoveLore={(id) => setLore((current) => current.filter((entry) => entry.id !== id))}
+              onRemoveLore={removeLore}
               onBranch={() => void branchFromMessage()}
               onClose={() => setContextOpen(false)}
             />
