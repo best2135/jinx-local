@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { EmptyState, InlineNotice, PageHeader } from "@/components/ui/Primitives";
 
 interface GenerationInfo {
   id: string;
@@ -106,44 +107,41 @@ export function ArchiveClient() {
 
   return (
     <div
-      className="app-page app-route--archive mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-6 px-4 py-7 sm:px-7 sm:py-8"
+      className="app-page app-route--archive mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-6 px-4 py-6 sm:px-7 sm:py-8"
       aria-busy={generations === null}
     >
-      <header className="app-route-heading flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-5">
+      <PageHeader>
         <div>
-          <p className="eyebrow">Library</p>
-          <h1 className="mt-2 font-display text-3xl font-semibold tracking-[-0.055em] sm:text-4xl">Archive</h1>
+          <h1 className="page-title">Archive</h1>
+          <p className="mt-1 text-sm text-text-secondary">Images and videos generated on this machine.</p>
         </div>
-        <p className="mono-label">{generations === null ? "loading" : `${generations.length} ${generations.length === 1 ? "item" : "items"}`}</p>
-      </header>
+        <span className="badge">{generations === null ? "Loading" : `${generations.length} ${generations.length === 1 ? "item" : "items"}`}</span>
+      </PageHeader>
 
-      {error && (
-        <p role="alert" className="mb-4 text-sm text-accent-ink">
-          {error}
-        </p>
-      )}
+      {error && <InlineNotice tone="danger">{error}</InlineNotice>}
 
       {generations === null && (
-        <p role="status" className="text-sm text-ink-2">
-          loading archive…
+        <p role="status" className="text-sm text-text-secondary">
+          Loading archive…
         </p>
       )}
 
       {generations !== null && generations.length === 0 && !error && (
-        <div className="card flex flex-col items-center gap-3 px-6 py-16 text-center text-ink-2">
-          <span className="grid h-11 w-11 place-items-center rounded-full bg-paper-2">
+        <EmptyState className="border-y border-border-subtle">
+          <span className="grid h-11 w-11 place-items-center rounded-lg border border-border-default bg-surface-subtle">
             <EmptyIcon />
           </span>
-          <p className="text-sm">Nothing here yet. Images and videos you generate land in this archive.</p>
-        </div>
+          <h2 className="section-title">No generated media yet</h2>
+          <p>Images and videos you create will be stored here.</p>
+        </EmptyState>
       )}
 
       {generations && generations.length > 0 && (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {generations.map((g) => (
             <article
               key={g.id}
-              className="app-archive-card card group relative flex flex-col [contain-intrinsic-size:320px] [content-visibility:auto]"
+              className="app-archive-card group relative flex flex-col border border-border-default bg-surface [contain-intrinsic-size:320px] [content-visibility:auto]"
             >
               <button
                 type="button"
@@ -151,7 +149,7 @@ export function ArchiveClient() {
                 aria-haspopup="dialog"
                 className="flex flex-1 flex-col overflow-hidden text-left"
               >
-                <div className="aspect-square w-full overflow-hidden bg-paper-2">
+                <div className="aspect-square w-full overflow-hidden bg-surface-subtle">
                   {g.kind === "image" ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -186,7 +184,7 @@ export function ArchiveClient() {
                 download={downloadName(g)}
                 onClick={(e) => e.stopPropagation()}
                 aria-label={`download ${g.prompt}`}
-                className="absolute top-2 left-2 grid h-11 w-11 place-items-center rounded-full bg-ink/80 text-paper opacity-90 transition-opacity hover:opacity-100"
+                className="absolute top-2 left-2 grid h-11 w-11 place-items-center rounded-md border border-white/15 bg-black/70 text-white opacity-90 backdrop-blur-sm transition-opacity hover:opacity-100"
               >
                 <DownloadIcon />
               </a>
@@ -198,7 +196,7 @@ export function ArchiveClient() {
                 }}
                 disabled={deletingId === g.id}
                 aria-label={`delete ${g.prompt}`}
-                className="absolute top-2 right-2 grid h-11 w-11 place-items-center rounded-full bg-ink/80 text-paper opacity-90 transition-opacity hover:opacity-100 disabled:opacity-50"
+                className="absolute top-2 right-2 grid h-11 w-11 place-items-center rounded-md border border-white/15 bg-black/70 text-white opacity-90 backdrop-blur-sm transition-opacity hover:opacity-100 disabled:opacity-50"
               >
                 {deletingId === g.id ? (
                   <span className="mono-label text-[10px]">…</span>
@@ -216,7 +214,7 @@ export function ArchiveClient() {
       <dialog
         ref={previewDialogRef}
         aria-labelledby="archive-preview-title"
-        className="app-archive-dialog m-auto max-h-[calc(100dvh-3rem)] w-[min(42rem,calc(100%-3rem))] overflow-hidden rounded-[var(--radius-card)] border border-rule bg-paper p-0 text-ink shadow-2xl backdrop:bg-black/70"
+        className="dialog-shell app-archive-dialog m-auto max-h-[calc(100dvh-2rem)] w-[min(48rem,calc(100%-2rem))] p-0"
         onCancel={(event) => {
           event.preventDefault();
           closePreview();
@@ -228,9 +226,9 @@ export function ArchiveClient() {
       >
         {active && (
           <div className="flex max-h-[calc(100dvh-3rem)] min-w-0 flex-col overflow-hidden">
-            <div className="flex flex-col gap-3 border-b border-rule px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-3 border-b border-border-default px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
               <h2 id="archive-preview-title" className="font-display text-lg font-semibold">
-                {active.kind === "image" ? "image" : "video"}
+                {active.kind === "image" ? "Image" : "Video"}
               </h2>
               <div className="flex flex-wrap items-center gap-2">
                 <a
@@ -238,22 +236,22 @@ export function ArchiveClient() {
                   download={downloadName(active)}
                   className="btn btn--outline btn--sm"
                 >
-                  download
+                  Download
                 </a>
                 <button
                   type="button"
                   onClick={() => setDeleteTarget(active)}
                   disabled={deletingId === active.id}
-                  className="btn btn--outline btn--sm text-accent-ink disabled:opacity-50"
+                  className="btn btn--danger btn--sm disabled:opacity-50"
                 >
-                  {deletingId === active.id ? "deleting…" : "delete"}
+                  {deletingId === active.id ? "Deleting…" : "Delete"}
                 </button>
                 <button type="button" onClick={closePreview} className="btn btn--outline btn--sm">
-                  close
+                  Close
                 </button>
               </div>
             </div>
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-paper-2 p-4 overscroll-contain">
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-canvas p-4 overscroll-contain">
               {active.kind === "image" ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
@@ -284,13 +282,13 @@ export function ArchiveClient() {
 
       <ConfirmDialog
         open={deleteTarget !== null}
-        title="delete this generation?"
+        title="Delete this generation?"
         description={
           deleteTarget
             ? `This permanently removes “${deleteTarget.prompt}” and its local file.`
             : "This permanently removes the generation and its local file."
         }
-        confirmLabel="delete generation"
+        confirmLabel="Delete generation"
         pending={deleteTarget !== null && deletingId === deleteTarget.id}
         onConfirm={() => void confirmDelete()}
         onClose={() => setDeleteTarget(null)}
