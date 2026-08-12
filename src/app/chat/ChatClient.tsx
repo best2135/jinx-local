@@ -871,7 +871,7 @@ export function ChatClient({
                       className={
                         m.role === "user"
                           ? "rounded-xl rounded-tr-sm bg-text-primary px-4 py-2.5 text-[15px] leading-6 text-surface text-pretty break-words"
-                          : "py-0.5 text-[15px] leading-6 text-pretty break-words font-reply"
+                          : "py-0.5 text-[15px] leading-6 text-pretty break-words"
                       }
                     >
                       <MarkdownMessage>{m.text}</MarkdownMessage>
@@ -931,7 +931,7 @@ export function ChatClient({
               </span>
               <div className="max-w-[76ch] space-y-1.5">
                 <span className="mono-label block">{safeAssistantName}</span>
-                <p className="py-2 text-[15px] text-text-secondary font-reply">
+                <p className="py-2 text-[15px] text-text-secondary">
                   <span className="sr-only">{safeAssistantName} is typing</span>
                   <span aria-hidden className="inline-flex gap-1">
                     <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-2 [animation-delay:0ms]" />

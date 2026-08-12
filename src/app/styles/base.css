@@ -58,10 +58,6 @@ body {
   font-family: var(--jinx-font-display);
 }
 
-.font-reply {
-  font-family: var(--jinx-font-body);
-}
-
 .eyebrow,
 .mono-label {
   color: var(--jinx-text-tertiary);

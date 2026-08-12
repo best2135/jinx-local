@@ -144,7 +144,7 @@ export function CharacterContextPanel({
           {activeTab === "overview" && (
             <div className="space-y-5">
               <div className="space-y-2">
-                <p className="eyebrow">character card</p>
+                <p className="eyebrow">Character card</p>
                 <p className="text-[15px] leading-relaxed text-text-secondary">
                   {assistantName} is the local voice behind this workspace. Keep the conversation loose, or give it a world to remember.
                 </p>

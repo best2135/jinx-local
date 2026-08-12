@@ -206,15 +206,10 @@
 }
 
 .surface-panel,
-.panel,
-.card {
+.panel {
   border: 1px solid var(--jinx-border-default);
   border-radius: var(--radius-panel);
   background: var(--jinx-surface);
-}
-
-.card {
-  box-shadow: none;
 }
 
 .field-control {
