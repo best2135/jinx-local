@@ -96,6 +96,52 @@ primary actions; layout and semantic status colors are unchanged.
 No new application console error was observed; the expected backend-offline
 notice was present because FastAPI was not running during capture.
 
+## Landing redesign checkpoint
+
+### Evidence
+
+- Before: `C:/Users/craft/AppData/Local/Temp/jinx-centered-landing/00-before.png`
+- Desktop dark: `C:/Users/craft/AppData/Local/Temp/jinx-centered-landing/01-centered-desktop-dark.png`
+- Mobile dark: `C:/Users/craft/AppData/Local/Temp/jinx-centered-landing/02-centered-mobile-dark.png`
+- Mobile light: `C:/Users/craft/AppData/Local/Temp/jinx-centered-landing/03-centered-mobile-light.png`
+- Desktop comparison viewport: 1280 x 720 CSS px
+- Mobile comparison viewport: 390 x 844 CSS px
+
+The before and after desktop captures were emitted together in the same visual
+comparison input. The old route mixed public orientation with workspace chrome,
+a split hero, numbered capability rows, and a fake dashboard preview. The new
+route uses an independent landing header and a centered, single-focus product
+introduction. The workspace sidebar remains available after entering Chat.
+
+### Comparison history
+
+#### Pass 1 - blocked
+
+- **P1 build:** a stray closing brace in `motion.css` prevented the development
+  bundle from compiling after the landing animation selector changed.
+
+Fix:
+
+- Removed the unmatched brace and restarted the development bundle from a clean
+  `.next/dev` cache. Production build and the fresh development route compile.
+
+#### Pass 2 - passed
+
+- Desktop dark fills 1280 x 720 without horizontal or vertical overflow.
+- Mobile dark and light fill 390 x 844 without horizontal overflow.
+- `/` contains the landing header and no `.app-rail`; `/chat` restores the
+  workspace navigation and conversation drawer behavior.
+- Theme switching persists and updates the full landing token mapping.
+- A fresh browser tab reports no application console errors.
+- The centered content order remains logical: brand, headline, explanation,
+  primary/secondary entry actions, workspace links, privacy statement.
+
+### Findings
+
+No actionable P0/P1/P2 visual findings remain for the centered landing
+checkpoint. The small circular `N` visible at the lower-left of browser captures
+belongs to the Codex browser annotation overlay, not the application DOM.
+
 ## Final result
 
 final result: passed

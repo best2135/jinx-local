@@ -39,8 +39,8 @@ marketing typography.
 
 ## Structure
 
-- Desktop uses a compact, labelled workspace sidebar instead of an icon-only
-  rail. The 44px route bar holds route context, local-runtime status, and theme.
+- Workspace routes use a compact, labelled sidebar and a 44px route bar. The
+  public landing route uses separate centered navigation without app chrome.
 - Page layouts are route-specific. Settings uses a local index and a divided
   configuration canvas; Chat gives most of the frame to conversation; Image and
   Video use a control column and dominant media stage.
@@ -74,8 +74,9 @@ marketing typography.
 - **Settings:** desktop uses a left page index plus a divided control center.
   Assistant, Models, and Devices are flat sections. Pairing expands inline and
   the sticky save surface appears only while dirty, saving, or failed.
-- **Homepage:** concise orientation and direct entry to the workspaces; it does
-  not become a generic marketing template.
+- **Homepage:** a centered, single-focus introduction with direct entry to Chat
+  and Studio. It has no workspace sidebar, product-preview mockup, numbered
+  sections, or split-screen template composition.
 
 ## Engineering guardrails
 

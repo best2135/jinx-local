@@ -51,6 +51,35 @@
   backdrop-filter: blur(14px);
 }
 
+.landing-shell,
+.landing-main {
+  min-width: 0;
+}
+
+.landing-header {
+  position: relative;
+  z-index: var(--z-shell);
+  background: color-mix(in srgb, var(--jinx-canvas) 94%, transparent);
+  backdrop-filter: blur(14px);
+}
+
+.landing-brand,
+.landing-nav-link {
+  transition: color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out);
+}
+
+.landing-brand:hover,
+.landing-nav-link:hover {
+  color: var(--jinx-text-primary);
+  background: var(--jinx-surface-hover);
+}
+
+.landing-brand__mark,
+.app-home__mark {
+  color: var(--jinx-primary-action-ink);
+  background: var(--jinx-primary-action);
+}
+
 .app-header__route {
   min-width: 0;
   overflow: hidden;
@@ -888,29 +917,33 @@ textarea.field-control {
   outline-offset: 2px;
 }
 
-.app-home__copy h1 {
-  max-width: 12ch;
-  font-size: clamp(2.5rem, 5vw, 3.25rem);
-  line-height: 1.02;
-  letter-spacing: -0.055em;
+.app-home__hero h1 {
+  font-size: clamp(2.55rem, 6.2vw, 4.75rem);
+  font-weight: 590;
+  line-height: 0.98;
+  letter-spacing: -0.06em;
 }
 
-.app-home-preview,
-.app-home__capability {
-  transition: border-color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out);
+.app-home__workspace {
+  transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
 }
 
-.app-home-preview:hover {
-  border-color: var(--jinx-border-strong);
-}
-
-.app-home__capability:hover {
+.app-home__workspace:hover {
   background: var(--jinx-surface-subtle);
 }
 
 @media (max-width: 639px) {
-  .app-home__copy h1 {
-    font-size: clamp(2.5rem, 13vw, 3.25rem);
+  .app-home__hero {
+    min-height: calc(100dvh - 3.5rem);
+  }
+
+  .app-home__hero h1 {
+    font-size: clamp(2.4rem, 12vw, 3.45rem);
+    line-height: 1;
+  }
+
+  .app-home__workspace + .app-home__workspace {
+    border-top: 1px solid var(--jinx-border-default);
   }
 
   .chat-workspace {

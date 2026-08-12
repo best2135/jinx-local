@@ -1,9 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
-import { ViewTransition } from "react";
 
-import { AppRail } from "@/components/AppRail";
-import { Header } from "@/components/Header";
+import { AppChrome } from "@/components/AppChrome";
 import { GenerationProvider } from "@/components/GenerationProvider";
 
 import "./globals.css";
@@ -51,6 +49,7 @@ export default function RootLayout({
     <html
       lang="en"
       data-theme="light"
+      data-scroll-behavior="smooth"
       suppressHydrationWarning
       className={`${inter.variable} ${jetBrainsMono.variable} h-full antialiased`}
     >
@@ -68,21 +67,7 @@ export default function RootLayout({
           skip to content
         </a>
         <GenerationProvider>
-          <div className="app-frame flex min-h-0 flex-1">
-            <AppRail />
-            <div className="app-column flex min-w-0 flex-1 flex-col">
-              <Header />
-              <main
-                id="main-content"
-                tabIndex={-1}
-                className="app-main flex min-h-0 flex-1 flex-col overflow-y-auto"
-              >
-                <ViewTransition default="none" enter="fade-in" exit="fade-out">
-                  {children}
-                </ViewTransition>
-              </main>
-            </div>
-          </div>
+          <AppChrome>{children}</AppChrome>
         </GenerationProvider>
       </body>
     </html>

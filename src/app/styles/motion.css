@@ -14,14 +14,15 @@
   animation: surface-in var(--duration-fast) var(--ease-out) both;
 }
 
-.app-home__copy,
-.app-home__preview {
+.app-home__hero > * {
   animation: surface-in var(--duration-normal) var(--ease-out) both;
 }
 
-.app-home__preview {
-  animation-delay: 30ms;
-}
+.app-home__hero > :nth-child(2) { animation-delay: 25ms; }
+.app-home__hero > :nth-child(3) { animation-delay: 50ms; }
+.app-home__hero > :nth-child(4) { animation-delay: 75ms; }
+.app-home__hero > :nth-child(5) { animation-delay: 100ms; }
+.app-home__hero > :nth-child(6) { animation-delay: 125ms; }
 
 ::view-transition-old(.fade-out) {
   animation: var(--duration-fast) var(--ease-out) fade reverse;
