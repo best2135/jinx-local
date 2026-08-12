@@ -815,13 +815,13 @@ export function ChatClient({
           className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-5 sm:px-7 sm:py-7"
         >
           {sessionsLoading && !activeSessionId && (
-            <p role="status" className="flex h-full items-center justify-center text-sm text-ink-2">
+            <p role="status" className="flex h-full items-center justify-center text-sm text-text-secondary">
               loading chats…
             </p>
           )}
 
           {conversationLoading && (
-            <p role="status" className="flex h-full items-center justify-center text-sm text-ink-2">
+            <p role="status" className="flex h-full items-center justify-center text-sm text-text-secondary">
               loading conversation…
             </p>
           )}
@@ -905,18 +905,18 @@ export function ChatClient({
                           addMemory(m.text);
                           openContext("memory");
                         }}
-                        className="mono-label rounded px-1.5 py-1 text-ink-2 hover:bg-paper-2 hover:text-ink"
+                        className="mono-label rounded-[var(--radius-control)] px-1.5 py-1 text-text-secondary hover:bg-surface-hover hover:text-text-primary"
                       >
-                        remember
+                        Remember
                       </button>
                     )}
                     <button
                       type="button"
                       disabled={sessionControlsPending || !activeSessionId}
                       onClick={() => void branchFromMessage(index)}
-                      className="mono-label rounded px-1.5 py-1 text-ink-2 hover:bg-paper-2 hover:text-ink disabled:opacity-40"
+                      className="mono-label rounded-[var(--radius-control)] px-1.5 py-1 text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
                     >
-                      {branchingMessageIndex === index ? "branching..." : "branch here"}
+                      {branchingMessageIndex === index ? "Branching…" : "Branch here"}
                     </button>
                   </div>
                 </div>
@@ -934,9 +934,9 @@ export function ChatClient({
                 <p className="py-2 text-[15px] text-text-secondary">
                   <span className="sr-only">{safeAssistantName} is typing</span>
                   <span aria-hidden className="inline-flex gap-1">
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-2 [animation-delay:0ms]" />
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-2 [animation-delay:150ms]" />
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-2 [animation-delay:300ms]" />
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-text-secondary [animation-delay:0ms]" />
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-text-secondary [animation-delay:150ms]" />
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-text-secondary [animation-delay:300ms]" />
                   </span>
                 </p>
               </div>
@@ -1138,7 +1138,7 @@ export function ChatClient({
               height="16"
               viewBox="0 0 24 24"
               fill="none"
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-2"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-secondary"
             >
               <circle cx="11" cy="11" r="6.5" stroke="currentColor" strokeWidth="1.7" />
               <path d="m16 16 4 4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
@@ -1149,26 +1149,27 @@ export function ChatClient({
             <input
               id="conversation-search"
               type="search"
+              name="conversation_search"
               value={sessionSearch}
               maxLength={120}
               autoComplete="off"
               spellCheck={false}
               aria-busy={sessionsSearching}
-              placeholder="Search conversations"
+              placeholder="Search conversations…"
               onChange={(event) => changeSessionSearch(event.target.value)}
               className="field-control h-10 w-full px-9 pr-20 text-sm [&::-webkit-search-cancel-button]:appearance-none"
             />
             {sessionsSearching && (
               <span
                 aria-hidden
-                className="absolute right-12 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin rounded-full border border-rule border-t-ink-2"
+                className="absolute right-12 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin rounded-full border border-border-default border-t-text-secondary"
               />
             )}
             {sessionSearch && (
               <button
                 type="button"
                 onClick={() => changeSessionSearch("")}
-                className="absolute right-0 top-1/2 grid min-h-11 min-w-11 -translate-y-1/2 place-items-center rounded-md text-ink-2 hover:bg-paper-2 hover:text-ink"
+                className="absolute right-0 top-1/2 grid min-h-11 min-w-11 -translate-y-1/2 place-items-center rounded-[var(--radius-control)] text-text-secondary hover:bg-surface-hover hover:text-text-primary"
                 aria-label="Clear conversation search"
               >
                 <svg aria-hidden width="13" height="13" viewBox="0 0 24 24" fill="none">
@@ -1192,7 +1193,7 @@ export function ChatClient({
         </div>
         <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
           {sessionsLoading && (
-            <p role="status" className="px-3 py-4 text-sm text-ink-2">
+            <p role="status" className="px-3 py-4 text-sm text-text-secondary">
               loading chats…
             </p>
           )}
@@ -1212,7 +1213,7 @@ export function ChatClient({
           )}
 
           {!sessionsLoading && !sessionsError && !sessionsSearching && sessions.length === 0 && (
-            <p className="px-3 py-4 text-sm text-ink-2">
+            <p className="px-3 py-4 text-sm text-text-secondary">
               {sessionSearch.trim() ? "No conversations match that search." : "No conversations yet. Start one above."}
             </p>
           )}

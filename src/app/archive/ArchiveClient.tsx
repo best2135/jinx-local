@@ -214,7 +214,7 @@ export function ArchiveClient() {
       <dialog
         ref={previewDialogRef}
         aria-labelledby="archive-preview-title"
-        className="dialog-shell app-archive-dialog m-auto max-h-[calc(100dvh-2rem)] w-[min(48rem,calc(100%-2rem))] p-0"
+        className="dialog-shell app-archive-dialog m-auto max-h-[calc(100dvh-2rem)] w-[min(48rem,calc(100%-2rem))] overscroll-contain p-0"
         onCancel={(event) => {
           event.preventDefault();
           closePreview();

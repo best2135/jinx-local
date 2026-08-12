@@ -44,7 +44,7 @@ export function ConfirmDialog({
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
       aria-busy={pending}
-      className="dialog-shell m-auto w-[calc(100%-2rem)] max-w-md p-0"
+      className="dialog-shell m-auto w-[calc(100%-2rem)] max-w-md overscroll-contain p-0"
       onCancel={(event) => {
         event.preventDefault();
         if (!pending) onClose();

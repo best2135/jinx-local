@@ -58,7 +58,7 @@ export default async function SettingsPage() {
     <Suspense
       fallback={
         <div className="app-page app-route--settings mx-auto w-full max-w-[1040px] px-4 py-7 sm:px-7 sm:py-8">
-          <p role="status" className="text-sm text-ink-2">
+          <p role="status" className="text-sm text-text-secondary">
             loading settings…
           </p>
         </div>

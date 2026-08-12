@@ -16,11 +16,11 @@ export function ProgressBar({ progress, label = "Download progress" }: { progres
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuetext={roundedPct === null ? "In progress" : `${roundedPct}% complete`}
-      className="app-progress h-1.5 w-full overflow-hidden rounded-full bg-paper-2"
+      className="app-progress h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle"
     >
       <div
         className={
-          "h-full origin-left rounded-full bg-ink transition-transform duration-300 ease-out " +
+          "h-full origin-left rounded-full bg-text-primary transition-transform duration-300 ease-out " +
           (pct === null ? "w-1/3 animate-pulse" : "")
         }
         style={pct === null ? undefined : { transform: `scaleX(${pct / 100})` }}

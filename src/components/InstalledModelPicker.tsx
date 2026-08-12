@@ -39,11 +39,11 @@ function ManageModelsLink({ compact = false }: { compact?: boolean }) {
       href="/settings#models"
       className={
         compact
-          ? "action-target inline-flex shrink-0 items-center rounded-md text-xs font-medium whitespace-nowrap text-ink-2 underline-offset-4 hover:text-ink hover:underline"
-          : "action-target inline-flex shrink-0 items-center rounded-md text-sm font-medium whitespace-nowrap text-accent-ink underline-offset-4 hover:underline"
+          ? "action-target inline-flex shrink-0 items-center rounded-[var(--radius-control)] text-xs font-medium whitespace-nowrap text-text-secondary underline-offset-4 hover:text-text-primary hover:underline"
+          : "action-target inline-flex shrink-0 items-center rounded-[var(--radius-control)] text-sm font-medium whitespace-nowrap text-accent underline-offset-4 hover:underline"
       }
     >
-      {compact ? "manage in Settings" : "manage models"}
+      {compact ? "Manage in Settings" : "Manage models"}
     </Link>
   );
 }
@@ -256,7 +256,7 @@ export function InstalledModelPicker({
       }}
     >
       <div className="flex items-center gap-2 border-b border-border-default px-3 focus-within:ring-1 focus-within:ring-inset focus-within:ring-focus">
-        <span className="shrink-0 text-ink-2">
+        <span className="shrink-0 text-text-secondary">
           <SearchIcon />
         </span>
         <input
@@ -296,7 +296,7 @@ export function InstalledModelPicker({
                   <span className="mt-0.5 block truncate font-mono text-[11px] leading-4 text-text-tertiary">{modelMeta(model, kind)}</span>
                 </span>
                 {selected && (
-                  <span className="shrink-0 text-ink-2">
+                  <span className="shrink-0 text-text-secondary">
                     <CheckIcon />
                   </span>
                 )}
@@ -304,7 +304,7 @@ export function InstalledModelPicker({
             );
           })
         ) : (
-          <p role="status" className="px-3 py-4 text-sm text-ink-2">
+          <p role="status" className="px-3 py-4 text-sm text-text-secondary">
             No installed models match.
           </p>
         )}
@@ -324,7 +324,7 @@ export function InstalledModelPicker({
       </label>
 
       {loading ? (
-        <div role="status" aria-live="polite" className="field-control flex items-center text-sm text-ink-2">
+        <div role="status" aria-live="polite" className="field-control flex items-center text-sm text-text-secondary">
           loading models…
         </div>
       ) : loadError ? (
@@ -363,7 +363,7 @@ export function InstalledModelPicker({
             <span className="min-w-0 flex-1 truncate">
               {selectedModel ? shortModelLabel(selectedModel) : `choose a ${label} model`}
             </span>
-            <span className="shrink-0 text-ink-2">
+            <span className="shrink-0 text-text-secondary">
               <ChevronDownIcon open={open} />
             </span>
           </button>

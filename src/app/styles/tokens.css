@@ -37,8 +37,6 @@
   --radius-field: 8px;
   --radius-panel: 12px;
   --radius-full: 999px;
-  --radius-card: var(--radius-panel);
-  --radius-input: var(--radius-field);
   --control-compact: 2rem;
   --control-default: 2.25rem;
   --control-field: 2.5rem;
@@ -48,8 +46,6 @@
   --shadow-modal: 0 24px 80px oklch(0% 0 0 / 0.28);
   --duration-fast: 120ms;
   --duration-normal: 170ms;
-  --dur-short: var(--duration-fast);
-  --dur-medium: var(--duration-normal);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --z-shell: 20;
   --z-sticky: 30;
@@ -106,15 +102,6 @@
   --color-success: var(--jinx-success);
   --color-warning: var(--jinx-warning);
   --color-danger: var(--jinx-danger);
-
-  /* Compatibility aliases, removed after route migration. */
-  --color-paper: var(--jinx-surface);
-  --color-paper-2: var(--jinx-surface-subtle);
-  --color-paper-3: var(--jinx-surface-hover);
-  --color-ink: var(--jinx-text-primary);
-  --color-ink-2: var(--jinx-text-secondary);
-  --color-rule: var(--jinx-border-default);
-  --color-accent-ink: var(--jinx-accent);
 
   --font-sans: var(--jinx-font-body);
   --font-display: var(--jinx-font-display);

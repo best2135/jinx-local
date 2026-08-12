@@ -50,10 +50,10 @@ function TinyIcon({ name }: { name: "close" | "spark" | "book" | "user" | "memor
 }
 
 const tabs: Array<{ key: ContextTab; label: string; icon: "spark" | "user" | "memory" | "book" }> = [
-  { key: "overview", label: "overview", icon: "spark" },
-  { key: "persona", label: "persona", icon: "user" },
-  { key: "memory", label: "memory", icon: "memory" },
-  { key: "lore", label: "lorebook", icon: "book" },
+  { key: "overview", label: "Overview", icon: "spark" },
+  { key: "persona", label: "Persona", icon: "user" },
+  { key: "memory", label: "Memory", icon: "memory" },
+  { key: "lore", label: "Lorebook", icon: "book" },
 ];
 
 export function CharacterContextPanel({
@@ -105,7 +105,7 @@ export function CharacterContextPanel({
       />
       <aside
         aria-label="Character context"
-        className="absolute inset-y-0 right-0 z-20 flex w-[min(23rem,calc(100%-0.75rem))] flex-col border-l border-border-strong bg-surface-raised shadow-[var(--shadow-floating)]"
+        className="absolute inset-y-0 right-0 z-20 flex w-[min(23rem,calc(100%-0.75rem))] flex-col overscroll-contain border-l border-border-strong bg-surface-raised shadow-[var(--shadow-floating)]"
       >
         <div className="flex items-start justify-between gap-4 border-b border-border-default px-4 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
@@ -180,10 +180,13 @@ export function CharacterContextPanel({
                 <p className="mt-2 text-sm leading-relaxed text-text-secondary">This stays on this machine and is included as context when you send a message.</p>
               </div>
               <textarea
+                aria-label="Persona context"
+                name="persona_context"
                 value={persona}
                 onChange={(event) => onPersonaChange(event.target.value)}
                 rows={9}
                 maxLength={1600}
+                autoComplete="off"
                 placeholder="Call me… I care about… I tend to…"
                 className="field-control min-h-52 resize-y text-sm leading-relaxed"
               />
@@ -199,8 +202,8 @@ export function CharacterContextPanel({
                 <p className="mt-2 text-sm leading-relaxed text-text-secondary">Use this for names, decisions, preferences, or facts you want carried into future chats.</p>
               </div>
               <form onSubmit={submitMemory} className="flex gap-2">
-                <input value={memoryDraft} onChange={(event) => setMemoryDraft(event.target.value)} maxLength={280} placeholder="Add a memory" className="field-control min-w-0 text-sm" />
-                <button type="submit" className="btn btn--outline shrink-0 px-3" aria-label="add memory">add</button>
+                <input aria-label="Memory" name="memory" autoComplete="off" value={memoryDraft} onChange={(event) => setMemoryDraft(event.target.value)} maxLength={280} placeholder="Add a memory…" className="field-control min-w-0 text-sm" />
+                <button type="submit" className="btn btn--outline shrink-0 px-3">Add</button>
               </form>
               <div className="space-y-2">
                 {memories.length === 0 && <p className="border-y border-border-subtle py-4 text-sm text-text-secondary">Nothing pinned yet. Save a useful detail from a reply.</p>}
@@ -208,7 +211,7 @@ export function CharacterContextPanel({
                   <div key={memory} className="group flex items-start gap-3 border-b border-border-subtle py-3">
                     <span className="mt-0.5 text-accent"><TinyIcon name="memory" /></span>
                     <p className="min-w-0 flex-1 text-sm leading-relaxed">{memory}</p>
-                    <button type="button" onClick={() => onRemoveMemory(memory)} aria-label={`remove memory ${memory}`} className="shrink-0 text-ink-2 opacity-60 transition-opacity hover:text-accent-ink hover:opacity-100">×</button>
+                    <button type="button" onClick={() => onRemoveMemory(memory)} aria-label={`Remove memory ${memory}`} className="shrink-0 text-text-secondary opacity-60 transition-opacity hover:text-danger hover:opacity-100">×</button>
                   </div>
                 ))}
               </div>
@@ -223,10 +226,10 @@ export function CharacterContextPanel({
                 <p className="mt-2 text-sm leading-relaxed text-text-secondary">Lore notes are injected when you chat. Keep them concrete; this is a notebook, not a second system prompt.</p>
               </div>
               <form onSubmit={submitLore} className="space-y-2 border-y border-border-subtle py-3">
-                <input value={loreTitle} onChange={(event) => setLoreTitle(event.target.value)} maxLength={80} placeholder="Entry title" className="field-control text-sm" />
-                <input value={loreKeywords} onChange={(event) => setLoreKeywords(event.target.value)} maxLength={120} placeholder="Keywords: names, places, objects" className="field-control text-sm" />
-                <textarea value={loreContent} onChange={(event) => setLoreContent(event.target.value)} rows={4} maxLength={800} placeholder="What should the character know?" className="field-control text-sm" />
-                <button type="submit" className="btn btn--outline btn--sm">add entry</button>
+                <input aria-label="Lore title" name="lore_title" autoComplete="off" value={loreTitle} onChange={(event) => setLoreTitle(event.target.value)} maxLength={80} placeholder="Entry title…" className="field-control text-sm" />
+                <input aria-label="Lore keywords" name="lore_keywords" autoComplete="off" value={loreKeywords} onChange={(event) => setLoreKeywords(event.target.value)} maxLength={120} placeholder="Keywords: names, places, objects…" className="field-control text-sm" />
+                <textarea aria-label="Lore content" name="lore_content" autoComplete="off" value={loreContent} onChange={(event) => setLoreContent(event.target.value)} rows={4} maxLength={800} placeholder="Describe what the character should know…" className="field-control text-sm" />
+                <button type="submit" className="btn btn--outline btn--sm">Add entry</button>
               </form>
               <div className="space-y-2">
                 {lore.length === 0 && <p className="border-b border-border-subtle py-4 text-sm text-text-secondary">No lore yet. Add a location, relationship, or rule of the world.</p>}
@@ -237,9 +240,9 @@ export function CharacterContextPanel({
                         <h4 className="font-display text-sm font-semibold">{entry.title}</h4>
                         {entry.keywords && <p className="mono-label mt-1">{entry.keywords}</p>}
                       </div>
-                      <button type="button" onClick={() => onRemoveLore(entry.id)} aria-label={`remove lore entry ${entry.title}`} className="text-ink-2 hover:text-accent-ink">×</button>
+                      <button type="button" onClick={() => onRemoveLore(entry.id)} aria-label={`Remove lore entry ${entry.title}`} className="text-text-secondary hover:text-danger">×</button>
                     </div>
-                    <p className="mt-3 text-sm leading-relaxed text-ink-2">{entry.content}</p>
+                    <p className="mt-3 text-sm leading-relaxed text-text-secondary">{entry.content}</p>
                   </article>
                 ))}
               </div>

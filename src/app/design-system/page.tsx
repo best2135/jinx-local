@@ -29,7 +29,7 @@ export default function DesignSystemPage() {
 
       <Panel className="grid gap-5 p-5 md:grid-cols-2">
         <Field label="Model alias" htmlFor="harness-input" description="A compact field with supporting copy.">
-          <input id="harness-input" className="field-control" placeholder="gemma3:1b" />
+          <input id="harness-input" name="harness_model" autoComplete="off" className="field-control" placeholder="Example: gemma3:1b…" />
         </Field>
         <div className="space-y-2">
           <p className="field-label">Status</p>

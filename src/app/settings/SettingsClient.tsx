@@ -307,12 +307,12 @@ function ModelCard({
       <div className="flex items-start justify-between gap-3">
         <div className="flex flex-col">
           <span className="font-medium">{model.label}</span>
-          {model.hint && <span className="text-[13px] text-ink-2">{model.hint}</span>}
+          {model.hint && <span className="text-[13px] text-text-secondary">{model.hint}</span>}
         </div>
         <Badge tone={installed ? "success" : "neutral"}>{installed ? "Installed" : "Not installed"}</Badge>
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-text-secondary">
         {model.size_gb != null && <span>~{model.size_gb} GB</span>}
         <span>{licenseLabel(model.license)}</span>
         {model.source_url && (
@@ -327,7 +327,7 @@ function ModelCard({
         )}
       </div>
 
-      {model.license_note && <p className="text-[13px] text-ink-2">{model.license_note}</p>}
+      {model.license_note && <p className="text-[13px] text-text-secondary">{model.license_note}</p>}
 
       {!installed && model.downloadable && (
         <div className="mt-1 flex flex-col gap-1.5">
@@ -353,10 +353,10 @@ function ModelCard({
             </button>
           )}
           {!canAutoDownload && model.license === "gated-hf" && (
-            <p className="text-[13px] text-ink-2">add a Hugging Face token above to enable this download.</p>
+            <p className="text-[13px] text-text-secondary">Add a Hugging Face token above to enable this download.</p>
           )}
           {anotherDownloadRunning && (
-            <p className="text-[13px] text-ink-2">another model download is already in progress.</p>
+            <p className="text-[13px] text-text-secondary">Another model download is already in progress.</p>
           )}
           {isActiveJob && models.status === "error" && (
             <p role="alert" className="text-[13px] text-danger">
@@ -367,7 +367,7 @@ function ModelCard({
       )}
 
       {!installed && !model.downloadable && (
-        <p className="text-[13px] text-ink-2">no automatic download for this one. see the notes above.</p>
+        <p className="text-[13px] text-text-secondary">No automatic download for this model. See its notes above.</p>
       )}
     </div>
   );
@@ -401,13 +401,13 @@ function ChatModelSection({
     <div className="flex flex-col gap-3">
       <p className="min-w-0 break-words text-sm text-text-secondary">
         New chats will use:{" "}
-        <span className="font-mono text-ink">{savedChatModel || "none set"}</span>{" "}
+        <span className="font-mono text-text-primary">{savedChatModel || "none set"}</span>{" "}
         <Badge tone={savedModelInstalled ? "success" : "warning"}>{savedModelInstalled ? "Installed" : "Not installed"}</Badge>
       </p>
 
       {chatModel !== savedChatModel && (
-        <p role="status" className="break-words text-sm text-ink-2">
-          default after save: <span className="font-mono text-ink">{chatModel}</span>
+        <p role="status" className="break-words text-sm text-text-secondary">
+          Default after save: <span className="font-mono text-text-primary">{chatModel}</span>
         </p>
       )}
 
@@ -426,7 +426,7 @@ function ChatModelSection({
           type="text"
           value={tag}
           onChange={(e) => setTag(e.target.value)}
-          placeholder="e.g. llama3.1:8b"
+          placeholder="Example: llama3.1:8b…"
           autoComplete="off"
           spellCheck={false}
           disabled={disabled}
@@ -444,7 +444,7 @@ function ChatModelSection({
       </div>
 
       {anotherDownloadRunning && (
-        <p className="text-sm text-ink-2">another model download is already in progress.</p>
+        <p className="text-sm text-text-secondary">Another model download is already in progress.</p>
       )}
 
       <div className="flex flex-wrap gap-2">
@@ -850,7 +850,7 @@ export function SettingsClient({
                           }}
                         />
                       ))}
-                      {imageModels.length === 0 && <p className="py-3 text-sm text-ink-2">No image models configured.</p>}
+                      {imageModels.length === 0 && <p className="py-3 text-sm text-text-secondary">No image models configured.</p>}
                     </div>
                   )}
                 </div>
@@ -886,7 +886,7 @@ export function SettingsClient({
                           }}
                         />
                       ))}
-                      {videoModels.length === 0 && <p className="py-3 text-sm text-ink-2">No video models configured.</p>}
+                      {videoModels.length === 0 && <p className="py-3 text-sm text-text-secondary">No video models configured.</p>}
                     </div>
                   )}
                 </div>

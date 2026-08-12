@@ -161,7 +161,7 @@ export function ChatSessionItem({
             <button
               type="submit"
               disabled={mutating || !title.trim()}
-              className="grid min-h-11 min-w-11 place-items-center rounded-md text-ink-2 hover:bg-paper hover:text-ink disabled:opacity-40"
+              className="grid min-h-11 min-w-11 place-items-center rounded-[var(--radius-control)] text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
               aria-label="Save conversation title"
             >
               <svg aria-hidden width="15" height="15" viewBox="0 0 24 24" fill="none">
@@ -172,7 +172,7 @@ export function ChatSessionItem({
               type="button"
               disabled={mutating}
               onClick={cancelRename}
-              className="grid min-h-11 min-w-11 place-items-center rounded-md text-ink-2 hover:bg-paper hover:text-ink disabled:opacity-40"
+              className="grid min-h-11 min-w-11 place-items-center rounded-[var(--radius-control)] text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
               aria-label="Cancel rename"
             >
               <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none">
@@ -197,13 +197,13 @@ export function ChatSessionItem({
                     <PinIcon filled />
                   </span>
                 )}
-                <span className="block truncate text-ink">{session.title}</span>
+                <span className="block truncate text-text-primary">{session.title}</span>
               </span>
               {session.snippet ? (
-                <span className="mt-0.5 line-clamp-2 block text-xs leading-4 text-ink-2">{session.snippet}</span>
+                <span className="mt-0.5 line-clamp-2 block text-xs leading-4 text-text-secondary">{session.snippet}</span>
               ) : (
                 <span className="mono-label mt-0.5 block truncate" title={session.model}>
-                  {loading ? "loading..." : session.model || relativeTime(session.updated_at)}
+                  {loading ? "Loading…" : session.model || relativeTime(session.updated_at)}
                 </span>
               )}
             </button>
@@ -214,7 +214,7 @@ export function ChatSessionItem({
               aria-expanded={menuOpen}
               aria-controls={`session-actions-${session.id}`}
               onClick={() => setMenuOpen((open) => !open)}
-              className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-md text-ink-2 opacity-60 transition-opacity hover:bg-paper hover:text-ink hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
+              className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-[var(--radius-control)] text-text-secondary opacity-60 transition-opacity hover:bg-surface-hover hover:text-text-primary hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
             >
               <svg aria-hidden width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
                 <circle cx="5" cy="12" r="1.6" />
@@ -241,7 +241,7 @@ export function ChatSessionItem({
               onTogglePin();
               restoreMenuTriggerFocus();
             }}
-            className="inline-flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium text-ink-2 hover:bg-paper hover:text-ink disabled:opacity-40"
+            className="inline-flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-[var(--radius-control)] px-2 text-xs font-medium text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
           >
             <PinIcon filled={session.pinned} />
             {session.pinned ? "Unpin" : "Pin"}
@@ -254,7 +254,7 @@ export function ChatSessionItem({
               setTitle(session.title);
               setEditing(true);
             }}
-            className="inline-flex min-h-11 min-w-0 items-center justify-center rounded-md px-2 text-xs font-medium text-ink-2 hover:bg-paper hover:text-ink disabled:opacity-40"
+            className="inline-flex min-h-11 min-w-0 items-center justify-center rounded-[var(--radius-control)] px-2 text-xs font-medium text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
           >
             Rename
           </button>
