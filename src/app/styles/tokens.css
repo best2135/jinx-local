@@ -1,0 +1,123 @@
+:root {
+  --jinx-canvas: oklch(97.8% 0.003 255);
+  --jinx-surface: oklch(100% 0 0);
+  --jinx-surface-subtle: oklch(95.8% 0.004 255);
+  --jinx-surface-raised: oklch(99% 0.003 255);
+  --jinx-surface-hover: oklch(93.5% 0.006 255);
+  --jinx-surface-selected: oklch(91.5% 0.018 255);
+  --jinx-text-primary: oklch(20% 0.004 255);
+  --jinx-text-secondary: oklch(43% 0.008 255);
+  --jinx-text-tertiary: oklch(56% 0.008 255);
+  --jinx-text-disabled: oklch(68% 0.006 255);
+  --jinx-border-subtle: oklch(92.5% 0.004 255);
+  --jinx-border-default: oklch(87.5% 0.006 255);
+  --jinx-border-strong: oklch(74% 0.008 255);
+  --jinx-accent: oklch(48% 0.09 250);
+  --jinx-focus: oklch(48% 0.09 250);
+  --jinx-info: oklch(48% 0.09 250);
+  --jinx-success: oklch(45% 0.10 150);
+  --jinx-warning: oklch(50% 0.10 80);
+  --jinx-danger: oklch(50% 0.14 25);
+
+  --jinx-info-soft: color-mix(in oklch, var(--jinx-info) 9%, var(--jinx-surface));
+  --jinx-success-soft: color-mix(in oklch, var(--jinx-success) 9%, var(--jinx-surface));
+  --jinx-warning-soft: color-mix(in oklch, var(--jinx-warning) 10%, var(--jinx-surface));
+  --jinx-danger-soft: color-mix(in oklch, var(--jinx-danger) 9%, var(--jinx-surface));
+  --jinx-info-border: color-mix(in oklch, var(--jinx-info) 30%, var(--jinx-border-default));
+  --jinx-success-border: color-mix(in oklch, var(--jinx-success) 30%, var(--jinx-border-default));
+  --jinx-warning-border: color-mix(in oklch, var(--jinx-warning) 30%, var(--jinx-border-default));
+  --jinx-danger-border: color-mix(in oklch, var(--jinx-danger) 30%, var(--jinx-border-default));
+
+  --jinx-font-display: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --jinx-font-body: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --jinx-font-mono: var(--font-geist-mono), ui-monospace, monospace;
+
+  --radius-detail: 2px;
+  --radius-control: 6px;
+  --radius-field: 8px;
+  --radius-panel: 12px;
+  --radius-full: 999px;
+  --radius-card: var(--radius-panel);
+  --radius-input: var(--radius-field);
+  --control-compact: 2rem;
+  --control-default: 2.25rem;
+  --control-field: 2.5rem;
+  --target-min: 2.75rem;
+
+  --shadow-floating: 0 14px 36px oklch(0% 0 0 / 0.18), 0 2px 8px oklch(0% 0 0 / 0.12);
+  --shadow-modal: 0 24px 80px oklch(0% 0 0 / 0.28);
+  --duration-fast: 120ms;
+  --duration-normal: 170ms;
+  --dur-short: var(--duration-fast);
+  --dur-medium: var(--duration-normal);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --z-shell: 20;
+  --z-sticky: 30;
+  --z-popover: 50;
+  --z-drawer: 60;
+  --z-dialog: 80;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --jinx-canvas: oklch(10.5% 0.006 255);
+  --jinx-surface: oklch(13.5% 0.006 255);
+  --jinx-surface-subtle: oklch(16.5% 0.007 255);
+  --jinx-surface-raised: oklch(19.5% 0.008 255);
+  --jinx-surface-hover: oklch(22.5% 0.009 255);
+  --jinx-surface-selected: oklch(24% 0.018 255);
+  --jinx-text-primary: oklch(96% 0 0);
+  --jinx-text-secondary: oklch(74% 0.006 255);
+  --jinx-text-tertiary: oklch(58% 0.006 255);
+  --jinx-text-disabled: oklch(43% 0.005 255);
+  --jinx-border-subtle: oklch(20% 0.007 255);
+  --jinx-border-default: oklch(26% 0.008 255);
+  --jinx-border-strong: oklch(39% 0.009 255);
+  --jinx-accent: oklch(73% 0.07 250);
+  --jinx-focus: oklch(73% 0.07 250);
+  --jinx-info: oklch(73% 0.07 250);
+  --jinx-success: oklch(72% 0.11 150);
+  --jinx-warning: oklch(78% 0.10 80);
+  --jinx-danger: oklch(72% 0.13 25);
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+@theme inline {
+  --color-canvas: var(--jinx-canvas);
+  --color-surface: var(--jinx-surface);
+  --color-surface-subtle: var(--jinx-surface-subtle);
+  --color-surface-raised: var(--jinx-surface-raised);
+  --color-surface-hover: var(--jinx-surface-hover);
+  --color-surface-selected: var(--jinx-surface-selected);
+  --color-text-primary: var(--jinx-text-primary);
+  --color-text-secondary: var(--jinx-text-secondary);
+  --color-text-tertiary: var(--jinx-text-tertiary);
+  --color-text-disabled: var(--jinx-text-disabled);
+  --color-border-subtle: var(--jinx-border-subtle);
+  --color-border-default: var(--jinx-border-default);
+  --color-border-strong: var(--jinx-border-strong);
+  --color-accent: var(--jinx-accent);
+  --color-focus: var(--jinx-focus);
+  --color-info: var(--jinx-info);
+  --color-success: var(--jinx-success);
+  --color-warning: var(--jinx-warning);
+  --color-danger: var(--jinx-danger);
+
+  /* Compatibility aliases, removed after route migration. */
+  --color-paper: var(--jinx-surface);
+  --color-paper-2: var(--jinx-surface-subtle);
+  --color-paper-3: var(--jinx-surface-hover);
+  --color-ink: var(--jinx-text-primary);
+  --color-ink-2: var(--jinx-text-secondary);
+  --color-rule: var(--jinx-border-default);
+  --color-accent-ink: var(--jinx-accent);
+
+  --font-sans: var(--jinx-font-body);
+  --font-display: var(--jinx-font-display);
+  --font-mono: var(--jinx-font-mono);
+  --font-reply: var(--jinx-font-body);
+}

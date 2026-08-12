@@ -90,18 +90,18 @@ export function AppRail() {
   const pathname = usePathname();
 
   return (
-    <aside className="app-rail hidden w-[4.25rem] shrink-0 flex-col border-r border-rule bg-paper-2/55 md:flex" aria-label="Workspace navigation">
-      <div className="flex h-14 items-center justify-center border-b border-rule">
+    <aside className="app-rail hidden w-14 shrink-0 flex-col border-r border-border-default md:flex" aria-label="Workspace navigation">
+      <div className="flex h-11 items-center justify-center border-b border-border-default">
         <Link
           href="/"
           aria-label="Jinx AI home"
-          className="grid h-9 w-9 place-items-center rounded-xl bg-paper text-ink transition-colors hover:bg-paper-3"
+          className="grid h-9 w-9 place-items-center rounded-md text-text-primary transition-colors hover:bg-surface-hover"
         >
           <Logomark size={19} />
         </Link>
       </div>
 
-      <nav className="flex flex-1 flex-col items-center gap-1.5 px-2 py-4" aria-label="Primary">
+      <nav className="flex flex-1 flex-col items-center gap-1 px-2 py-3" aria-label="Primary">
         {NAV_ITEMS.map(({ href, label, Icon }) => {
           const active = isActivePath(pathname, href);
           return (
@@ -112,9 +112,8 @@ export function AppRail() {
               aria-label={label}
               aria-current={active ? "page" : undefined}
               data-active={active ? "true" : "false"}
-              className="app-rail__link group relative grid h-10 w-10 place-items-center rounded-xl text-ink-2 transition-[background-color,color,transform] hover:bg-paper hover:text-ink active:translate-y-px"
+              className="app-rail__link group relative grid h-10 w-10 place-items-center text-text-secondary"
             >
-              {active && <span aria-hidden className="absolute -left-2 h-5 w-0.5 rounded-r-full bg-ink" />}
               <Icon />
               <span className="sr-only">{label}</span>
             </Link>
@@ -122,20 +121,18 @@ export function AppRail() {
         })}
       </nav>
 
-      <div className="flex flex-col items-center gap-1.5 border-t border-rule px-2 py-3">
+      <div className="flex flex-col items-center border-t border-border-default px-2 py-2">
         <Link
           href="/settings"
           title="Settings"
           aria-label="Settings"
           aria-current={isActivePath(pathname, "/settings") ? "page" : undefined}
           data-active={isActivePath(pathname, "/settings") ? "true" : "false"}
-          className="app-rail__link group relative grid h-10 w-10 place-items-center rounded-xl text-ink-2 transition-[background-color,color,transform] hover:bg-paper hover:text-ink active:translate-y-px"
+          className="app-rail__link group relative grid h-10 w-10 place-items-center text-text-secondary"
         >
-          {isActivePath(pathname, "/settings") && <span aria-hidden className="absolute -left-2 h-5 w-0.5 rounded-r-full bg-ink" />}
           <SettingsIcon />
           <span className="sr-only">Settings</span>
         </Link>
-        <span className="mt-1 font-mono text-[9px] uppercase tracking-[0.14em] text-ink-2">local</span>
       </div>
     </aside>
   );

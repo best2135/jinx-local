@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono, Inter } from "next/font/google";
+import { Geist, Geist_Mono } from "next/font/google";
 import { ViewTransition } from "react";
 
 import { AppRail } from "@/components/AppRail";
@@ -18,13 +18,6 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-// Chat-reply-only font — everything else in the app stays on Geist Sans per
-// design.md's single-family rule. See globals.css's --font-reply token.
-const interFont = Inter({
-  variable: "--font-inter",
-  subsets: ["latin"],
-});
-
 export const metadata: Metadata = {
   title: "Jinx AI",
   description:
@@ -34,8 +27,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
-    { media: "(prefers-color-scheme: dark)", color: "#2e2e2e" },
+    { media: "(prefers-color-scheme: light)", color: "#f7f8f9" },
+    { media: "(prefers-color-scheme: dark)", color: "#090b0e" },
   ],
 };
 
@@ -59,7 +52,7 @@ export default function RootLayout({
       lang="en"
       data-theme="light"
       suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable} ${interFont.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <head>
         {/* Sets data-theme before paint so the manual toggle's choice doesn't flash
@@ -67,7 +60,7 @@ export default function RootLayout({
             :root[data-theme] blocks. */}
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
-      <body className="app-shell flex h-dvh flex-col overflow-hidden bg-paper text-ink font-sans">
+      <body className="app-shell flex h-dvh flex-col overflow-hidden bg-canvas text-text-primary font-sans">
         <a
           href="#main-content"
           className="btn sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50"

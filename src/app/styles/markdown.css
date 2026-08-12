@@ -1,0 +1,103 @@
+.chat-markdown {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+.chat-markdown > :first-child { margin-top: 0; }
+.chat-markdown > :last-child { margin-bottom: 0; }
+.chat-markdown p { margin: 0.65em 0; }
+
+.chat-markdown h1,
+.chat-markdown h2,
+.chat-markdown h3,
+.chat-markdown h4 {
+  margin: 1em 0 0.45em;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+
+.chat-markdown h1 { font-size: 1.25em; }
+.chat-markdown h2 { font-size: 1.15em; }
+.chat-markdown h3,
+.chat-markdown h4 { font-size: 1.05em; }
+
+.chat-markdown ul,
+.chat-markdown ol {
+  margin: 0.65em 0;
+  padding-left: 1.4rem;
+}
+
+.chat-markdown ul { list-style: disc; }
+.chat-markdown ol { list-style: decimal; }
+.chat-markdown li + li { margin-top: 0.25em; }
+
+.chat-markdown blockquote {
+  margin: 0.75em 0;
+  padding-left: 0.9rem;
+  border-left: 2px solid var(--jinx-border-strong);
+  color: var(--jinx-text-secondary);
+}
+
+.chat-markdown a {
+  color: var(--jinx-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.chat-markdown code:not(pre code) {
+  padding: 0.12em 0.35em;
+  border: 1px solid var(--jinx-border-default);
+  border-radius: var(--radius-control);
+  background: var(--jinx-surface-subtle);
+  font-family: var(--jinx-font-mono);
+  font-size: 0.88em;
+}
+
+.chat-markdown pre {
+  max-width: 100%;
+  margin: 0.8em 0;
+  overflow-x: auto;
+  padding: 0.875rem;
+  border: 1px solid var(--jinx-border-default);
+  border-radius: var(--radius-field);
+  background: var(--jinx-surface-subtle);
+}
+
+.chat-markdown pre code {
+  font-family: var(--jinx-font-mono);
+  font-size: 0.82em;
+  line-height: 1.6;
+}
+
+.chat-markdown hr {
+  margin: 1rem 0;
+  border-top: 1px solid var(--jinx-border-default);
+}
+
+.chat-markdown table {
+  display: block;
+  max-width: 100%;
+  margin: 0.8em 0;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.chat-markdown th,
+.chat-markdown td {
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--jinx-border-default);
+  text-align: left;
+}
+
+.chat-markdown th {
+  background: var(--jinx-surface-subtle);
+  font-weight: 600;
+}
+
+.chat-markdown input[type="checkbox"] {
+  margin-right: 0.45rem;
+  accent-color: var(--jinx-accent);
+}

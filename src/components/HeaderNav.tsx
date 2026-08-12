@@ -17,7 +17,7 @@ export function HeaderNav() {
   return (
     <nav
       aria-label="Primary"
-      className="app-nav flex min-w-0 items-center gap-0.5 overflow-x-auto border-l border-rule pl-2 md:hidden"
+      className="app-nav flex min-w-0 items-center gap-0.5 overflow-x-auto border-l border-border-default pl-2 md:hidden"
     >
       {LINKS.map((l) => {
         const active = pathname === l.href || pathname.startsWith(`${l.href}/`);
@@ -28,10 +28,10 @@ export function HeaderNav() {
             aria-current={active ? "page" : undefined}
             data-active={active ? "true" : "false"}
             className={
-              "app-nav__link relative flex min-h-10 shrink-0 items-center rounded-lg px-2.5 text-[12px] font-medium whitespace-nowrap " +
+              "app-nav__link relative flex min-h-10 shrink-0 items-center rounded-md px-2.5 text-[12px] font-medium whitespace-nowrap " +
               (active
-                ? "text-ink after:absolute after:inset-x-2.5 after:bottom-1 after:h-0.5 after:rounded-full after:content-['']"
-                : "text-ink-2 hover:bg-paper-2 hover:text-ink")
+                ? "text-text-primary after:absolute after:inset-x-2.5 after:bottom-1 after:h-0.5 after:rounded-full after:content-['']"
+                : "text-text-secondary hover:bg-surface-subtle hover:text-text-primary")
             }
           >
             {l.label}
