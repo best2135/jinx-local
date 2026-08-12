@@ -8,6 +8,11 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_DIR"
 
+# Keep named volumes stable when the repository is checked out into a
+# different directory (for example, the ephemeral workspace of a deployment
+# runner). Operators can override this before invoking the script.
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-jinx-local}"
+
 DEFAULT_CHAT_MODEL="qwen3.5:9b"
 SDXL_CKPT="sd_xl_base_1.0.safetensors"
 SDXL_URL="https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/${SDXL_CKPT}"
@@ -17,6 +22,11 @@ echo "== jinx-web installer =="
 if ! command -v docker >/dev/null 2>&1; then
   echo "Docker isn't installed. Install Docker Engine + the Compose plugin first:" >&2
   echo "  https://docs.docker.com/engine/install/" >&2
+  exit 1
+fi
+
+if [ ! -f .env.docker.example ]; then
+  echo "Missing .env.docker.example. Run this installer from a complete Jinx checkout." >&2
   exit 1
 fi
 

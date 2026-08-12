@@ -104,6 +104,12 @@ are large (10 to 30GB+) and, in Flux's case, non-commercially licensed. See
 
 ## Configuration
 
+Pull-request checks, signed GHCR release images, and the protected Fedora GPU
+deployment are documented in [docs/ci-cd.md](docs/ci-cd.md). Releases are
+tagged from reviewed commits; the deployment workflow keeps Ollama/ComfyUI
+models and the SQLite archive on the host, backs up persistent data, and
+checks health before recording a new version.
+
 Environment variables are set in `.env.local` (local dev) or `.env.docker`
 (Docker install). The key setting is `API_SHARED_SECRET`, a value shared
 between the frontend and backend so the API can trust that a request came

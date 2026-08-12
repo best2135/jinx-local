@@ -44,6 +44,11 @@ jobs:
           python -m pip install --requirement api/requirements.txt
           python -m pip install --requirement api/requirements-dev.txt
 
+      - name: Validate the Compose graph
+        run: |
+          cp .env.docker.example .env.docker
+          docker compose --env-file .env.docker config --quiet
+
       - name: Typecheck and lint application source
         run: |
           npx tsc --noEmit --pretty false
@@ -60,3 +65,35 @@ jobs:
 
       - name: Check patch formatting
         run: git diff --check
+
+  docker-build:
+    name: Build runtime images
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: web
+            file: Dockerfile
+          - name: api
+            file: docker/api.Dockerfile
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build ${{ matrix.name }} image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          push: false
+          tags: jinx-${{ matrix.name }}:ci
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

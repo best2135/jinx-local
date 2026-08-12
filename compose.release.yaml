@@ -1,0 +1,20 @@
+# Production overlay used by scripts/deploy-fedora.sh and the protected
+# GitHub Actions deployment. It replaces local Docker builds with immutable
+# images published for a release tag. The base compose file remains the source
+# of service wiring, healthchecks, volumes, and GPU reservations.
+services:
+  api:
+    image: ${JINX_API_IMAGE:?JINX_API_IMAGE is required}
+    build: null
+    env_file:
+      - ${JINX_ENV_FILE:?JINX_ENV_FILE is required}
+
+  web:
+    image: ${JINX_WEB_IMAGE:?JINX_WEB_IMAGE is required}
+    build: null
+    env_file:
+      - ${JINX_ENV_FILE:?JINX_ENV_FILE is required}
+
+  comfyui:
+    image: ${JINX_COMFYUI_IMAGE:?JINX_COMFYUI_IMAGE is required}
+    build: null
