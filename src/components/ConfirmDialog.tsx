@@ -44,7 +44,7 @@ export function ConfirmDialog({
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
       aria-busy={pending}
-      className="m-auto w-[calc(100%-2rem)] max-w-md rounded-xl border border-rule bg-paper p-0 text-ink shadow-lg backdrop:bg-ink/60"
+      className="dialog-shell m-auto w-[calc(100%-2rem)] max-w-md p-0"
       onCancel={(event) => {
         event.preventDefault();
         if (!pending) onClose();
@@ -59,17 +59,17 @@ export function ConfirmDialog({
         if (event.target === event.currentTarget && !pending) onClose();
       }}
     >
-      <div className="border-b border-rule px-5 py-4">
+      <div className="border-b border-border-default px-5 py-4">
         <h2 id={titleId} className="font-display text-base font-semibold">
           {title}
         </h2>
       </div>
       <div className="px-5 py-4">
-        <p id={descriptionId} className="text-sm leading-6 text-ink-2">
+        <p id={descriptionId} className="text-sm leading-6 text-text-secondary">
           {description}
         </p>
       </div>
-      <div className="flex justify-end gap-2 border-t border-rule px-5 py-4">
+      <div className="flex justify-end gap-2 border-t border-border-default px-5 py-4">
         <button
           ref={cancelButtonRef}
           type="button"
@@ -77,13 +77,13 @@ export function ConfirmDialog({
           onClick={onClose}
           className="btn btn--outline btn--sm"
         >
-          cancel
+          Cancel
         </button>
         <button
           type="button"
           disabled={pending}
           onClick={() => void onConfirm()}
-          className="btn btn--sm"
+          className="btn btn--danger btn--sm"
         >
           {pending ? "working…" : confirmLabel}
         </button>

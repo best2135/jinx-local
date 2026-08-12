@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import type { ModelInfo } from "@/lib/api";
+import { InlineNotice } from "@/components/ui/Primitives";
 
 export type InstalledModelPickerKind = "chat" | "image" | "video";
 
@@ -88,6 +89,12 @@ function shortModelLabel(model: ModelInfo) {
 
 function kindLabel(kind: InstalledModelPickerKind) {
   return kind === "chat" ? "chat" : kind;
+}
+
+function modelMeta(model: ModelInfo, kind: InstalledModelPickerKind) {
+  if (model.hint) return model.hint;
+  if (model.size_gb) return `${model.size_gb} GB · local ${kind}`;
+  return `Installed · local ${kind}`;
 }
 
 export function InstalledModelPicker({
@@ -240,7 +247,7 @@ export function InstalledModelPicker({
       id={menuId}
       role="listbox"
       aria-label={`Installed ${label} models`}
-      className={`app-model-picker__menu fixed z-[60] ${compact ? "w-[min(20rem,calc(100vw-1rem))]" : "w-[min(22rem,calc(100vw-1rem))]"} overflow-hidden rounded-xl border border-rule bg-paper-2 shadow-md`}
+      className={`app-model-picker__menu fixed z-[60] ${compact ? "w-[min(20rem,calc(100vw-1rem))]" : "w-[min(22rem,calc(100vw-1rem))]"}`}
       style={{
         left: menuPosition.left,
         width: menuPosition.width,
@@ -248,7 +255,7 @@ export function InstalledModelPicker({
         ...(menuPosition.top !== undefined ? { top: menuPosition.top } : { bottom: menuPosition.bottom }),
       }}
     >
-      <div className="flex items-center gap-2 border-b border-rule px-3 focus-within:ring-1 focus-within:ring-inset focus-within:ring-accent-ink">
+      <div className="flex items-center gap-2 border-b border-border-default px-3 focus-within:ring-1 focus-within:ring-inset focus-within:ring-focus">
         <span className="shrink-0 text-ink-2">
           <SearchIcon />
         </span>
@@ -260,7 +267,7 @@ export function InstalledModelPicker({
           placeholder="Find model…"
           aria-label={`Find installed ${label} model`}
           autoComplete="off"
-          className="h-11 min-w-0 flex-1 border-0 bg-transparent px-0 text-sm text-ink outline-none placeholder:text-ink-2 focus-visible:!outline-none"
+          className="h-11 min-w-0 flex-1 border-0 bg-transparent px-0 text-sm text-text-primary outline-none placeholder:text-text-tertiary focus-visible:!outline-none"
         />
       </div>
 
@@ -282,9 +289,12 @@ export function InstalledModelPicker({
                     chooseModel(model);
                   }
                 }}
-                className="app-model-picker__option flex min-h-10 w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-paper hover:text-ink focus-visible:bg-paper"
+                className="app-model-picker__option flex min-h-12 w-full min-w-0 items-center gap-3 rounded-md px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover"
               >
-                <span className="min-w-0 flex-1 truncate">{shortModelLabel(model)}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm text-text-primary">{shortModelLabel(model)}</span>
+                  <span className="mt-0.5 block truncate font-mono text-[11px] leading-4 text-text-tertiary">{modelMeta(model, kind)}</span>
+                </span>
                 {selected && (
                   <span className="shrink-0 text-ink-2">
                     <CheckIcon />
@@ -300,7 +310,7 @@ export function InstalledModelPicker({
         )}
       </div>
 
-      <div className="flex items-center justify-between gap-3 border-t border-rule px-3 py-2.5">
+      <div className="flex items-center justify-between gap-3 border-t border-border-default px-3 py-2.5">
         <span className="mono-label">{installedModels.length} installed</span>
         <ManageModelsLink compact />
       </div>
@@ -318,17 +328,13 @@ export function InstalledModelPicker({
           loading models…
         </div>
       ) : loadError ? (
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <p role="alert" className="min-h-11 min-w-0 flex-1 rounded-full border border-accent-ink/40 px-4 py-2.5 text-sm text-accent-ink">
-            {loadError}
-          </p>
+        <div className="flex min-w-0 flex-col gap-2">
+          <InlineNotice tone="danger">{loadError}</InlineNotice>
           <ManageModelsLink />
         </div>
       ) : installedModels.length === 0 ? (
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <p role="status" className="min-h-11 min-w-0 flex-1 rounded-full border border-rule px-4 py-2.5 text-sm text-ink-2">
-            {resolvedEmptyMessage}
-          </p>
+        <div className="flex min-w-0 flex-col gap-2">
+          <InlineNotice>{resolvedEmptyMessage}</InlineNotice>
           <ManageModelsLink />
         </div>
       ) : (
@@ -352,7 +358,7 @@ export function InstalledModelPicker({
               }
             }}
             title={selectedModel?.label}
-            className={`app-model-picker__trigger flex min-w-0 w-full items-center justify-between gap-2 border text-left text-ink transition-[background-color,border-color,box-shadow] duration-[var(--dur-short)] ease-[var(--ease-out)] hover:bg-paper-2/80 focus-visible:outline-2 focus-visible:outline-accent-ink focus-visible:outline-offset-2 ${compact ? "min-h-9 rounded-xl border-transparent bg-transparent px-2 py-1 text-[13px]" : "min-h-11 rounded-full border-transparent bg-paper-2 px-3.5 py-2 text-sm"} ${open ? "border-ink bg-paper shadow-sm" : ""}`}
+            className={`app-model-picker__trigger flex min-w-0 w-full items-center justify-between gap-2 border text-left text-text-primary transition-[background-color,border-color] focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2 ${compact ? "min-h-9 border-transparent bg-transparent px-2 py-1 text-[13px]" : "min-h-10 px-3 py-2 text-sm"} ${open ? "border-focus bg-surface-hover" : ""}`}
           >
             <span className="min-w-0 flex-1 truncate">
               {selectedModel ? shortModelLabel(selectedModel) : `choose a ${label} model`}
@@ -367,7 +373,7 @@ export function InstalledModelPicker({
             role={selectionError || selectedUnavailable ? "alert" : updating ? "status" : undefined}
             className={
               visibleStatus
-                ? `min-h-5 min-w-0 text-[13px] leading-5 ${selectionError || selectedUnavailable ? "text-accent-ink" : "text-ink-2"}`
+                ? `min-h-5 min-w-0 text-[12px] leading-5 ${selectionError || selectedUnavailable ? "text-danger" : "text-text-secondary"}`
                 : "sr-only"
             }
           >

@@ -128,8 +128,8 @@ export function ChatSessionItem({
     <div
       ref={itemRef}
       className={
-        "group overflow-hidden rounded-lg border transition-colors " +
-        (active ? "border-rule bg-paper-2 text-ink" : "border-transparent text-ink-2 hover:bg-paper-2/60")
+        "group overflow-hidden rounded-md border transition-colors " +
+        (active ? "border-border-strong bg-surface-selected text-text-primary" : "border-transparent text-text-secondary hover:bg-surface-hover")
       }
     >
       <div className="flex min-w-0 items-stretch gap-0.5">
@@ -193,7 +193,7 @@ export function ChatSessionItem({
             >
               <span className="flex min-w-0 items-center gap-1.5">
                 {session.pinned && (
-                  <span className="shrink-0 text-accent-ink" title="Pinned conversation">
+                  <span className="shrink-0 text-accent" title="Pinned conversation">
                     <PinIcon filled />
                   </span>
                 )}
@@ -231,7 +231,7 @@ export function ChatSessionItem({
           id={`session-actions-${session.id}`}
           role="group"
           aria-label={`Conversation actions for ${session.title}`}
-          className="grid grid-cols-3 gap-1 border-t border-rule p-1.5"
+            className="grid grid-cols-3 gap-1 border-t border-border-default p-1.5"
         >
           <button
             type="button"
@@ -265,7 +265,7 @@ export function ChatSessionItem({
               setMenuOpen(false);
               onDelete();
             }}
-            className="inline-flex min-h-11 min-w-0 items-center justify-center rounded-md px-2 text-xs font-medium text-accent-ink hover:bg-paper disabled:opacity-40"
+            className="inline-flex min-h-11 min-w-0 items-center justify-center rounded-md px-2 text-xs font-medium text-danger hover:bg-surface-hover disabled:opacity-40"
           >
             Delete
           </button>
