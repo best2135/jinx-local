@@ -552,6 +552,18 @@ textarea.field-control {
   backdrop-filter: blur(12px);
 }
 
+.settings-section {
+  overflow: hidden;
+  border: 1px solid var(--jinx-border-default);
+  border-radius: var(--radius-panel);
+  background: var(--jinx-surface);
+}
+
+.settings-section__header {
+  padding: 1.25rem 1.25rem 1rem;
+  border-bottom: 1px solid var(--jinx-border-subtle);
+}
+
 .chat-workspace {
   min-height: min(820px, calc(100dvh - 3.5rem));
 }
