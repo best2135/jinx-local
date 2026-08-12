@@ -128,9 +128,9 @@ function PairedDevicesSection() {
       <section id="devices" className="settings-section scroll-mt-16">
         <div className="settings-section__header flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="mono-label">Devices</p>
-            <h2 className="section-title mt-1">Connect a phone</h2>
-            <p className="mt-1 max-w-2xl text-sm leading-relaxed text-text-secondary">
+            <p className="settings-section__index">03</p>
+            <h2 className="section-title mt-2">Devices</h2>
+            <p className="mt-1 max-w-2xl text-sm text-text-secondary">
               Use the Jinx mobile app as a remote control. Your phone talks to this computer; the models stay here.
             </p>
           </div>
@@ -139,7 +139,7 @@ function PairedDevicesSection() {
           </Badge>
         </div>
 
-        <div className="flex flex-col gap-5 p-5 sm:p-6">
+        <div className="settings-section__body flex flex-col gap-5">
 
           {!pairing && (
             <button
@@ -156,7 +156,7 @@ function PairedDevicesSection() {
             <div
               role="status"
               aria-live="polite"
-              className="flex max-w-full flex-col items-center gap-3 self-start rounded-lg border border-border-strong bg-surface-raised p-4"
+              className="flex max-w-full flex-col items-center gap-3 self-start rounded-md border border-border-strong bg-surface-raised p-4"
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
@@ -437,7 +437,7 @@ function ChatModelSection({
           type="button"
           disabled={disabled || pulling || anotherDownloadRunning || !tag.trim()}
           onClick={() => void models.start("chat", tag.trim())}
-          className="btn btn--sm"
+          className="btn btn--secondary btn--sm"
         >
           {pulling ? "Pulling…" : "Pull"}
         </button>
@@ -613,35 +613,43 @@ export function SettingsClient({
   }
 
   return (
-    <div className="app-page app-route--settings mx-auto flex w-full max-w-[880px] shrink-0 flex-col gap-8 px-4 py-6 sm:px-7 sm:py-8">
-      <PageHeader>
-        <div className="max-w-2xl">
-          <h1 className="page-title">Settings</h1>
-          <p className="mt-1 max-w-xl text-sm leading-relaxed text-text-secondary">
-            Configure your assistant, local models, and paired devices.
-          </p>
+    <div className="app-page app-route--settings settings-workspace w-full shrink-0 px-4 py-5 sm:px-6 sm:py-6">
+      <aside className="settings-sidebar" aria-label="Settings navigation">
+        <div>
+          <p className="settings-kicker">Jinx / Configuration</p>
+          <h1 className="settings-title">Settings</h1>
+          <p className="settings-intro">Tune the local workspace without changing how your models or data are stored.</p>
         </div>
-        <Badge>Stored locally</Badge>
-      </PageHeader>
 
-      <p className="sr-only" role="status" aria-live="polite">{saved ? "All changes saved." : pending ? "Saving changes." : ""}</p>
+        <nav aria-label="Settings sections" className="app-settings-nav">
+          <a href="#assistant"><span>01</span>Assistant</a>
+          <a href="#models"><span>02</span>Models</a>
+          <a href="#devices"><span>03</span>Devices</a>
+        </nav>
 
-      <nav aria-label="Settings sections" className="app-settings-nav -mx-2 flex flex-wrap gap-1 border-b border-border-default px-2 pb-2">
-        <a href="#assistant" className="inline-flex items-center rounded-md px-3 text-sm font-medium text-text-secondary hover:text-text-primary">
-          Assistant
-        </a>
-        <a href="#models" className="inline-flex items-center rounded-md px-3 text-sm font-medium text-text-secondary hover:text-text-primary">
-          Models
-        </a>
-        <a href="#devices" className="inline-flex items-center rounded-md px-3 text-sm font-medium text-text-secondary hover:text-text-primary">
-          Devices
-        </a>
-      </nav>
+        <div className="settings-sidebar__status">
+          <span className="status-dot" data-tone={settingsAvailable ? "success" : "danger"} />
+          <span>{settingsAvailable ? "Configuration available" : "Configuration offline"}</span>
+        </div>
+      </aside>
 
-      <div className="min-w-0">
+      <div className="settings-content min-w-0">
+        <PageHeader className="settings-page-header">
+          <div className="max-w-2xl">
+            <p className="settings-kicker">Local workspace</p>
+            <h2 className="page-title">Control center</h2>
+            <p className="mt-1 max-w-xl text-sm text-text-secondary">
+              Assistant behavior, installed models, and trusted devices in one place.
+            </p>
+          </div>
+          <Badge>On this machine</Badge>
+        </PageHeader>
+
+        <p className="sr-only" role="status" aria-live="polite">{saved ? "All changes saved." : pending ? "Saving changes." : ""}</p>
+
         <form
           name="assistant-settings"
-          className="min-w-0 flex flex-col gap-10"
+          className="min-w-0 flex flex-col"
           onSubmit={(event) => {
             event.preventDefault();
             setSaved(false);
@@ -650,23 +658,23 @@ export function SettingsClient({
         >
           <section id="assistant" className="settings-section scroll-mt-16">
             <div className="settings-section__header">
-              <p className="mono-label">Assistant</p>
-              <h2 className="section-title mt-1">Identity and behavior</h2>
-              <p className="mt-1 max-w-2xl text-sm leading-relaxed text-text-secondary">
+              <p className="settings-section__index">01</p>
+              <h2 className="section-title mt-2">Assistant</h2>
+              <p className="mt-1 max-w-2xl text-sm text-text-secondary">
                 Set the name shown in chat. Behavior instructions are optional.
               </p>
             </div>
 
             {!settingsAvailable && (
-              <InlineNotice tone="danger" className="mx-5 mt-5 sm:mx-6">
+              <InlineNotice tone="danger" className="mx-4 mt-4 sm:mx-5">
                 Couldn&rsquo;t load saved settings. Check that the local API is running, then refresh this page. Editing is
                 disabled so blank fallback values cannot overwrite your configuration.
               </InlineNotice>
             )}
 
-            <fieldset disabled={!settingsAvailable} className="flex flex-col gap-5 p-5 disabled:opacity-60 sm:p-6">
-              <div className="grid gap-5 sm:grid-cols-2">
-                <div>
+            <fieldset disabled={!settingsAvailable} className="settings-section__body flex flex-col disabled:opacity-60">
+              <div className="settings-row-grid">
+                <div className="settings-field-block">
                   <label htmlFor="assistant-name" className="field-label">
                     Assistant name
                   </label>
@@ -689,7 +697,7 @@ export function SettingsClient({
                   />
                 </div>
 
-                <div>
+                <div className="settings-field-block">
                   <label htmlFor="assistant-tagline" className="field-label">
                     Character tagline
                   </label>
@@ -716,13 +724,13 @@ export function SettingsClient({
               <details
                 open={advancedOpen}
                 onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
-                className="disclosure pt-1"
+                className="disclosure settings-disclosure"
               >
                 <summary className="flex flex-wrap font-display text-sm font-semibold">
                   <span>
                     Advanced behavior <span className="font-normal text-text-secondary">(optional)</span>
                   </span>
-                  <Badge>{systemPrompt.trim() || hfToken.trim() ? "Configured" : "Not set"}</Badge>
+                  <Badge>{systemPrompt.trim() || hfToken.trim() ? "Configured" : "Optional"}</Badge>
                 </summary>
 
                 <div className="mt-5 flex flex-col gap-5">
@@ -788,15 +796,15 @@ export function SettingsClient({
 
           <section id="models" className="settings-section scroll-mt-16">
             <div className="settings-section__header">
-              <p className="mono-label">Models</p>
-              <h2 className="section-title mt-1">Local model library</h2>
-              <p className="mt-1 max-w-2xl text-sm leading-relaxed text-text-secondary">
+              <p className="settings-section__index">02</p>
+              <h2 className="section-title mt-2">Models</h2>
+              <p className="mt-1 max-w-2xl text-sm text-text-secondary">
                 Choose a default chat model. Image and video models can be added when you need them.
               </p>
             </div>
 
-            <div className="flex flex-col gap-4 p-5 sm:p-6">
-              <div className="border-b border-border-subtle pb-6">
+            <div className="settings-section__body flex flex-col">
+              <div className="settings-model-default border-b border-border-subtle pb-6">
                 <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h3 id="chat-model-heading" className="font-display text-[15px] font-semibold">
@@ -823,11 +831,11 @@ export function SettingsClient({
               <details
                 open={imageModelsOpen}
                 onToggle={(event) => setImageModelsOpen(event.currentTarget.open)}
-                className="disclosure"
+                className="disclosure settings-disclosure"
               >
                 <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3">
                   <span>
-                    <span className="block font-display text-base font-semibold">Image models</span>
+                    <span className="block font-display text-[15px] font-semibold">Image models</span>
                     <span className="mt-1 block text-sm text-text-secondary">Optional models for image generation.</span>
                   </span>
                   <Badge>{installedModelLabel(imageModels, imageModelsAvailable)}</Badge>
@@ -859,11 +867,11 @@ export function SettingsClient({
               <details
                 open={videoModelsOpen}
                 onToggle={(event) => setVideoModelsOpen(event.currentTarget.open)}
-                className="disclosure"
+                className="disclosure settings-disclosure"
               >
                 <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3">
                   <span>
-                    <span className="block font-display text-base font-semibold">Video models</span>
+                    <span className="block font-display text-[15px] font-semibold">Video models</span>
                     <span className="mt-1 block text-sm text-text-secondary">Optional models for video generation.</span>
                   </span>
                   <Badge>{installedModelLabel(videoModels, videoModelsAvailable)}</Badge>
@@ -895,7 +903,7 @@ export function SettingsClient({
           </section>
 
           {(isDirty || pending || error) && (
-            <div className="app-settings-savebar sticky bottom-4 z-20 flex flex-col gap-3 rounded-xl border border-border-strong p-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="app-settings-savebar sticky bottom-4 z-20 flex flex-col gap-3 rounded-md border border-border-strong p-3 sm:flex-row sm:items-center sm:justify-between">
               <div aria-live="polite" className="min-w-0 text-sm text-text-secondary">
                 {error ? (
                   <p role="alert" className="text-danger">
@@ -913,9 +921,9 @@ export function SettingsClient({
             </div>
           )}
         </form>
-      </div>
 
-      <PairedDevicesSection />
+        <PairedDevicesSection />
+      </div>
     </div>
   );
 }

@@ -1,101 +1,90 @@
-# Jinx UI contract
+# Jinx interface system
 
-Jinx is not managed by Hallmark and does not use Hallmark, Coral, or a copied
-product theme. Its visual source of truth is the semantic token layer in
-`src/app/styles/tokens.css` and the interaction contract below.
+The reference bundle supplied for this project is the visual authority:
+`DESIGN.md`, `tokens.json`, `variables.css`, and `theme.css`. Jinx adapts that
+system to a local AI workspace while preserving its own product flows and code.
+No Linear source, assets, or component markup are copied.
 
-## Direction: local instrument
+## Direction: midnight precision
 
-Jinx is a dark-first local AI workspace. It should feel like a precise
-workstation: near-black canvas, restrained layered surfaces, readable output,
-compact controls, hairline structure, and technical detail only where it helps
-the task. Conversation and generated media provide the visual character.
-
-The Refero Linear reference informs density, hierarchy, and restraint. It does
-not supply Jinx branding, layouts, typography, component markup, lime color, or
-product imagery. Open WebUI remains an interaction reference only. Jinx keeps
-its own Next.js presentation and local Ollama, ComfyUI, SQLite, archive, model,
-pairing, and device behavior.
+Jinx should feel like a compact technical instrument: black canvas, quiet
+layered surfaces, crisp hairlines, restrained type, dense but readable controls,
+and one unmistakable action per view. Hierarchy comes from alignment, spacing,
+contrast, and content—not nested cards, decorative backgrounds, or oversized
+marketing typography.
 
 ## Foundations
 
-- Dark is the primary presentation, with a complete light mapping.
-- Geist Sans is the only interface/prose family. Geist Mono is reserved for
-  model tags, sources, timestamps, job state, device detail, and shortcuts.
-- Sentence case is normal. Uppercase mono is reserved for genuine system
-  metadata, not section decoration.
-- Colors are semantic: canvas, layered surfaces, four border strengths,
-  primary/secondary/tertiary text, focus/accent, and distinct info, success,
-  warning, and danger states.
-- Blue-grey is for focus, links, selection detail, and information. It is not
-  an error color or a decorative brand wash.
-- Spacing uses a 4px base. Radii are 2px, 6px, 8px, 12px, and full only.
-- Regular content does not float. Shadows belong only to menus, drawers, and
-  dialogs. Persistent controls never jump or scale on hover.
-- Motion lasts 120–180ms and is limited to opacity or 2–4px entry movement.
-  `prefers-reduced-motion` is mandatory.
+- Dark is the default. Its canonical palette is `#08090a` (canvas), `#0f1011`
+  (persistent chrome), `#161718` (editable/elevated surfaces), `#23252a`
+  (hairlines and hover), and `#383b3f` (strong boundaries).
+- Text uses `#ffffff`, `#d0d6e0`, `#8a8f98`, and `#62666d` by hierarchy.
+- Acid lime `#e4f222` is limited to the active indicator, focus, and the single
+  primary action. It is never a decorative wash or generic status color.
+- Status colors are separate: green `#27a644`, red `#eb5757`, and teal
+  `#02b8cc`. A complete neutral light mapping remains available.
+- Inter Variable is the interface and prose family. JetBrains Mono is the
+  Berkeley Mono substitute for model tags, sources, timestamps, job state,
+  device details, shortcuts, and compact system labels.
+- Interface weights are 400, 510, and 590. Do not introduce 700+ weights.
+- Spacing follows a 4px base: 4, 8, 12, 16, 20, 24, 32, 40, 48.
+- Radii are 2px for detail, 4px for badges, 6px for controls/fields, 12px for
+  bounded panels, and full only for actual pills/circles.
+- Ordinary content has no drop shadow. Floating menus and dialogs use the two
+  defined elevation tokens. Persistent controls do not translate or scale on
+  hover.
+- Motion is 120–180ms opacity or 2–4px surface movement and always respects
+  `prefers-reduced-motion`.
 
-## Surface hierarchy
+## Structure
 
-- The canvas carries ordinary page content without an enclosing card.
-- `surface` bounds persistent workspaces such as Chat and generation.
-- `surface-subtle` identifies editable or interactive regions.
-- `surface-raised` is limited to floating menus, drawers, sticky dirty state,
-  and dialogs.
-- Large regions get one boundary. Internal hierarchy uses spacing and 1px
-  separators rather than nested cards.
-- Selected state combines a surface change with an edge or marker and never
-  depends on color alone.
+- Desktop uses a compact, labelled workspace sidebar instead of an icon-only
+  rail. The 44px route bar holds route context, local-runtime status, and theme.
+- Page layouts are route-specific. Settings uses a local index and a divided
+  configuration canvas; Chat gives most of the frame to conversation; Image and
+  Video use a control column and dominant media stage.
+- Regions use one boundary. Internal hierarchy uses hairlines, alignment, and
+  whitespace—not cards nested inside cards.
+- Below 768px the desktop sidebar is replaced by the horizontal route strip.
+  Settings navigation becomes horizontal and Chat sessions remain a drawer.
 
 ## Typography and controls
 
-- Homepage display: 40–52px / 1.02, weight 600.
-- Page title: 28/34, weight 600. Section title: 20/26, weight 600.
-- Component title: 15/20, weight 600. Body: 14/21. Reply body: 15/24.
-- Labels and captions: 12px. Technical metadata: 11/16 mono.
-- Assistant prose targets 70–76 characters per line.
-- Compact inline controls are 32px only inside a 44px row; desktop controls
-  are 36px, fields and primary actions 40px, and standalone targets 44px.
-- One task has one high-emphasis action. Primary actions use neutral contrast,
-  not a loud accent color.
-- Status and validation text must appear in reading order near its control.
-  Never wedge an error pill beside a model trigger.
+- Page display: up to 48px, 590 weight, tight tracking. Work-view title: 24px.
+  Section title: 20px. Component title: 15px. Body: 14–15px.
+- Labels are sentence case. Uppercase mono is reserved for true system indices
+  and metadata such as `01`, `LOCAL`, a job state, or a model source.
+- Inputs use the Obsidian editable surface, 1px boundary, 6px radius, and a
+  clear focus state. Validation appears in reading order near the field.
+- Primary buttons use acid lime with black text. Secondary controls remain
+  neutral. A view must not present several equal primary actions.
+- Standalone targets remain at least 44px. Compact 32–36px controls are allowed
+  only within a larger reachable row or desktop toolbar.
 
-## Shell and responsive behavior
+## Route contracts
 
-- Desktop navigation is a 56px rail. The route bar is 44px and shows current
-  context, one quiet local-state indicator, and theme control.
-- Below 768px the rail is replaced by the horizontally scrollable route strip.
-- Below 1024px the Chat session list is a drawer so conversation stays primary.
-- Each route owns its density and scroll region. Do not use a universal centered
-  card layout or reintroduce a footer that reduces workbench height.
-- Preserve pre-paint theme initialization and `suppressHydrationWarning`.
+- **Chat:** assistant output is primarily unboxed reading content; user messages
+  are compact. Code, media, and tool output may be bounded. Composer is one
+  joined surface with status above its toolbar.
+- **Image / Video:** one workbench boundary, one control column, one divider,
+  one dominant stage. Generation state must survive navigation.
+- **Archive:** media supplies the visual weight. Preview, download, and delete
+  work with keyboard, touch, and screen readers.
+- **Settings:** desktop uses a left page index plus a divided control center.
+  Assistant, Models, and Devices are flat sections. Pairing expands inline and
+  the sticky save surface appears only while dirty, saving, or failed.
+- **Homepage:** concise orientation and direct entry to the workspaces; it does
+  not become a generic marketing template.
 
-## Route patterns
+## Engineering guardrails
 
-- Chat: compact right-aligned user bubbles; assistant replies are unboxed,
-  readable output. Code, media, and tool output receive their own bounded
-  surfaces. Composer is one joined surface with a full-width status row.
-- Image and Video: one workbench boundary, a 320–360px control column, one
-  separator, and a dominant media stage. Narrow screens stack controls above a
-  useful-height stage.
-- Archive: generated media carries the hierarchy. Empty state sits on canvas;
-  preview, download, and delete stay keyboard and touch accessible.
-- Settings: one readable column of Assistant, Models, and Devices. No tutorial
-  steps, quick-start sidebar, or repeated privacy slogans. Sticky save appears
-  only when dirty, saving, or errored. Pairing expands inline.
-- Homepage: concise orientation and direct task entry; display type is capped at
-  52px and decorative marketing illustrations are not invented.
+The visual system must never rewrite API contracts, FastAPI routes, persistence,
+Ollama/ComfyUI workflows, session behavior, pairing, archive behavior, or
+navigation-persistent generation state. Preserve native dialog behavior,
+keyboard semantics, focus restoration, theme persistence, and reduced motion.
 
-## Engineering constraints
-
-The redesign is presentation-only. Preserve all API routes, contracts,
-business handlers, persistence, model workflows, navigation-persistent
-generation state, pairing, theme persistence, dialog behavior, focus
-restoration, keyboard semantics, and reduced-motion behavior.
-
-Shared primitives are created only for multiple real consumers. Do not add a
-generic Card replacement or a new UI dependency. Keep global styles split by
-responsibility under `src/app/styles/`; feature-specific layout stays with its
-component utilities. The development design-system harness is excluded from
-production navigation and resolves to not-found in production.
+Tokens live in `src/app/styles/tokens.css`; shared primitives live in
+`src/app/styles/primitives.css` and `src/components/ui/`. Feature-specific
+layout remains close to its component. Do not create page-specific override
+stacks, reintroduce a generic Card abstraction, or add a UI dependency without
+a demonstrated recurring need.

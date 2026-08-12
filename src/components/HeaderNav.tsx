@@ -17,7 +17,7 @@ export function HeaderNav() {
   return (
     <nav
       aria-label="Primary"
-      className="app-nav flex min-w-0 items-center gap-0.5 overflow-x-auto border-l border-border-default pl-2 md:hidden"
+      className="app-nav flex min-w-0 items-center gap-0.5 overflow-x-auto border-l border-border-default pl-2 xl:hidden"
     >
       {LINKS.map((l) => {
         const active = pathname === l.href || pathname.startsWith(`${l.href}/`);

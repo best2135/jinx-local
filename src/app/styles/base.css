@@ -23,6 +23,7 @@ body {
   font-family: var(--jinx-font-body);
   font-size: 14px;
   line-height: 1.5;
+  font-feature-settings: "cv01", "ss03", "zero";
   text-rendering: optimizeLegibility;
 }
 
@@ -45,8 +46,8 @@ body {
 }
 
 ::selection {
-  color: var(--jinx-surface);
-  background: var(--jinx-text-primary);
+  color: var(--jinx-primary-action-ink);
+  background: var(--jinx-primary-action);
 }
 
 :focus-visible {

@@ -1,23 +1,26 @@
 :root {
-  --jinx-canvas: oklch(97.8% 0.003 255);
-  --jinx-surface: oklch(100% 0 0);
-  --jinx-surface-subtle: oklch(95.8% 0.004 255);
-  --jinx-surface-raised: oklch(99% 0.003 255);
-  --jinx-surface-hover: oklch(93.5% 0.006 255);
-  --jinx-surface-selected: oklch(91.5% 0.018 255);
-  --jinx-text-primary: oklch(20% 0.004 255);
-  --jinx-text-secondary: oklch(43% 0.008 255);
-  --jinx-text-tertiary: oklch(56% 0.008 255);
-  --jinx-text-disabled: oklch(68% 0.006 255);
-  --jinx-border-subtle: oklch(92.5% 0.004 255);
-  --jinx-border-default: oklch(87.5% 0.006 255);
-  --jinx-border-strong: oklch(74% 0.008 255);
-  --jinx-accent: oklch(48% 0.09 250);
-  --jinx-focus: oklch(48% 0.09 250);
-  --jinx-info: oklch(48% 0.09 250);
-  --jinx-success: oklch(45% 0.10 150);
-  --jinx-warning: oklch(50% 0.10 80);
-  --jinx-danger: oklch(50% 0.14 25);
+  --jinx-canvas: #f7f7f5;
+  --jinx-surface: #ffffff;
+  --jinx-surface-subtle: #f0f0ed;
+  --jinx-surface-raised: #ffffff;
+  --jinx-surface-hover: #e8e8e4;
+  --jinx-surface-selected: #ecefcf;
+  --jinx-text-primary: #171817;
+  --jinx-text-secondary: #4d504f;
+  --jinx-text-tertiary: #747873;
+  --jinx-text-disabled: #a2a59f;
+  --jinx-border-subtle: #e7e7e3;
+  --jinx-border-default: #d8d9d4;
+  --jinx-border-strong: #b8bbb4;
+  --jinx-accent: #687000;
+  --jinx-focus: #687000;
+  --jinx-info: #037f8d;
+  --jinx-success: #197c34;
+  --jinx-warning: #956813;
+  --jinx-danger: #c43f3f;
+  --jinx-primary-action: #d7e315;
+  --jinx-primary-action-hover: #c8d30f;
+  --jinx-primary-action-ink: #08090a;
 
   --jinx-info-soft: color-mix(in oklch, var(--jinx-info) 9%, var(--jinx-surface));
   --jinx-success-soft: color-mix(in oklch, var(--jinx-success) 9%, var(--jinx-surface));
@@ -28,13 +31,13 @@
   --jinx-warning-border: color-mix(in oklch, var(--jinx-warning) 30%, var(--jinx-border-default));
   --jinx-danger-border: color-mix(in oklch, var(--jinx-danger) 30%, var(--jinx-border-default));
 
-  --jinx-font-display: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --jinx-font-body: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --jinx-font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --jinx-font-display: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --jinx-font-body: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --jinx-font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   --radius-detail: 2px;
   --radius-control: 6px;
-  --radius-field: 8px;
+  --radius-field: 6px;
   --radius-panel: 12px;
   --radius-full: 999px;
   --control-compact: 2rem;
@@ -42,8 +45,8 @@
   --control-field: 2.5rem;
   --target-min: 2.75rem;
 
-  --shadow-floating: 0 14px 36px oklch(0% 0 0 / 0.18), 0 2px 8px oklch(0% 0 0 / 0.12);
-  --shadow-modal: 0 24px 80px oklch(0% 0 0 / 0.28);
+  --shadow-floating: 0 4px 32px rgb(8 9 10 / 0.28), 0 0 0 1px rgb(0 0 0 / 0.08);
+  --shadow-modal: 0 12px 56px rgb(8 9 10 / 0.36), 0 0 0 1px rgb(0 0 0 / 0.1);
   --duration-fast: 120ms;
   --duration-normal: 170ms;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -56,25 +59,28 @@
 }
 
 :root[data-theme="dark"] {
-  --jinx-canvas: oklch(10.5% 0.006 255);
-  --jinx-surface: oklch(13.5% 0.006 255);
-  --jinx-surface-subtle: oklch(16.5% 0.007 255);
-  --jinx-surface-raised: oklch(19.5% 0.008 255);
-  --jinx-surface-hover: oklch(22.5% 0.009 255);
-  --jinx-surface-selected: oklch(24% 0.018 255);
-  --jinx-text-primary: oklch(96% 0 0);
-  --jinx-text-secondary: oklch(74% 0.006 255);
-  --jinx-text-tertiary: oklch(58% 0.006 255);
-  --jinx-text-disabled: oklch(43% 0.005 255);
-  --jinx-border-subtle: oklch(20% 0.007 255);
-  --jinx-border-default: oklch(26% 0.008 255);
-  --jinx-border-strong: oklch(39% 0.009 255);
-  --jinx-accent: oklch(73% 0.07 250);
-  --jinx-focus: oklch(73% 0.07 250);
-  --jinx-info: oklch(73% 0.07 250);
-  --jinx-success: oklch(72% 0.11 150);
-  --jinx-warning: oklch(78% 0.10 80);
-  --jinx-danger: oklch(72% 0.13 25);
+  --jinx-canvas: #08090a;
+  --jinx-surface: #0f1011;
+  --jinx-surface-subtle: #161718;
+  --jinx-surface-raised: #161718;
+  --jinx-surface-hover: #23252a;
+  --jinx-surface-selected: #25291d;
+  --jinx-text-primary: #ffffff;
+  --jinx-text-secondary: #d0d6e0;
+  --jinx-text-tertiary: #8a8f98;
+  --jinx-text-disabled: #62666d;
+  --jinx-border-subtle: #1a1b1d;
+  --jinx-border-default: #23252a;
+  --jinx-border-strong: #383b3f;
+  --jinx-accent: #e4f222;
+  --jinx-focus: #e4f222;
+  --jinx-info: #02b8cc;
+  --jinx-success: #27a644;
+  --jinx-warning: #d9a52b;
+  --jinx-danger: #eb5757;
+  --jinx-primary-action: #e4f222;
+  --jinx-primary-action-hover: #f0fb4a;
+  --jinx-primary-action-ink: #08090a;
   color-scheme: dark;
 }
 
@@ -102,8 +108,13 @@
   --color-success: var(--jinx-success);
   --color-warning: var(--jinx-warning);
   --color-danger: var(--jinx-danger);
+  --color-primary-action: var(--jinx-primary-action);
+  --color-primary-action-ink: var(--jinx-primary-action-ink);
 
   --font-sans: var(--jinx-font-body);
   --font-display: var(--jinx-font-display);
   --font-mono: var(--jinx-font-mono);
+  --font-weight-medium: 510;
+  --font-weight-semibold: 590;
+  --font-weight-bold: 590;
 }

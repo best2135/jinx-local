@@ -90,18 +90,23 @@ export function AppRail() {
   const pathname = usePathname();
 
   return (
-    <aside className="app-rail hidden w-14 shrink-0 flex-col border-r border-border-default md:flex" aria-label="Workspace navigation">
-      <div className="flex h-11 items-center justify-center border-b border-border-default">
+    <aside className="app-rail hidden w-[216px] shrink-0 flex-col border-r border-border-default xl:flex" aria-label="Workspace navigation">
+      <div className="flex h-14 items-center border-b border-border-default px-3">
         <Link
           href="/"
           aria-label="Jinx AI home"
-          className="grid h-9 w-9 place-items-center rounded-md text-text-primary transition-colors hover:bg-surface-hover"
+          className="app-rail__brand flex min-h-10 w-full items-center gap-2.5 rounded-md px-2 text-text-primary"
         >
-          <Logomark size={19} />
+          <span className="app-rail__mark grid size-7 place-items-center rounded-md">
+            <Logomark size={15} />
+          </span>
+          <span className="text-[14px] font-semibold tracking-[-0.02em]">jinx</span>
+          <span className="ml-auto font-mono text-[9px] tracking-[0.08em] text-text-tertiary">LOCAL</span>
         </Link>
       </div>
 
-      <nav className="flex flex-1 flex-col items-center gap-1 px-2 py-3" aria-label="Primary">
+      <nav className="flex flex-1 flex-col gap-0.5 px-2 py-3" aria-label="Primary">
+        <p className="app-rail__label px-2 pb-1 pt-1">Workspace</p>
         {NAV_ITEMS.map(({ href, label, Icon }) => {
           const active = isActivePath(pathname, href);
           return (
@@ -112,26 +117,26 @@ export function AppRail() {
               aria-label={label}
               aria-current={active ? "page" : undefined}
               data-active={active ? "true" : "false"}
-              className="app-rail__link group relative grid h-10 w-10 place-items-center text-text-secondary"
+              className="app-rail__link group relative flex min-h-9 w-full items-center gap-2.5 px-2 text-text-secondary"
             >
               <Icon />
-              <span className="sr-only">{label}</span>
+              <span className="truncate text-[13px] font-medium">{label}</span>
             </Link>
           );
         })}
       </nav>
 
-      <div className="flex flex-col items-center border-t border-border-default px-2 py-2">
+      <div className="flex flex-col border-t border-border-default px-2 py-2">
         <Link
           href="/settings"
           title="Settings"
           aria-label="Settings"
           aria-current={isActivePath(pathname, "/settings") ? "page" : undefined}
           data-active={isActivePath(pathname, "/settings") ? "true" : "false"}
-          className="app-rail__link group relative grid h-10 w-10 place-items-center text-text-secondary"
+          className="app-rail__link group relative flex min-h-9 w-full items-center gap-2.5 px-2 text-text-secondary"
         >
           <SettingsIcon />
-          <span className="sr-only">Settings</span>
+          <span className="truncate text-[13px] font-medium">Settings</span>
         </Link>
       </div>
     </aside>

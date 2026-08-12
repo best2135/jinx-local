@@ -15,5 +15,5 @@ export function HeaderRouteContext() {
   const pathname = usePathname();
   const root = pathname === "/" ? "/" : `/${pathname.split("/").filter(Boolean)[0] ?? ""}`;
 
-  return <span className="app-header__route hidden md:block">{ROUTE_LABELS[root] ?? "Jinx"}</span>;
+  return <span className="app-header__route hidden xl:block">{ROUTE_LABELS[root] ?? "Jinx"}</span>;
 }

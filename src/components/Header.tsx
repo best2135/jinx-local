@@ -8,11 +8,11 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 export function Header() {
   return (
     <header className="app-header shrink-0 border-b border-border-default">
-      <div className="flex h-11 w-full items-center gap-3 px-3 sm:px-5">
+      <div className="flex h-11 w-full items-center gap-3 px-3 sm:px-4">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <Link
             href="/"
-            className="app-wordmark group -ml-1 flex min-h-10 shrink-0 items-center gap-2 rounded-md px-1 md:hidden"
+            className="app-wordmark group -ml-1 flex min-h-10 shrink-0 items-center gap-2 rounded-md px-1 xl:hidden"
             aria-label="Jinx AI home"
           >
             <span className="app-wordmark__badge grid h-8 w-8 shrink-0 place-items-center rounded-md transition-colors">
@@ -31,7 +31,7 @@ export function Header() {
         <div className="flex shrink-0 items-center gap-3">
           <span className="app-header__mode hidden items-center gap-2 sm:inline-flex" title="Inference stays on this computer">
             <span aria-hidden className="app-header__mode-dot" />
-            Local
+            Local runtime
           </span>
           <ThemeToggle />
         </div>
