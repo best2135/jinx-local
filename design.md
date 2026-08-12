@@ -19,8 +19,9 @@ marketing typography.
   (persistent chrome), `#161718` (editable/elevated surfaces), `#23252a`
   (hairlines and hover), and `#383b3f` (strong boundaries).
 - Text uses `#ffffff`, `#d0d6e0`, `#8a8f98`, and `#62666d` by hierarchy.
-- Acid lime `#e4f222` is limited to the active indicator, focus, and the single
-  primary action. It is never a decorative wash or generic status color.
+- Electric periwinkle `#9ca7ff` is limited to the active indicator, focus, and
+  the single primary action. It is never a decorative wash or generic status
+  color.
 - Status colors are separate: green `#27a644`, red `#eb5757`, and teal
   `#02b8cc`. A complete neutral light mapping remains available.
 - Inter Variable is the interface and prose family. JetBrains Mono is the
@@ -56,7 +57,7 @@ marketing typography.
   and metadata such as `01`, `LOCAL`, a job state, or a model source.
 - Inputs use the Obsidian editable surface, 1px boundary, 6px radius, and a
   clear focus state. Validation appears in reading order near the field.
-- Primary buttons use acid lime with black text. Secondary controls remain
+- Primary buttons use electric periwinkle with black text. Secondary controls remain
   neutral. A view must not present several equal primary actions.
 - Standalone targets remain at least 44px. Compact 32–36px controls are allowed
   only within a larger reachable row or desktop toolbar.

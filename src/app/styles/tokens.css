@@ -4,7 +4,7 @@
   --jinx-surface-subtle: #f0f0ed;
   --jinx-surface-raised: #ffffff;
   --jinx-surface-hover: #e8e8e4;
-  --jinx-surface-selected: #ecefcf;
+  --jinx-surface-selected: #e9ebf7;
   --jinx-text-primary: #171817;
   --jinx-text-secondary: #4d504f;
   --jinx-text-tertiary: #747873;
@@ -12,15 +12,15 @@
   --jinx-border-subtle: #e7e7e3;
   --jinx-border-default: #d8d9d4;
   --jinx-border-strong: #b8bbb4;
-  --jinx-accent: #687000;
-  --jinx-focus: #687000;
+  --jinx-accent: #4f5fbf;
+  --jinx-focus: #4f5fbf;
   --jinx-info: #037f8d;
   --jinx-success: #197c34;
   --jinx-warning: #956813;
   --jinx-danger: #c43f3f;
-  --jinx-primary-action: #d7e315;
-  --jinx-primary-action-hover: #c8d30f;
-  --jinx-primary-action-ink: #08090a;
+  --jinx-primary-action: #5261c8;
+  --jinx-primary-action-hover: #4655b8;
+  --jinx-primary-action-ink: #ffffff;
 
   --jinx-info-soft: color-mix(in oklch, var(--jinx-info) 9%, var(--jinx-surface));
   --jinx-success-soft: color-mix(in oklch, var(--jinx-success) 9%, var(--jinx-surface));
@@ -64,7 +64,7 @@
   --jinx-surface-subtle: #161718;
   --jinx-surface-raised: #161718;
   --jinx-surface-hover: #23252a;
-  --jinx-surface-selected: #25291d;
+  --jinx-surface-selected: #24283a;
   --jinx-text-primary: #ffffff;
   --jinx-text-secondary: #d0d6e0;
   --jinx-text-tertiary: #8a8f98;
@@ -72,14 +72,14 @@
   --jinx-border-subtle: #1a1b1d;
   --jinx-border-default: #23252a;
   --jinx-border-strong: #383b3f;
-  --jinx-accent: #e4f222;
-  --jinx-focus: #e4f222;
+  --jinx-accent: #a7b1ff;
+  --jinx-focus: #a7b1ff;
   --jinx-info: #02b8cc;
   --jinx-success: #27a644;
   --jinx-warning: #d9a52b;
   --jinx-danger: #eb5757;
-  --jinx-primary-action: #e4f222;
-  --jinx-primary-action-hover: #f0fb4a;
+  --jinx-primary-action: #9ca7ff;
+  --jinx-primary-action-hover: #b0b8ff;
   --jinx-primary-action-ink: #08090a;
   color-scheme: dark;
 }

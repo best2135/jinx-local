@@ -22,7 +22,7 @@ desktop implementation were emitted together in the same comparison input.
 The implementation now matches the supplied direction at the system level:
 the exact midnight canvas and Carbon/Obsidian/Graphite surface ladder, Inter
 interface typography, mono technical labels, compact 4px-derived rhythm,
-hairline division, low-radius controls, and one acid-lime action language.
+hairline division, low-radius controls, and one electric-periwinkle action language.
 Settings is structurally different from the prior centered stack: it uses a
 labelled workspace sidebar, a local page index, and a divided two-column
 configuration canvas.
@@ -36,7 +36,7 @@ configuration canvas.
   grid, model rows, and responsive single-column collapse were inspected.
 - **Colors:** source and implementation dark captures show the same near-black
   balance, graphite hairlines, white/Mist/Ash text hierarchy, and restrained
-  acid-lime use. The separate light mapping remains legible.
+  restrained periwinkle use. The separate light mapping remains legible.
 - **Images/assets:** this route and the supplied style target do not require
   product imagery. Existing navigation icons remain functional product chrome;
   no replacement raster asset was needed for this checkpoint.
@@ -77,6 +77,14 @@ P3 follow-up: the source relies on Berkeley Mono; JetBrains Mono is the supplied
 reference's approved substitute and therefore acceptable. Populated, active
 download, pairing-QR, dirty-save, and successful-save states still require
 visual smoke testing when the local FastAPI service is available.
+
+### Accent revision
+
+At user direction, the source lime accent was replaced after the original pass
+with a cool electric periwinkle: `#9ca7ff` in dark mode and contrast-safe
+`#5261c8` in light mode. Dark and light Settings captures were rechecked after
+the token change. The accent remains confined to focus, active indicators, and
+primary actions; layout and semantic status colors are unchanged.
 
 ## Primary interactions tested
 
