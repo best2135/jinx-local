@@ -31,10 +31,8 @@ RUN git clone https://github.com/comfyanonymous/ComfyUI.git . \
 # Base image already provides a CUDA-matched torch/torchvision/torchaudio —
 # strip those lines from requirements.txt so pip doesn't try to reinstall a
 # CPU-only build over them.
-# torchsde is imported by comfy/k_diffusion/sampling.py but missing from this
-# pinned commit's requirements.txt (upstream omission) — install explicitly.
 RUN sed -i '/^torch/d' requirements.txt \
-    && pip install -r requirements.txt torchsde
+    && pip install -r requirements.txt
 
 # Named volume mounts over this at runtime (see compose.yaml) — models are
 # never baked into the image.
