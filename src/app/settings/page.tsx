@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { connection } from "next/server";
 import { Suspense } from "react";
 
 import { getAssistantSettings, getChatModelStatus, getImageModels, getVideoModels } from "@/lib/api";
@@ -10,6 +11,8 @@ export const metadata: Metadata = {
 };
 
 export default async function SettingsPage() {
+  await connection();
+
   const settingsPromise = getAssistantSettings();
   const imageModelsPromise = getImageModels();
   const videoModelsPromise = getVideoModels();

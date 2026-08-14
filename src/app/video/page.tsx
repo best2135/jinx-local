@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { connection } from "next/server";
 
 import { getVideoModels } from "@/lib/api";
 
@@ -9,6 +10,8 @@ export const metadata: Metadata = {
 };
 
 export default async function VideoPage() {
+  await connection();
+
   const modelResult = await getVideoModels()
     .then(({ models }) => ({ models, modelLoadError: null }))
     .catch(() => ({
