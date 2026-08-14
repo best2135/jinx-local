@@ -1,6 +1,13 @@
 services:
+  # Not started by default here — this machine already runs Ollama natively
+  # (systemd `ollama.service` on 127.0.0.1:11434) with models already pulled,
+  # and `api` below is pointed straight at that instead (LOCAL_LLM_URL:
+  # http://host.docker.internal:11434) so nothing gets re-downloaded into a
+  # second, empty, dockerized instance. Kept behind a profile for machines
+  # that don't have a host Ollama: `docker compose --profile dockerized-ollama up -d`.
   ollama:
     image: ollama/ollama:latest
+    profiles: ["dockerized-ollama"]
     volumes:
       - ollama_data:/root/.ollama
     healthcheck:
@@ -22,7 +29,12 @@ services:
       context: .
       dockerfile: docker/comfyui.Dockerfile
     volumes:
-      - comfyui_models:/opt/ComfyUI/models
+      # Bind-mounted to an existing ComfyUI install's models/ folder (set in
+      # the root .env, read by Compose for variable substitution — NOT
+      # .env.docker, which only feeds container env vars) instead of the
+      # comfyui_models named volume, so already-downloaded checkpoints are
+      # reused rather than re-fetched.
+      - ${COMFYUI_HOST_MODELS_DIR}:/opt/ComfyUI/models
       - comfyui_output:/opt/ComfyUI/output
     # Loopback-only: lets you open ComfyUI's own UI directly to debug a stuck
     # job, without exposing it to the LAN.
@@ -50,22 +62,26 @@ services:
     env_file:
       - .env.docker
     environment:
-      LOCAL_LLM_URL: http://ollama:11434
+      # host.docker.internal reaches the host's own network namespace, where
+      # the native `ollama.service` (systemd, not Docker) is already serving
+      # already-pulled models on 127.0.0.1:11434 — see extra_hosts below.
+      LOCAL_LLM_URL: http://host.docker.internal:11434
       COMFYUI_URL: http://comfyui:8188
       COMFYUI_MODELS_DIR: /opt/ComfyUI/models
       WEB_ORIGIN: http://localhost:3000
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     expose:
       - "8000"
     volumes:
       - jinx_api_data:/app/api/data
-      # Shared with the comfyui service below (same volume, same path) so the
-      # API can write downloaded checkpoints straight into ComfyUI's models
-      # folder — see api/models_download.py. No Docker socket access, so this
-      # volume share is the only way the api container can place files there.
-      - comfyui_models:/opt/ComfyUI/models
+      # Shared with the comfyui service above (same host path, same
+      # container path) so the API can write downloaded checkpoints straight
+      # into ComfyUI's models folder — see api/models_download.py. No Docker
+      # socket access, so this bind mount is the only way the api container
+      # can place files there.
+      - ${COMFYUI_HOST_MODELS_DIR}:/opt/ComfyUI/models
     depends_on:
-      ollama:
-        condition: service_healthy
       comfyui:
         condition: service_healthy
     healthcheck:
@@ -91,6 +107,5 @@ services:
 
 volumes:
   ollama_data:
-  comfyui_models:
   comfyui_output:
   jinx_api_data:
