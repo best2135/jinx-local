@@ -89,7 +89,7 @@ export function ModelPicker({
           ? `No ${kind} models are configured in the local model registry.`
           : `No ${kind} models are installed yet. Download one in Settings to continue.`
       }
-      menuPlacement="below"
+      menuPlacement="auto"
     />
   );
 }

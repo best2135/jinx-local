@@ -224,14 +224,27 @@ export interface ImageResult {
   model: string;
 }
 
-export function generateImage(prompt: string, model: string, userId: string): Promise<ImageResult> {
-  return callBackend<ImageResult>("/image", { prompt, model, user_id: userId });
+export function generateImage(
+  prompt: string,
+  model: string,
+  userId: string,
+  width?: number,
+  height?: number,
+): Promise<ImageResult> {
+  return callBackend<ImageResult>("/image", {
+    prompt,
+    model,
+    user_id: userId,
+    ...(width ? { width } : {}),
+    ...(height ? { height } : {}),
+  });
 }
 
 export interface ModelInfo {
   key: string;
   label: string;
   hint: string | null;
+  type: string | null;
   installed: boolean;
   size_gb: number | null;
   license: "open" | "gated-hf" | "gated-civitai" | null;
@@ -291,13 +304,41 @@ export interface VideoJob {
   job_id: string;
 }
 
-export function startVideoJob(prompt: string, model: string, userId: string): Promise<VideoJob> {
-  return callBackend<VideoJob>("/video", { prompt, model, user_id: userId });
+export function startVideoJob(
+  prompt: string,
+  model: string,
+  userId: string,
+  sourceImageBase64?: string,
+): Promise<VideoJob> {
+  return callBackend<VideoJob>("/video", {
+    prompt,
+    model,
+    user_id: userId,
+    ...(sourceImageBase64 ? { source_image_base64: sourceImageBase64 } : {}),
+  });
+}
+
+export function startVideoChainJob(
+  prompt: string,
+  numClips: number,
+  userId: string,
+  sourceImageBase64?: string,
+  model?: string,
+): Promise<VideoJob> {
+  return callBackend<VideoJob>("/video/chain", {
+    prompt,
+    num_clips: numClips,
+    user_id: userId,
+    ...(sourceImageBase64 ? { source_image_base64: sourceImageBase64 } : {}),
+    ...(model ? { model } : {}),
+  });
 }
 
 export interface VideoJobStatus {
   status: "queued" | "running" | "done" | "error";
   error: string | null;
+  status_text: string | null;
+  progress: number | null;
 }
 
 export function getVideoJobStatus(jobId: string, userId: string): Promise<VideoJobStatus> {

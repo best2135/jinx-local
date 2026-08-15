@@ -67,5 +67,18 @@
         }
       ]
     }
+  },
+  "wai_nsfw_illustrious": {
+    "label": "WAI-NSFW-Illustrious",
+    "hint": "clean anime NSFW, Illustrious-based",
+    "type": "sdxl",
+    "ckpt_name": "waiIllustriousSDXL_v170.safetensors",
+    "clip_skip": 2,
+    "cfg": 6,
+    "steps": 28,
+    "sampler_name": "euler_ancestral",
+    "scheduler": "normal",
+    "width": 1248,
+    "height": 1824
   }
 }

@@ -1,8 +1,9 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { ViewTransition } from "react";
 
-import { useGeneration } from "@/components/GenerationProvider";
+import { IMAGE_RESOLUTIONS, useGeneration } from "@/components/GenerationProvider";
 import { ModelPicker } from "@/components/ModelPicker";
 import type { ModelInfo } from "@/lib/api";
 
@@ -28,8 +29,18 @@ interface ImageClientProps {
 }
 
 export function ImageClient({ models, modelLoadError }: ImageClientProps) {
-  const { prompt, setPrompt, model, setModel, pending, error, result, generate } = useGeneration().image;
+  const router = useRouter();
+  const { prompt, setPrompt, model, setModel, resolution, setResolution, pending, error, result, generate } =
+    useGeneration().image;
+  const video = useGeneration().video;
   const hasSelectedInstalledModel = models.some((item) => item.installed && item.key === model);
+
+  function animateResult() {
+    if (!result) return;
+    video.setSourceImage(result.imageBase64);
+    video.setPrompt(result.prompt);
+    router.push("/video");
+  }
   const statusAnnouncement = pending
     ? "Image generation is in progress."
     : result
@@ -81,6 +92,25 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
             onSelectionChange={setModel}
             loadError={modelLoadError}
           />
+
+          <div>
+            <label htmlFor="image-resolution" className="mb-2 block font-display text-sm font-semibold">
+              Resolution
+            </label>
+            <select
+              id="image-resolution"
+              name="resolution"
+              value={resolution}
+              onChange={(event) => setResolution(event.target.value)}
+              className="field-control text-[15px]"
+            >
+              {IMAGE_RESOLUTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <button
             type="submit"
@@ -149,8 +179,6 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
                   <img
                     src={`data:image/png;base64,${result.imageBase64}`}
                     alt={result.prompt}
-                    width={1024}
-                    height={1024}
                     className="w-full rounded-md"
                   />
                   <figcaption className="flex items-center justify-between px-1 pb-1 font-mono text-xs text-ink-2">
@@ -163,6 +191,9 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
                       Download image
                     </a>
                   </figcaption>
+                  <button type="button" onClick={animateResult} className="btn btn--outline btn--sm mx-1 mb-1 self-start">
+                    Animate this image
+                  </button>
                 </figure>
               </ViewTransition>
             )}

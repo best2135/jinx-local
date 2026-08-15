@@ -20,26 +20,233 @@
     "install": {
       "size_gb": 29.0,
       "license": "open",
-      "license_note": "Apache 2.0 (Wan 2.2, Alibaba) — no account or token needed. Comfy-Org's repackaged weights drift filenames over time; if a download 404s, check https://huggingface.co/Comfy-Org/Wan2.2_ComfyUI_repackaged for current filenames and update the URLs below to match.",
-      "source_url": "https://huggingface.co/Comfy-Org/Wan2.2_ComfyUI_repackaged",
+      "license_note": "Apache 2.0 (Wan 2.2, Alibaba) — no account or token needed. Comfy-Org's repackaged weights drift filenames over time; if a download 404s, check https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged for current filenames and update the URLs below to match.",
+      "source_url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
       "files": [
         {
-          "url": "https://huggingface.co/Comfy-Org/Wan2.2_ComfyUI_repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
           "subfolder": "diffusion_models",
           "filename": "wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors"
         },
         {
-          "url": "https://huggingface.co/Comfy-Org/Wan2.2_ComfyUI_repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
           "subfolder": "diffusion_models",
           "filename": "wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors"
         },
         {
-          "url": "https://huggingface.co/Comfy-Org/Wan2.2_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
           "subfolder": "text_encoders",
           "filename": "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
         },
         {
-          "url": "https://huggingface.co/Comfy-Org/Wan2.2_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors",
+          "subfolder": "vae",
+          "filename": "wan_2.1_vae.safetensors"
+        }
+      ]
+    }
+  },
+  "wan22_i2v": {
+    "label": "Wan 2.2 14B (image-to-video)",
+    "hint": "animates a starting image — ~5s clips at 832×480",
+    "type": "wan22_i2v",
+    "high_noise_unet": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+    "low_noise_unet": "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+    "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "vae_name": "wan_2.1_vae.safetensors",
+    "defaults": {
+      "width": 832,
+      "height": 480,
+      "length": 81,
+      "fps": 16,
+      "steps": 20,
+      "high_noise_steps": 10,
+      "cfg": 5.0,
+      "shift": 8.0
+    },
+    "install": {
+      "size_gb": 28.6,
+      "license": "open",
+      "license_note": "Apache 2.0 (Wan 2.2, Alibaba) — no account or token needed. Shares its text encoder and VAE with the wan22 text-to-video model above (only the two diffusion-model files below are unique to this entry, so this download is smaller if wan22 is already installed). Comfy-Org's repackaged weights drift filenames over time; if a download 404s, check https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged for current filenames and update the URLs below to match.",
+      "source_url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+      "files": [
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+          "subfolder": "diffusion_models",
+          "filename": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+          "subfolder": "diffusion_models",
+          "filename": "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "subfolder": "text_encoders",
+          "filename": "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors",
+          "subfolder": "vae",
+          "filename": "wan_2.1_vae.safetensors"
+        }
+      ]
+    }
+  },
+  "wan22_5b": {
+    "label": "Wan 2.2 5B Hybrid (text+image-to-video)",
+    "hint": "single smaller model, does both T2V and I2V — faster, ~5s clips at 1280×704, 16fps",
+    "type": "wan22_ti2v_5b",
+    "unet_name": "wan2.2_ti2v_5B_fp16.safetensors",
+    "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "vae_name": "wan2.2_vae.safetensors",
+    "defaults": {
+      "width": 1280,
+      "height": 704,
+      "length": 81,
+      "fps": 16,
+      "steps": 20,
+      "cfg": 5.0,
+      "shift": 5.0
+    },
+    "install": {
+      "size_gb": 10.0,
+      "license": "open",
+      "license_note": "Apache 2.0 (Wan 2.2, Alibaba) — no account or token needed. Shares its text encoder with the other wan22 entries above (skipped if already installed); the VAE here is unique to this model (a different, higher-compression VAE than wan_2.1_vae.safetensors, not interchangeable). Comfy-Org's repackaged weights drift filenames over time; if a download 404s, check https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged for current filenames and update the URLs below to match.",
+      "source_url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+      "files": [
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
+          "subfolder": "diffusion_models",
+          "filename": "wan2.2_ti2v_5B_fp16.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "subfolder": "text_encoders",
+          "filename": "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan2.2_vae.safetensors",
+          "subfolder": "vae",
+          "filename": "wan2.2_vae.safetensors"
+        }
+      ]
+    }
+  },
+  "wan22_lightning": {
+    "label": "Wan 2.2 14B T2V + Lightning (4-step, fast)",
+    "hint": "same T2V weights as wan22, with a 4-step distillation LoRA — ~20x faster, some loss of motion complexity",
+    "type": "wan22_t2v",
+    "high_noise_unet": "wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+    "low_noise_unet": "wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+    "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "vae_name": "wan_2.1_vae.safetensors",
+    "high_noise_lora": "wan22_t2v_lightning_high_noise.safetensors",
+    "low_noise_lora": "wan22_t2v_lightning_low_noise.safetensors",
+    "lora_strength": 1.0,
+    "defaults": {
+      "width": 832,
+      "height": 480,
+      "length": 81,
+      "fps": 16,
+      "steps": 4,
+      "high_noise_steps": 2,
+      "cfg": 1.0,
+      "shift": 8.0
+    },
+    "install": {
+      "size_gb": 2.0,
+      "license": "open",
+      "license_note": "Apache 2.0 (lightx2v/Wan2.2-Lightning, distilled from Wan 2.2) — no account or token needed. Shares its base checkpoint/text encoder/VAE with the wan22 entry above (skipped if already installed); only the two LoRA files below are unique to this entry. Community-maintained distillation, not an official Wan release — filenames may drift, check https://huggingface.co/lightx2v/Wan2.2-Lightning if a download 404s.",
+      "source_url": "https://huggingface.co/lightx2v/Wan2.2-Lightning",
+      "files": [
+        {
+          "url": "https://huggingface.co/lightx2v/Wan2.2-Lightning/resolve/main/Wan2.2-T2V-A14B-4steps-lora-250928/high_noise_model.safetensors",
+          "subfolder": "loras",
+          "filename": "wan22_t2v_lightning_high_noise.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/lightx2v/Wan2.2-Lightning/resolve/main/Wan2.2-T2V-A14B-4steps-lora-250928/low_noise_model.safetensors",
+          "subfolder": "loras",
+          "filename": "wan22_t2v_lightning_low_noise.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+          "subfolder": "diffusion_models",
+          "filename": "wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+          "subfolder": "diffusion_models",
+          "filename": "wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "subfolder": "text_encoders",
+          "filename": "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors",
+          "subfolder": "vae",
+          "filename": "wan_2.1_vae.safetensors"
+        }
+      ]
+    }
+  },
+  "wan22_i2v_lightning": {
+    "label": "Wan 2.2 14B I2V + Lightning (4-step, fast)",
+    "hint": "same I2V weights as wan22_i2v, with a 4-step distillation LoRA — ~20x faster, some loss of motion complexity",
+    "type": "wan22_i2v",
+    "high_noise_unet": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+    "low_noise_unet": "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+    "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "vae_name": "wan_2.1_vae.safetensors",
+    "high_noise_lora": "wan22_i2v_lightning_high_noise.safetensors",
+    "low_noise_lora": "wan22_i2v_lightning_low_noise.safetensors",
+    "lora_strength": 1.0,
+    "defaults": {
+      "width": 832,
+      "height": 480,
+      "length": 81,
+      "fps": 16,
+      "steps": 4,
+      "high_noise_steps": 2,
+      "cfg": 1.0,
+      "shift": 8.0
+    },
+    "install": {
+      "size_gb": 2.0,
+      "license": "open",
+      "license_note": "Apache 2.0 (lightx2v/Wan2.2-Lightning, distilled from Wan 2.2) — no account or token needed. Shares its base checkpoint/text encoder/VAE with the wan22_i2v entry above (skipped if already installed); only the two LoRA files below are unique to this entry. Community-maintained distillation, not an official Wan release — filenames may drift, check https://huggingface.co/lightx2v/Wan2.2-Lightning if a download 404s.",
+      "source_url": "https://huggingface.co/lightx2v/Wan2.2-Lightning",
+      "files": [
+        {
+          "url": "https://huggingface.co/lightx2v/Wan2.2-Lightning/resolve/main/Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/high_noise_model.safetensors",
+          "subfolder": "loras",
+          "filename": "wan22_i2v_lightning_high_noise.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/lightx2v/Wan2.2-Lightning/resolve/main/Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors",
+          "subfolder": "loras",
+          "filename": "wan22_i2v_lightning_low_noise.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+          "subfolder": "diffusion_models",
+          "filename": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+          "subfolder": "diffusion_models",
+          "filename": "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "subfolder": "text_encoders",
+          "filename": "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors",
           "subfolder": "vae",
           "filename": "wan_2.1_vae.safetensors"
         }

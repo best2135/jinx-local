@@ -22,6 +22,7 @@ const DEVICE_POLL_MS = 3000;
 function PairedDevicesSection() {
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
   const [pairing, setPairing] = useState<{ code: string; expiresAt: string; qrDataUrl: string } | null>(null);
+  const [pairingNetwork, setPairingNetwork] = useState<"lan" | "tailscale">("lan");
   const [error, setError] = useState<string | null>(null);
   const [pairingPending, setPairingPending] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -88,10 +89,14 @@ function PairedDevicesSection() {
     setError(null);
     setPairingPending(true);
     try {
-      const res = await fetch("/api/pairing/start", { method: "POST" });
+      const res = await fetch("/api/pairing/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ network: pairingNetwork }),
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "couldn't start pairing");
-      const payload = JSON.stringify({ host: window.location.origin, code: data.code });
+      const payload = JSON.stringify({ host: data.host ?? window.location.origin, code: data.code });
       const qrDataUrl = await QRCode.toDataURL(payload, { margin: 1, width: 220 });
       setPairing({ code: data.code, expiresAt: data.expires_at, qrDataUrl });
     } catch (err) {
@@ -141,14 +146,41 @@ function PairedDevicesSection() {
         <div className="flex flex-col gap-5 p-5 sm:p-6">
 
           {!pairing && (
-            <button
-              type="button"
-              onClick={() => void startPairing()}
-              disabled={pairingPending}
-              className="btn btn--outline self-start"
-            >
-              {pairingPending ? "creating code…" : "show pairing code"}
-            </button>
+            <div className="flex flex-col items-start gap-3">
+              <div role="radiogroup" aria-label="Pairing network" className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={pairingNetwork === "lan"}
+                  onClick={() => setPairingNetwork("lan")}
+                  className="btn btn--outline btn--sm aria-checked:border-accent-ink aria-checked:text-accent-ink"
+                >
+                  home Wi-Fi
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={pairingNetwork === "tailscale"}
+                  onClick={() => setPairingNetwork("tailscale")}
+                  className="btn btn--outline btn--sm aria-checked:border-accent-ink aria-checked:text-accent-ink"
+                >
+                  remote (Tailscale)
+                </button>
+              </div>
+              <p className="max-w-md text-[13px] text-ink-2">
+                {pairingNetwork === "tailscale"
+                  ? "For connecting away from home. Your phone needs the Tailscale app installed and signed into the same tailnet as this computer first."
+                  : "For a phone on the same Wi-Fi network as this computer."}
+              </p>
+              <button
+                type="button"
+                onClick={() => void startPairing()}
+                disabled={pairingPending}
+                className="btn btn--outline self-start"
+              >
+                {pairingPending ? "creating code…" : "show pairing code"}
+              </button>
+            </div>
           )}
 
           {pairing && (
@@ -264,6 +296,24 @@ const CHAT_MODEL_SUGGESTIONS = [
   "gemma2:9b",
   "hf.co/mradermacher/gemma-3-1b-it-heretic-abliterated-uncensored-GGUF:Q4_K_M",
 ];
+
+const CHAT_MODEL_FRIENDLY_NAMES: Record<string, string> = {
+  "hf.co/mradermacher/Qwen3.5-9B-Claude-4.6-Opus-Deckard-V4.2-Uncensored-Heretic-Thinking-i1-GGUF:i1-Q4_K_M":
+    "Claude Opus Uncensored",
+};
+
+// Ollama tags pulled from Hugging Face carry the uploader ("hf.co/mradermacher/…")
+// and GGUF quantization suffix ("…-GGUF:i1-Q4_K_M") — useful as the literal tag
+// to pull/select, noisy as a display label since the quant/format is already
+// shown separately via the model's hint. Plain Ollama tags (e.g. "qwen3.5:9b")
+// are left untouched — their ":size" suffix is meaningful, not quant noise.
+function shortChatModelLabel(tag: string): string {
+  const friendly = CHAT_MODEL_FRIENDLY_NAMES[tag];
+  if (friendly) return friendly;
+  const hfMatch = /^hf\.co\/[^/]+\/(.+)$/i.exec(tag);
+  if (!hfMatch) return tag;
+  return hfMatch[1].replace(/-GGUF.*$/i, "").replace(/-i\d+$/i, "");
+}
 
 function licenseLabel(license: ModelInfo["license"]) {
   if (license === "gated-hf") return "Hugging Face token required";
@@ -383,12 +433,14 @@ function ChatModelSection({
   savedChatModel,
   setChatModel,
   initialInstalled,
+  installedChatModels,
   disabled,
 }: {
   chatModel: string;
   savedChatModel: string;
   setChatModel: (v: string) => void;
   initialInstalled: boolean;
+  installedChatModels: ModelInfo[];
   disabled: boolean;
 }) {
   const { models } = useGeneration();
@@ -416,6 +468,32 @@ function ChatModelSection({
         <p role="status" className="break-words text-sm text-ink-2">
           default after save: <span className="font-mono text-ink">{chatModel}</span>
         </p>
+      )}
+
+      {installedChatModels.length > 0 && (
+        <div>
+          <p className="font-display text-sm font-semibold">Installed on this machine</p>
+          <p className="mt-1 text-sm text-ink-2">Pick one to make it the default — no download needed.</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {installedChatModels.map((m) => (
+              <button
+                key={m.key}
+                type="button"
+                title={m.key}
+                disabled={disabled}
+                aria-pressed={chatModel === m.key}
+                onClick={() => {
+                  setTag(m.key);
+                  setChatModel(m.key);
+                }}
+                className="btn btn--outline btn--sm block max-w-[240px] truncate text-left aria-pressed:border-accent-ink aria-pressed:text-accent-ink"
+              >
+                {shortChatModelLabel(m.key)}
+                {m.hint && <span className="text-ink-2"> · {m.hint}</span>}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
 
       <div>
@@ -459,11 +537,12 @@ function ChatModelSection({
           <button
             key={s}
             type="button"
+            title={s}
             disabled={disabled}
             onClick={() => setTag(s)}
-            className="btn btn--outline btn--sm max-w-full break-all text-left"
+            className="btn btn--outline btn--sm block max-w-[240px] truncate text-left"
           >
-            {s}
+            {shortChatModelLabel(s)}
           </button>
         ))}
       </div>
@@ -509,6 +588,7 @@ export function SettingsClient({
   initialHfToken,
   initialChatModel,
   initialChatModelInstalled,
+  installedChatModels,
   settingsAvailable,
   imageModels,
   imageModelsAvailable,
@@ -521,6 +601,7 @@ export function SettingsClient({
   initialHfToken: string;
   initialChatModel: string;
   initialChatModelInstalled: boolean;
+  installedChatModels: ModelInfo[];
   settingsAvailable: boolean;
   imageModels: ModelInfo[];
   imageModelsAvailable: boolean;
@@ -831,6 +912,7 @@ export function SettingsClient({
                     setSaved(false);
                   }}
                   initialInstalled={initialChatModelInstalled}
+                  installedChatModels={installedChatModels}
                   disabled={!settingsAvailable}
                 />
               </div>

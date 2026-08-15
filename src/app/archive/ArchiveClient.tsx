@@ -1,8 +1,10 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useGeneration } from "@/components/GenerationProvider";
 
 interface GenerationInfo {
   id: string;
@@ -46,12 +48,38 @@ function DownloadIcon() {
 }
 
 export function ArchiveClient() {
+  const router = useRouter();
+  const video = useGeneration().video;
   const [generations, setGenerations] = useState<GenerationInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState<GenerationInfo | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<GenerationInfo | null>(null);
+  const [animatingId, setAnimatingId] = useState<string | null>(null);
   const previewDialogRef = useRef<HTMLDialogElement>(null);
+
+  async function animateGeneration(g: GenerationInfo) {
+    setAnimatingId(g.id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/archive/${g.id}/file`);
+      if (!res.ok) throw new Error("couldn't load that image");
+      const blob = await res.blob();
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(String(reader.result).split(",")[1] ?? "");
+        reader.onerror = () => reject(new Error("couldn't read that image"));
+        reader.readAsDataURL(blob);
+      });
+      video.setSourceImage(base64);
+      video.setPrompt(g.prompt);
+      router.push("/video");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "couldn't animate that image");
+    } finally {
+      setAnimatingId(null);
+    }
+  }
 
   useEffect(() => {
     (async () => {
@@ -240,6 +268,16 @@ export function ArchiveClient() {
                 >
                   download
                 </a>
+                {active.kind === "image" && (
+                  <button
+                    type="button"
+                    onClick={() => void animateGeneration(active)}
+                    disabled={animatingId === active.id}
+                    className="btn btn--outline btn--sm disabled:opacity-50"
+                  >
+                    {animatingId === active.id ? "loading…" : "animate this image"}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setDeleteTarget(active)}

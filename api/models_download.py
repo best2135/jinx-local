@@ -39,6 +39,25 @@ _FIELD_SUBFOLDERS = {
         ("low_noise_unet", "diffusion_models"),
         ("clip_name", "text_encoders"),
         ("vae_name", "vae"),
+        # Optional Lightning-LoRA fields — see the same note on wan22_i2v below.
+        ("high_noise_lora", "loras"),
+        ("low_noise_lora", "loras"),
+    ],
+    "wan22_i2v": [
+        ("high_noise_unet", "diffusion_models"),
+        ("low_noise_unet", "diffusion_models"),
+        ("clip_name", "text_encoders"),
+        ("vae_name", "vae"),
+        # Optional Lightning-LoRA fields — absent on the base wan22_i2v entry
+        # (filtered out by _required_paths' `if profile.get(field)`), present
+        # on wan22_i2v_lightning, which reuses this same type.
+        ("high_noise_lora", "loras"),
+        ("low_noise_lora", "loras"),
+    ],
+    "wan22_ti2v_5b": [
+        ("unet_name", "diffusion_models"),
+        ("clip_name", "text_encoders"),
+        ("vae_name", "vae"),
     ],
 }
 
@@ -165,6 +184,7 @@ def list_models(kind: str) -> list[dict]:
                 "key": key,
                 "label": profile["label"],
                 "hint": profile.get("hint"),
+                "type": profile.get("type"),
                 "installed": is_installed(kind, key),
                 "size_gb": install.get("size_gb"),
                 "license": install.get("license"),
@@ -189,11 +209,20 @@ def _download_file(url: str, dest: Path, hf_token: str | None, on_progress):
     part = dest.with_name(dest.name + ".part")
     headers = {"Authorization": f"Bearer {hf_token}"} if hf_token else {}
 
+    resume_from = part.stat().st_size if part.exists() else 0
+    if resume_from:
+        headers["Range"] = f"bytes={resume_from}-"
+
     with requests.get(url, headers=headers, stream=True, timeout=30) as res:
+        if resume_from and res.status_code == 200:
+            # server ignored Range (no byte-range support) — it's sending the
+            # whole file again, so restart clean instead of appending garbage.
+            resume_from = 0
         res.raise_for_status()
-        total = int(res.headers.get("Content-Length") or 0) or None
-        downloaded = 0
-        with open(part, "wb") as f:
+        content_length = int(res.headers.get("Content-Length") or 0) or None
+        total = (resume_from + content_length) if content_length else None
+        downloaded = resume_from
+        with open(part, "wb" if resume_from == 0 else "ab") as f:
             for chunk in res.iter_content(chunk_size=_CHUNK_SIZE):
                 if not chunk:
                     continue
@@ -227,6 +256,12 @@ def _run_image_video_download(job_id: str, kind: str, key: str):
 
             def on_progress(frac, i=i):
                 _set_job(job_id, progress=(i + frac) / total_files)
+
+            if dest.exists():
+                # Already on disk — e.g. a text encoder/VAE shared with another
+                # registry entry that's already installed. Don't re-fetch it.
+                on_progress(1.0)
+                continue
 
             _download_file(file_spec["url"], dest, hf_token, on_progress)
         _set_job(job_id, status="done", progress=1.0)

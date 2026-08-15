@@ -1,8 +1,21 @@
 "use client";
 
+import { useEffect, useState } from "react";
+
 import { useGeneration } from "@/components/GenerationProvider";
 import { ModelPicker } from "@/components/ModelPicker";
 import type { ModelInfo } from "@/lib/api";
+
+const MIN_CLIPS = 2;
+const MAX_CLIPS = 6;
+
+// wan22_i2v (+ its lightning variant) is a dedicated image-to-video expert
+// pair; wan22_ti2v_5b is a single hybrid model that does both text-to-video
+// and image-to-video (see api/video_models.py's _workflow_5b) — both accept
+// a source image, unlike a plain wan22_t2v checkpoint which would ignore it.
+function acceptsSourceImage(modelType: string | null): boolean {
+  return modelType === "wan22_i2v" || modelType === "wan22_ti2v_5b";
+}
 
 function PreviewIcon() {
   return (
@@ -19,11 +32,43 @@ interface VideoClientProps {
 }
 
 export function VideoClient({ models, modelLoadError }: VideoClientProps) {
-  const { prompt, setPrompt, model, setModel, submitting, error, jobId, jobStatus, generate } =
-    useGeneration().video;
+  const {
+    prompt,
+    setPrompt,
+    model,
+    setModel,
+    sourceImageBase64,
+    setSourceImage,
+    numClips,
+    setNumClips,
+    submitting,
+    error,
+    jobId,
+    jobStatus,
+    statusText,
+    generate,
+    generateChain,
+  } = useGeneration().video;
+  const [joinClips, setJoinClips] = useState(false);
 
   const rendering = jobStatus === "queued" || jobStatus === "running";
   const hasSelectedInstalledModel = models.some((item) => item.installed && item.key === model);
+  const selectedModelType = models.find((item) => item.key === model)?.type ?? null;
+  const needsImageToVideoModel = !joinClips && Boolean(sourceImageBase64) && !acceptsSourceImage(selectedModelType);
+  const installedI2VModel = models.some((item) => item.installed && item.type === "wan22_i2v");
+  const installedT2VModel = models.some((item) => item.installed && item.type === "wan22_t2v");
+  const chainNotReady = joinClips && !(installedI2VModel && (Boolean(sourceImageBase64) || installedT2VModel));
+
+  // When a new source image arrives (e.g. from "Animate this image" on
+  // /image), steer the picker toward an installed i2v-capable model — a
+  // plain t2v checkpoint would just ignore the image (see video_models.py).
+  useEffect(() => {
+    if (!sourceImageBase64) return;
+    if (acceptsSourceImage(models.find((item) => item.key === model)?.type ?? null)) return;
+    const i2vModel = models.find((item) => item.installed && acceptsSourceImage(item.type));
+    if (i2vModel && i2vModel.key !== model) setModel(i2vModel.key);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only re-steer when a fresh image arrives, not on every model change
+  }, [sourceImageBase64]);
   const statusAnnouncement = submitting
     ? "Starting local video generation."
     : jobStatus === "queued"
@@ -52,9 +97,38 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
           className="flex flex-col gap-5 p-5"
           onSubmit={(event) => {
             event.preventDefault();
-            void generate();
+            void (joinClips ? generateChain() : generate());
           }}
         >
+          {sourceImageBase64 && (
+            <div className="flex items-center gap-3 rounded-lg border border-rule p-2">
+              {/* eslint-disable-next-line @next/next/no-img-element -- base64 data URI, next/image gains nothing here */}
+              <img
+                src={`data:image/png;base64,${sourceImageBase64}`}
+                alt="Source image to animate"
+                className="h-16 w-16 shrink-0 rounded-md object-cover"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium">Animating this image</p>
+                <p className="truncate text-xs text-ink-2">The video model will pick up motion from this frame.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSourceImage(null)}
+                className="btn btn--outline btn--sm shrink-0"
+              >
+                Remove
+              </button>
+            </div>
+          )}
+
+          {needsImageToVideoModel && (
+            <p role="alert" className="rounded-full border border-accent-ink/40 px-4 py-2.5 text-sm text-accent-ink">
+              Pick an installed image-to-video model (e.g. Wan 2.2 image-to-video) to animate this image — a
+              text-to-video model would just ignore it.
+            </p>
+          )}
+
           <div>
             <label htmlFor="video-prompt" className="mb-2 block font-display text-sm font-semibold">
               Prompt
@@ -72,13 +146,56 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
             />
           </div>
 
-          <ModelPicker
-            kind="video"
-            models={models}
-            selectedKey={model}
-            onSelectionChange={setModel}
-            loadError={modelLoadError}
-          />
+          <div className="flex flex-col gap-2 rounded-lg border border-rule p-3">
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <input
+                type="checkbox"
+                checked={joinClips}
+                onChange={(event) => setJoinClips(event.target.checked)}
+                className="h-4 w-4"
+              />
+              Join several short clips into one longer video
+            </label>
+            <p className="text-xs text-ink-2">
+              Renders {numClips} short clips back to back, each continuing from the last frame of the one before, then
+              joins them — faster and more coherent than one long render.
+            </p>
+            {joinClips && (
+              <div className="flex items-center gap-3">
+                <label htmlFor="video-num-clips" className="text-xs font-medium text-ink-2">
+                  Clips
+                </label>
+                <input
+                  id="video-num-clips"
+                  type="number"
+                  min={MIN_CLIPS}
+                  max={MAX_CLIPS}
+                  value={numClips}
+                  onChange={(event) =>
+                    setNumClips(Math.min(MAX_CLIPS, Math.max(MIN_CLIPS, Number(event.target.value) || MIN_CLIPS)))
+                  }
+                  className="field-control w-20 text-[15px]"
+                />
+              </div>
+            )}
+          </div>
+
+          {chainNotReady && (
+            <p role="alert" className="rounded-full border border-accent-ink/40 px-4 py-2.5 text-sm text-accent-ink">
+              Joining clips needs the Wan 2.2 image-to-video model installed (and the text-to-video model too, unless
+              you&rsquo;re starting from an existing image) — download them in Settings first.
+            </p>
+          )}
+
+          {!joinClips && (
+            <ModelPicker
+              kind="video"
+              models={models}
+              selectedKey={model}
+              onSelectionChange={setModel}
+              loadError={modelLoadError}
+            />
+          )}
 
           <button
             type="submit"
@@ -86,12 +203,12 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
               submitting ||
               rendering ||
               !prompt.trim() ||
-              !hasSelectedInstalledModel ||
+              (joinClips ? chainNotReady : !hasSelectedInstalledModel || needsImageToVideoModel) ||
               Boolean(modelLoadError)
             }
             className="btn btn--accent self-start"
           >
-            {submitting ? "Starting…" : rendering ? "Rendering…" : "Generate video"}
+            {submitting ? "Starting…" : rendering ? "Rendering…" : joinClips ? "Generate joined video" : "Generate video"}
           </button>
         </form>
 
@@ -140,7 +257,11 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
                   aria-hidden="true"
                   className="flex aspect-video w-full max-w-md animate-pulse items-center justify-center rounded-lg bg-paper-2 text-sm"
                 >
-                  {submitting ? "Starting…" : jobStatus === "queued" ? "Queued…" : "Rendering…"}
+                  {submitting
+                    ? "Starting…"
+                    : jobStatus === "queued"
+                      ? "Queued…"
+                      : (statusText ?? "Rendering…")}
                 </div>
                 <p className="max-w-md text-sm leading-6">
                   Video generation runs locally in the background. You can leave this page and check back later.
