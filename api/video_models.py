@@ -25,17 +25,16 @@ import math
 import random
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 
-import requests
-
 from api import db, job_runner, job_states
-from api.config import COMFYUI_URL
 from api.model_registry import load_registry
+from api.providers.comfyui import ComfyUIProvider
 
 MODEL_CHOICES = load_registry("video")
 DEFAULT_MODEL = "wan22"
+
+_comfy = ComfyUIProvider()
 
 _NEGATIVE_PROMPT = "worst quality, low quality, blurry, static, watermark, text"
 _MAX_PROMPT_LEN = 400
@@ -224,53 +223,20 @@ def _workflow_5b(
     return graph
 
 
-def _upload_start_image(image_bytes: bytes) -> str:
-    """Uploads a source image to ComfyUI's input store, returns the filename
-    to reference from a LoadImage node (see _workflow's start_image_name)."""
-    res = requests.post(
-        f"{COMFYUI_URL}/upload/image",
-        files={"image": ("jinxweb-start.png", image_bytes, "image/png")},
-        data={"type": "input"},
-        timeout=30,
-    )
-    res.raise_for_status()
-    return res.json()["name"]
-
-
-def _interrupt_comfy(prompt_id: str) -> None:
-    """Best-effort cancel of the in-flight ComfyUI prompt: `/interrupt` stops
-    whatever ComfyUI is currently executing, `/queue {"delete": [...]}`
-    removes it if it hadn't started yet (covers a job cancelled while still
-    waiting behind another one in ComfyUI's own queue). Safe to call
-    unconditionally — this is only reachable with `JOB_CONCURRENCY=1` for
-    ComfyUI-backed jobs (see job_runner.py), so "the current prompt" is
-    unambiguous. A temporary direct call, moves into ComfyUIProvider once a
-    provider boundary exists.
-
-    Also calls `/free` to unload the interrupted model — confirmed via
-    manual smoke test that leaving it loaded corrupts every *subsequent*
-    job for that model type, not just this one: ComfyUI-TeaCache (a
-    third-party custom node, not core ComfyUI — see the module docstring's
-    `_TEACACHE_REL_L1_THRESH` note) caches a `previous_residual` tensor
-    across executions of the same loaded model, keyed by model identity, not
-    by prompt. An interrupt mid-sampling leaves that cache in a half-written
-    state (`None` where a tensor is expected), and the very next job on the
-    same model type crashes immediately with `AttributeError: 'NoneType'
-    object has no attribute 'to'` (surfaces here as `KeyError: '14'`, since
-    the crashed prompt's history has no SaveVideo output). Reproduced twice
-    in a row without this call, confirmed fixed by unloading."""
-    try:
-        requests.post(f"{COMFYUI_URL}/interrupt", timeout=10)
-    except requests.RequestException:
-        pass
-    try:
-        requests.post(f"{COMFYUI_URL}/queue", json={"delete": [prompt_id]}, timeout=10)
-    except requests.RequestException:
-        pass
-    try:
-        requests.post(f"{COMFYUI_URL}/free", json={"unload_models": True, "free_memory": True}, timeout=30)
-    except requests.RequestException:
-        pass
+def _cancel_prompt(prompt_id: str) -> None:
+    """Cancels an in-flight ComfyUI prompt via the shared provider: stop
+    whatever's executing, dequeue it if it hadn't started, then unload
+    models. That last step isn't optional cleanup — confirmed via manual
+    smoke test (Phase 1) that leaving a model loaded after interrupting it
+    mid-sampling corrupts ComfyUI-TeaCache's cross-execution
+    `previous_residual` cache for every *subsequent* job on that model
+    (crashes with `AttributeError: 'NoneType' object has no attribute 'to'`
+    inside the custom node, surfacing here as `KeyError: '14'` since the
+    crashed prompt's history has no SaveVideo output). Reproduced twice in a
+    row without the `free()` call, confirmed fixed with it."""
+    _comfy.interrupt()
+    _comfy.dequeue(prompt_id)
+    _comfy.free()
 
 
 def _comfy_generate_video(
@@ -281,7 +247,7 @@ def _comfy_generate_video(
     `cancel_requested` flag on every tick and raises `JobCancelledError`
     instead of continuing to wait."""
     seed = random.randint(0, 2**32 - 1)
-    start_image_name = _upload_start_image(start_image_bytes) if start_image_bytes else None
+    start_image_name = _comfy.upload_image(start_image_bytes) if start_image_bytes else None
 
     width = height = None
     if start_image_bytes:
@@ -290,43 +256,22 @@ def _comfy_generate_video(
             d = MODEL_CHOICES[model_key]["defaults"]
             width, height = _fit_to_pixel_budget(size[0], size[1], d["width"], d["height"])
 
-    payload = {
-        "prompt": _workflow(prompt, seed, model_key, start_image_name, width, height),
-        "client_id": "jinxweb-video",
-    }
+    graph = _workflow(prompt, seed, model_key, start_image_name, width, height)
+    prompt_id = _comfy.submit_workflow(graph)
 
-    res = requests.post(f"{COMFYUI_URL}/prompt", json=payload, timeout=10)
-    res.raise_for_status()
-    prompt_id = res.json()["prompt_id"]
+    def on_tick():
+        return bool(job_id and db.job_cancel_requested(job_id))
 
-    deadline = time.monotonic() + _VIDEO_TIMEOUT
-    history = None
-    while time.monotonic() < deadline:
-        if job_id and db.job_cancel_requested(job_id):
-            _interrupt_comfy(prompt_id)
-            raise job_states.JobCancelledError("cancelled by user")
-        res = requests.get(f"{COMFYUI_URL}/history/{prompt_id}", timeout=10)
-        res.raise_for_status()
-        data = res.json()
-        if prompt_id in data:
-            history = data[prompt_id]
-            break
-        time.sleep(2)
-
+    history = _comfy.poll_history(prompt_id, timeout=_VIDEO_TIMEOUT, poll_interval=2.0, on_tick=on_tick)
     if history is None:
-        raise TimeoutError("ComfyUI did not finish rendering in time")
+        _cancel_prompt(prompt_id)
+        raise job_states.JobCancelledError("cancelled by user")
 
     # SaveVideo's history output lands under "images" (PreviewVideo.as_dict()
     # in ComfyUI's comfy_api) — same shape as image nodes, just with an
     # "animated" flag alongside. Not a typo.
     video_info = history["outputs"]["14"]["images"][0]
-    res = requests.get(
-        f"{COMFYUI_URL}/view",
-        params={"filename": video_info["filename"], "subfolder": video_info["subfolder"], "type": video_info["type"]},
-        timeout=60,
-    )
-    res.raise_for_status()
-    return res.content
+    return _comfy.fetch_output_bytes(video_info["filename"], video_info["subfolder"], video_info["type"])
 
 
 def _run_job(job_id: str, prompt: str, model_key: str, user_id: str, start_image_bytes: bytes | None = None):
