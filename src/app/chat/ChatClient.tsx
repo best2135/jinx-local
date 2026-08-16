@@ -754,9 +754,9 @@ export function ChatClient({
     (typeof assistantTagline === "string" ? assistantTagline.trim() : "") || "a local mind with a sharp edge.";
 
   return (
-    <div className="app-page app-route--chat chat-workspace mx-auto flex w-full max-w-[96rem] flex-1 flex-col gap-3 px-3 py-3 sm:px-5 sm:py-4 lg:min-h-0">
+    <div className="app-page app-route--chat chat-workspace mx-auto flex min-h-0 w-full max-w-[96rem] flex-1 flex-col gap-3 px-3 py-3 sm:px-5 sm:py-4">
       <div className="flex min-h-0 flex-1 flex-col gap-3 lg:grid lg:grid-cols-[17rem_minmax(0,1fr)]">
-        <div className="card chat-panel relative order-2 flex min-h-[32rem] min-w-0 flex-col overflow-hidden lg:order-none lg:col-start-2 lg:row-start-1 lg:min-h-0">
+        <div className="card chat-panel relative order-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:order-none lg:col-start-2 lg:row-start-1">
         <div className="flex min-w-0 items-center justify-between gap-4 border-b border-rule px-4 py-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-3">
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[14px] border border-accent-ink/30 bg-paper-2 text-ink">
@@ -1074,7 +1074,7 @@ export function ChatClient({
 
         <aside
           aria-labelledby="chat-sessions-heading"
-          className="card order-1 flex min-h-[22rem] min-w-0 flex-col overflow-hidden lg:order-none lg:col-start-1 lg:row-start-1 lg:min-h-0"
+          className="card order-1 flex min-h-[12rem] max-h-[30vh] min-w-0 flex-col overflow-hidden lg:order-none lg:col-start-1 lg:row-start-1 lg:min-h-0 lg:max-h-none"
         >
         <div className="flex items-center justify-between border-b border-rule px-4 py-3.5">
           <div>

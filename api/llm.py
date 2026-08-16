@@ -63,7 +63,7 @@ def _call_local(history_turns, latest_message, system_prompt, model):
         "model": model,
         "messages": _chat_messages(history_turns, latest_message, system_prompt),
         "stream": False,
-        "options": {"temperature": 0.9, "num_predict": 400},
+        "options": {"temperature": 0.9, "num_predict": -1},
     }
 
     try_think = _supports_think(model)
@@ -100,7 +100,7 @@ def stream_local(history_turns, latest_message, system_prompt, model):
         "model": model,
         "messages": _chat_messages(history_turns, latest_message, system_prompt),
         "stream": True,
-        "options": {"temperature": 0.9, "num_predict": 400},
+        "options": {"temperature": 0.9, "num_predict": -1},
     }
     try_think = _supports_think(model)
     if try_think:

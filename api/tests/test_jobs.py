@@ -1,9 +1,11 @@
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
-from api import db
+from api import db, job_runner, job_states
 
 
 class DurableJobTests(unittest.TestCase):
@@ -25,8 +27,8 @@ class DurableJobTests(unittest.TestCase):
         finally:
             conn.close()
 
-        self.assertEqual(versions, [1, 2, 3])
-        self.assertEqual(user_version, 3)
+        self.assertEqual(versions, [1, 2, 3, 4])
+        self.assertEqual(user_version, 4)
 
     def test_job_updates_are_persisted_and_owner_scoped(self):
         job_id = db.create_job("local", "video", "wan22")
@@ -45,13 +47,150 @@ class DurableJobTests(unittest.TestCase):
         db.init_db()
 
         job = db.get_job(job_id, "local")
-        self.assertEqual(job["status"], "error")
+        self.assertEqual(job["status"], "interrupted")
         self.assertEqual(job["error"], "job interrupted by backend restart")
+        self.assertIsNotNone(job["finished_at"])
 
     def test_job_updates_reject_unknown_columns(self):
         job_id = db.create_job("local", "download", "image:base")
         with self.assertRaises(ValueError):
             db.update_job(job_id, user_id="someone-else")
+
+    def test_mark_job_running_then_finished_stamp_timestamps(self):
+        job_id = db.create_job("local", "video", "wan22")
+        self.assertIsNone(db.get_job(job_id, "local")["started_at"])
+
+        db.mark_job_running(job_id)
+        job = db.get_job(job_id, "local")
+        self.assertEqual(job["status"], "running")
+        self.assertIsNotNone(job["started_at"])
+        self.assertIsNone(job["finished_at"])
+
+        db.mark_job_finished(job_id, job_states.DONE, result_file="clip.mp4")
+        job = db.get_job(job_id, "local")
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(job["result_file"], "clip.mp4")
+        self.assertIsNotNone(job["finished_at"])
+
+    def test_mark_job_finished_rejects_non_terminal_status(self):
+        job_id = db.create_job("local", "video", "wan22")
+        with self.assertRaises(ValueError):
+            db.mark_job_finished(job_id, job_states.RUNNING)
+
+
+class JobCancellationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_db_file = db._DB_FILE
+        db._DB_FILE = Path(self.temp_dir.name) / "jinx-test.db"
+        db.init_db()
+
+    def tearDown(self):
+        db._DB_FILE = self.original_db_file
+        self.temp_dir.cleanup()
+
+    def test_request_job_cancel_flags_active_job_and_noops_on_terminal(self):
+        job_id = db.create_job("local", "video", "wan22")
+
+        self.assertEqual(db.request_job_cancel(job_id, "local"), "queued")
+        self.assertTrue(db.job_cancel_requested(job_id))
+
+        db.mark_job_finished(job_id, job_states.DONE, result_file="clip.mp4")
+        # Cancelling an already-finished job is a no-op, surfaced via the
+        # returned status rather than re-flagging or raising.
+        self.assertEqual(db.request_job_cancel(job_id, "local"), "done")
+
+    def test_request_job_cancel_returns_none_for_unknown_or_unowned_job(self):
+        self.assertIsNone(db.request_job_cancel("does-not-exist", "local"))
+
+        job_id = db.create_job("local", "video", "wan22")
+        self.assertIsNone(db.request_job_cancel(job_id, "someone-else"))
+        self.assertFalse(db.job_cancel_requested(job_id))
+
+    def test_run_job_skips_work_when_already_cancelled_before_pickup(self):
+        job_id = db.create_job("local", "video", "wan22")
+        db.request_job_cancel(job_id, "local")
+
+        called = []
+        job_runner.run_job(job_id, lambda: called.append(True)).result(timeout=5)
+
+        self.assertEqual(called, [])
+        self.assertEqual(db.get_job(job_id, "local")["status"], "cancelled")
+
+    def test_run_job_translates_job_cancelled_error_to_cancelled_status(self):
+        job_id = db.create_job("local", "video", "wan22")
+
+        def work():
+            raise job_states.JobCancelledError("stop")
+
+        job_runner.run_job(job_id, work).result(timeout=5)
+        self.assertEqual(db.get_job(job_id, "local")["status"], "cancelled")
+
+    def test_run_job_translates_other_exceptions_to_error_status(self):
+        job_id = db.create_job("local", "video", "wan22")
+
+        def work():
+            raise RuntimeError("boom")
+
+        job_runner.run_job(job_id, work).result(timeout=5)
+        job = db.get_job(job_id, "local")
+        self.assertEqual(job["status"], "error")
+        self.assertEqual(job["error"], "boom")
+
+    def test_run_job_done_status_persists_extra_fields(self):
+        job_id = db.create_job("local", "video", "wan22")
+
+        job_runner.run_job(job_id, lambda: {"result_file": "clip.mp4"}).result(timeout=5)
+
+        job = db.get_job(job_id, "local")
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(job["result_file"], "clip.mp4")
+
+
+class JobRunnerConcurrencyTests(unittest.TestCase):
+    """JOB_CONCURRENCY defaults to 1 (no env override in this test process) —
+    see job_runner.py's note on why that's the right default for a
+    single-GPU local setup."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_db_file = db._DB_FILE
+        db._DB_FILE = Path(self.temp_dir.name) / "jinx-test.db"
+        db.init_db()
+
+    def tearDown(self):
+        db._DB_FILE = self.original_db_file
+        self.temp_dir.cleanup()
+
+    def test_concurrent_jobs_are_bounded_by_job_concurrency(self):
+        concurrency = job_runner.JOB_CONCURRENCY
+        job_ids = [db.create_job("local", "video", "wan22") for _ in range(concurrency + 2)]
+
+        active = 0
+        max_active = 0
+        lock = threading.Lock()
+        release = threading.Event()
+
+        def work():
+            nonlocal active, max_active
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+            release.wait(timeout=5)
+            with lock:
+                active -= 1
+            return None
+
+        futures = [job_runner.run_job(job_id, work) for job_id in job_ids]
+        time.sleep(0.3)  # let the pool actually pick up as much work as it's going to
+        self.assertLessEqual(max_active, concurrency)
+
+        release.set()
+        for future in futures:
+            future.result(timeout=5)
+
+        for job_id in job_ids:
+            self.assertEqual(db.get_job(job_id, "local")["status"], "done")
 
 
 if __name__ == "__main__":

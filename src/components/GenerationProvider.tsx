@@ -19,17 +19,41 @@ interface ImageResult {
   filename: string;
 }
 
-type JobStatus = "queued" | "running" | "done" | "error";
+type JobStatus = "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
 type ModelKind = "image" | "video" | "chat";
+
+/** Mirrors api/job_states.py's TERMINAL_STATUSES — a job in any of these
+ * states is done polling for, whether it got there via this tab's own
+ * "Cancel" button or another client (e.g. a future mobile cancel action). */
+const TERMINAL_JOB_STATUSES: ReadonlySet<JobStatus> = new Set(["done", "error", "cancelled", "interrupted"]);
 
 const POLL_INTERVAL_MS = 4000;
 const MODEL_DOWNLOAD_POLL_INTERVAL_MS = 2000;
+
+/** "auto" defers to the selected model's own registry default (see api/models/image.json). */
+export const IMAGE_RESOLUTIONS = [
+  { value: "auto", label: "Auto (model default)" },
+  { value: "1024x1024", label: "Square — 1024 × 1024" },
+  { value: "896x1152", label: "Portrait — 896 × 1152" },
+  { value: "832x1216", label: "Portrait tall — 832 × 1216" },
+  { value: "1152x896", label: "Landscape — 1152 × 896" },
+  { value: "1216x832", label: "Landscape wide — 1216 × 832" },
+  { value: "1248x1824", label: "Portrait XL — 1248 × 1824" },
+] as const;
+
+function parseResolution(resolution: string): { width: number; height: number } | null {
+  const match = /^(\d+)x(\d+)$/.exec(resolution);
+  if (!match) return null;
+  return { width: Number(match[1]), height: Number(match[2]) };
+}
 
 interface ImageState {
   prompt: string;
   setPrompt: (v: string) => void;
   model: string;
   setModel: (v: string) => void;
+  resolution: string;
+  setResolution: (v: string) => void;
   pending: boolean;
   error: string | null;
   result: ImageResult | null;
@@ -41,11 +65,20 @@ interface VideoState {
   setPrompt: (v: string) => void;
   model: string;
   setModel: (v: string) => void;
+  sourceImageBase64: string | null;
+  setSourceImage: (v: string | null) => void;
+  numClips: number;
+  setNumClips: (v: number) => void;
   submitting: boolean;
   error: string | null;
   jobId: string | null;
   jobStatus: JobStatus | null;
+  statusText: string | null;
+  progress: number | null;
+  cancelling: boolean;
   generate: () => Promise<void>;
+  generateChain: () => Promise<void>;
+  cancel: () => Promise<void>;
 }
 
 interface ModelDownloadState {
@@ -73,16 +106,21 @@ const GenerationContext = createContext<{ image: ImageState; video: VideoState; 
 export function GenerationProvider({ children }: { children: ReactNode }) {
   const [imagePrompt, setImagePrompt] = useState("");
   const [imageModel, setImageModel] = useState("");
+  const [imageResolution, setImageResolution] = useState("auto");
   const [imagePending, setImagePending] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
   const [imageResult, setImageResult] = useState<ImageResult | null>(null);
 
   const [videoPrompt, setVideoPrompt] = useState("");
   const [videoModel, setVideoModel] = useState("");
+  const [videoSourceImage, setVideoSourceImage] = useState<string | null>(null);
+  const [numClips, setNumClips] = useState(4);
   const [videoSubmitting, setVideoSubmitting] = useState(false);
   const [videoError, setVideoError] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<JobStatus | null>(null);
+  const [jobStatusText, setJobStatusText] = useState<string | null>(null);
+  const [jobProgress, setJobProgress] = useState<number | null>(null);
 
   const [modelKind, setModelKind] = useState<ModelKind | null>(null);
   const [modelKey, setModelKey] = useState<string | null>(null);
@@ -93,7 +131,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
   const [modelError, setModelError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!modelJobId || modelStatus === "done" || modelStatus === "error") return;
+    if (!modelJobId || (modelStatus && TERMINAL_JOB_STATUSES.has(modelStatus))) return;
     let cancelled = false;
 
     async function poll() {
@@ -147,22 +185,28 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const [videoCancelling, setVideoCancelling] = useState(false);
+
   useEffect(() => {
-    if (!jobId || jobStatus === "done" || jobStatus === "error") return;
-    let cancelled = false;
+    if (!jobId || (jobStatus && TERMINAL_JOB_STATUSES.has(jobStatus))) return;
+    let stopped = false;
 
     async function poll() {
       try {
         const res = await fetch(`/api/video/status/${jobId}`);
         const data = await res.json();
         if (!res.ok) throw new Error(data.error ?? "couldn't check status");
-        if (cancelled) return;
+        if (stopped) return;
         setJobStatus(data.status);
+        setJobStatusText(data.status_text ?? null);
+        setJobProgress(data.progress ?? null);
         if (data.status === "error") setVideoError(data.error ?? "generation failed");
+        if (TERMINAL_JOB_STATUSES.has(data.status)) setVideoCancelling(false);
       } catch (err) {
-        if (!cancelled) {
+        if (!stopped) {
           setVideoError(err instanceof Error ? err.message : "couldn't check status");
           setJobStatus("error");
+          setVideoCancelling(false);
         }
       }
     }
@@ -170,7 +214,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     const id = setInterval(() => void poll(), POLL_INTERVAL_MS);
     void poll();
     return () => {
-      cancelled = true;
+      stopped = true;
       clearInterval(id);
     };
   }, [jobId, jobStatus]);
@@ -184,10 +228,15 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     setImageResult(null);
 
     try {
+      const size = parseResolution(imageResolution);
       const res = await fetch("/api/image", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: trimmed, model: imageModel }),
+        body: JSON.stringify({
+          prompt: trimmed,
+          model: imageModel,
+          ...(size ? { width: size.width, height: size.height } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "generation failed");
@@ -206,7 +255,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     } finally {
       setImagePending(false);
     }
-  }, [imagePrompt, imageModel, imagePending]);
+  }, [imagePrompt, imageModel, imageResolution, imagePending]);
 
   const generateVideo = useCallback(async () => {
     const trimmed = videoPrompt.trim();
@@ -216,12 +265,18 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     setVideoError(null);
     setJobId(null);
     setJobStatus(null);
+    setJobStatusText(null);
+    setJobProgress(null);
 
     try {
       const res = await fetch("/api/video", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: trimmed, model: videoModel }),
+        body: JSON.stringify({
+          prompt: trimmed,
+          model: videoModel,
+          ...(videoSourceImage ? { sourceImageBase64: videoSourceImage } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "couldn't start generation");
@@ -232,7 +287,57 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     } finally {
       setVideoSubmitting(false);
     }
-  }, [videoPrompt, videoModel, videoSubmitting]);
+  }, [videoPrompt, videoModel, videoSourceImage, videoSubmitting]);
+
+  const generateChain = useCallback(async () => {
+    const trimmed = videoPrompt.trim();
+    if (!trimmed || videoSubmitting) return;
+
+    setVideoSubmitting(true);
+    setVideoError(null);
+    setJobId(null);
+    setJobStatus(null);
+    setJobStatusText(null);
+    setJobProgress(null);
+
+    try {
+      const res = await fetch("/api/video/chain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: trimmed,
+          numClips,
+          model: videoModel,
+          ...(videoSourceImage ? { sourceImageBase64: videoSourceImage } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "couldn't start generation");
+      setJobId(data.job_id);
+      setJobStatus("queued");
+    } catch (err) {
+      setVideoError(err instanceof Error ? err.message : "couldn't start generation");
+    } finally {
+      setVideoSubmitting(false);
+    }
+  }, [videoPrompt, videoModel, videoSourceImage, numClips, videoSubmitting]);
+
+  const cancelVideoJob = useCallback(async () => {
+    if (!jobId || videoCancelling) return;
+    setVideoCancelling(true);
+    try {
+      const res = await fetch(`/api/jobs/${jobId}/cancel`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "couldn't cancel generation");
+      // ok: false means the job already reached a terminal status before this
+      // request landed — the next poll tick will pick that up and clear
+      // videoCancelling itself, so nothing else to do here.
+      if (!data.ok) setVideoCancelling(false);
+    } catch (err) {
+      setVideoCancelling(false);
+      setVideoError(err instanceof Error ? err.message : "couldn't cancel generation");
+    }
+  }, [jobId, videoCancelling]);
 
   const value = useMemo(
     () => ({
@@ -241,6 +346,8 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         setPrompt: setImagePrompt,
         model: imageModel,
         setModel: setImageModel,
+        resolution: imageResolution,
+        setResolution: setImageResolution,
         pending: imagePending,
         error: imageError,
         result: imageResult,
@@ -251,11 +358,20 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         setPrompt: setVideoPrompt,
         model: videoModel,
         setModel: setVideoModel,
+        sourceImageBase64: videoSourceImage,
+        setSourceImage: setVideoSourceImage,
+        numClips,
+        setNumClips,
         submitting: videoSubmitting,
         error: videoError,
         jobId,
         jobStatus,
+        statusText: jobStatusText,
+        progress: jobProgress,
+        cancelling: videoCancelling,
         generate: generateVideo,
+        generateChain,
+        cancel: cancelVideoJob,
       },
       models: {
         kind: modelKind,
@@ -270,12 +386,15 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     [
       imagePrompt,
       imageModel,
+      imageResolution,
       imagePending,
       imageError,
       imageResult,
       generateImage,
       videoPrompt,
       videoModel,
+      videoSourceImage,
+      numClips,
       videoSubmitting,
       videoError,
       modelKind,
@@ -287,7 +406,12 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       startModelDownload,
       jobId,
       jobStatus,
+      jobStatusText,
+      jobProgress,
+      videoCancelling,
       generateVideo,
+      generateChain,
+      cancelVideoJob,
     ],
   );
 

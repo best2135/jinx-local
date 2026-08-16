@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { connection } from "next/server";
 import { Suspense } from "react";
 
-import { getAssistantSettings, getChatModelStatus, getImageModels, getVideoModels } from "@/lib/api";
+import { getAssistantSettings, getChatModels, getChatModelStatus, getImageModels, getVideoModels } from "@/lib/api";
 
 import { SettingsClient } from "./SettingsClient";
 
@@ -16,15 +16,17 @@ export default async function SettingsPage() {
   const settingsPromise = getAssistantSettings();
   const imageModelsPromise = getImageModels();
   const videoModelsPromise = getVideoModels();
+  const chatModelsPromise = getChatModels();
   const chatStatusPromise = settingsPromise.then((settings) =>
     settings.chat_model ? getChatModelStatus(settings.chat_model) : { installed: false },
   );
 
-  const [settingsResult, imageModelsResult, videoModelsResult, chatStatusResult] =
+  const [settingsResult, imageModelsResult, videoModelsResult, chatModelsResult, chatStatusResult] =
     await Promise.allSettled([
       settingsPromise,
       imageModelsPromise,
       videoModelsPromise,
+      chatModelsPromise,
       chatStatusPromise,
   ]);
 
@@ -51,6 +53,8 @@ export default async function SettingsPage() {
     imageModelsResult.status === "fulfilled" ? imageModelsResult.value.models : [];
   const videoModels =
     videoModelsResult.status === "fulfilled" ? videoModelsResult.value.models : [];
+  const installedChatModels =
+    chatModelsResult.status === "fulfilled" ? chatModelsResult.value.models.filter((m) => m.installed) : [];
   const chatModelInstalled =
     chatStatusResult.status === "fulfilled" ? chatStatusResult.value.installed : false;
 
@@ -74,6 +78,7 @@ export default async function SettingsPage() {
         initialHfToken={settings.hf_token}
         initialChatModel={settings.chat_model}
         initialChatModelInstalled={chatModelInstalled}
+        installedChatModels={installedChatModels}
         settingsAvailable={settingsAvailable}
         imageModels={imageModels}
         imageModelsAvailable={imageModelsResult.status === "fulfilled"}

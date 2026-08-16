@@ -9,6 +9,7 @@ Run from the jinx-web repo root:
 """
 import asyncio
 import base64
+import binascii
 import hashlib
 import json
 import os
@@ -22,7 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from api import chat_store, db, image_models, models_download, settings_store, system_health, video_models
+from api import chat_store, db, image_models, job_states, models_download, settings_store, system_health, video_models
 from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
 from api.image_models import MODEL_CHOICES, generate_image
 from api.llm import _call_local, stream_local
@@ -85,6 +86,8 @@ class ImageRequest(BaseModel):
     prompt: str
     user_id: str
     model: str = "juggernaut"
+    width: int | None = None
+    height: int | None = None
 
 
 class ImageResponse(BaseModel):
@@ -97,6 +100,7 @@ class ModelInfo(BaseModel):
     key: str
     label: str
     hint: str | None = None
+    type: str | None = None
     installed: bool = False
     size_gb: float | None = None
     license: str | None = None
@@ -139,6 +143,7 @@ class VideoRequest(BaseModel):
     prompt: str
     user_id: str
     model: str = video_models.DEFAULT_MODEL
+    source_image_base64: str | None = None
 
 
 class VideoJobResponse(BaseModel):
@@ -148,6 +153,20 @@ class VideoJobResponse(BaseModel):
 class VideoStatusResponse(BaseModel):
     status: str
     error: str | None = None
+    status_text: str | None = None
+    progress: float | None = None
+
+
+class JobCancelResponse(BaseModel):
+    ok: bool
+
+
+class VideoChainRequest(BaseModel):
+    prompt: str
+    user_id: str
+    num_clips: int = 4
+    source_image_base64: str | None = None
+    model: str | None = None
 
 
 class SessionCreateRequest(BaseModel):
@@ -739,7 +758,7 @@ async def image(req: ImageRequest, x_internal_secret: str | None = Header(defaul
         raise HTTPException(status_code=400, detail=f"unknown model, choose one of {list(MODEL_CHOICES)}")
 
     try:
-        data, backend = await asyncio.to_thread(generate_image, prompt, req.model)
+        data, backend = await asyncio.to_thread(generate_image, prompt, req.model, req.width, req.height)
     except TimeoutError:
         raise HTTPException(status_code=504, detail="image gen timed out, try again in a sec") from None
     except Exception as e:
@@ -754,6 +773,30 @@ async def image(req: ImageRequest, x_internal_secret: str | None = Header(defaul
     return ImageResponse(image_base64=base64.b64encode(data).decode("ascii"), backend=backend, model=req.model)
 
 
+def _decode_source_image(source_image_base64: str | None) -> bytes | None:
+    if not source_image_base64:
+        return None
+    try:
+        return base64.b64decode(source_image_base64, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=400, detail="invalid source_image_base64") from None
+
+
+@app.post("/jobs/{job_id}/cancel", response_model=JobCancelResponse)
+async def cancel_job(job_id: str, user_id: str, x_internal_secret: str | None = Header(default=None)):
+    """Kind-agnostic — works for any row in the `jobs` table (video,
+    model_download, and any future job kind), since cancellation is
+    cooperative at the job_runner/db layer, not per-kind. `ok=False` means
+    the job exists but already reached a terminal status before this request
+    landed — a no-op, not an error."""
+    _require_internal_secret(x_internal_secret)
+
+    status = await asyncio.to_thread(db.request_job_cancel, job_id, user_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    return JobCancelResponse(ok=status in job_states.ACTIVE_STATUSES)
+
+
 @app.post("/video", response_model=VideoJobResponse)
 async def video(req: VideoRequest, x_internal_secret: str | None = Header(default=None)):
     _require_internal_secret(x_internal_secret)
@@ -766,7 +809,40 @@ async def video(req: VideoRequest, x_internal_secret: str | None = Header(defaul
             status_code=400, detail=f"unknown model, choose one of {list(video_models.MODEL_CHOICES)}"
         )
 
-    job_id = await asyncio.to_thread(video_models.start_job, prompt, req.user_id, req.model)
+    start_image_bytes = _decode_source_image(req.source_image_base64)
+
+    job_id = await asyncio.to_thread(video_models.start_job, prompt, req.user_id, req.model, start_image_bytes)
+    return VideoJobResponse(job_id=job_id)
+
+
+@app.post("/video/chain", response_model=VideoJobResponse)
+async def video_chain(req: VideoChainRequest, x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+
+    prompt = req.prompt.strip()
+    if not prompt:
+        raise HTTPException(status_code=400, detail="empty prompt")
+
+    num_clips = max(2, min(6, req.num_clips))
+    start_image_bytes = _decode_source_image(req.source_image_base64)
+
+    t2v_key, i2v_key = video_models.resolve_chain_models(
+        req.model, lambda key: models_download.is_installed("video", key)
+    )
+    if i2v_key is None or not models_download.is_installed("video", i2v_key):
+        raise HTTPException(
+            status_code=400,
+            detail="joining clips needs the Wan 2.2 image-to-video model installed — download it in Settings first",
+        )
+    if start_image_bytes is None and (t2v_key is None or not models_download.is_installed("video", t2v_key)):
+        raise HTTPException(
+            status_code=400,
+            detail="the first clip needs the Wan 2.2 text-to-video model installed (or start from an existing image)",
+        )
+
+    job_id = await asyncio.to_thread(
+        video_models.start_chain_job, prompt, req.user_id, num_clips, start_image_bytes, t2v_key, i2v_key
+    )
     return VideoJobResponse(job_id=job_id)
 
 
@@ -781,7 +857,9 @@ async def video_status(
     job = video_models.get_job_status(job_id, user_id)
     if job is None:
         raise HTTPException(status_code=404, detail="unknown job")
-    return VideoStatusResponse(status=job["status"], error=job.get("error"))
+    return VideoStatusResponse(
+        status=job["status"], error=job.get("error"), status_text=job.get("status_text"), progress=job.get("progress")
+    )
 
 
 @app.get("/video/result/{job_id}")
