@@ -12,6 +12,9 @@ interface GenerationInfo {
   model: string;
   prompt: string;
   created_at: string;
+  job_id?: string | null;
+  parent_id?: string | null;
+  operation?: string | null;
 }
 
 function EmptyIcon() {
@@ -47,6 +50,15 @@ function DownloadIcon() {
   );
 }
 
+type OperationName = "upscale_image" | "image_to_video";
+
+const OPERATION_STATUS_PATH: Record<OperationName, "image" | "video"> = {
+  upscale_image: "image",
+  image_to_video: "video",
+};
+
+const OPERATION_POLL_INTERVAL_MS = 2000;
+
 export function ArchiveClient() {
   const router = useRouter();
   const video = useGeneration().video;
@@ -56,7 +68,58 @@ export function ArchiveClient() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<GenerationInfo | null>(null);
   const [animatingId, setAnimatingId] = useState<string | null>(null);
+  const [operationPendingKey, setOperationPendingKey] = useState<string | null>(null);
   const previewDialogRef = useRef<HTMLDialogElement>(null);
+
+  async function refreshGenerations() {
+    try {
+      const res = await fetch("/api/archive");
+      const data = await res.json();
+      if (res.ok) setGenerations(data.generations ?? []);
+    } catch {
+      // best-effort refresh — the operation itself already succeeded
+    }
+  }
+
+  /**
+   * One-click cross-modal operation (see api/operations.py) — starts the
+   * job, then polls in place until it's done and refreshes the archive list
+   * so the new provenance-linked artifact appears. Unlike GenerationProvider's
+   * image/video polling, this doesn't survive navigation: if the user leaves
+   * the page mid-poll the job still finishes server-side, it just won't
+   * auto-refresh here — reloading /archive shows it once done.
+   */
+  async function runOperation(name: OperationName, g: GenerationInfo) {
+    const key = `${g.id}:${name}`;
+    setOperationPendingKey(key);
+    setError(null);
+    try {
+      const res = await fetch(`/api/operations/${name}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ inputArtifactId: g.id }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "couldn't start that");
+
+      const statusPath = OPERATION_STATUS_PATH[name];
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, OPERATION_POLL_INTERVAL_MS));
+        const statusRes = await fetch(`/api/${statusPath}/status/${data.job_id}`);
+        const statusData = await statusRes.json();
+        if (!statusRes.ok) throw new Error(statusData.error ?? "couldn't check status");
+        if (statusData.status === "done") break;
+        if (statusData.status === "error" || statusData.status === "cancelled" || statusData.status === "interrupted") {
+          throw new Error(statusData.error ?? `${name} didn't finish (${statusData.status})`);
+        }
+      }
+      await refreshGenerations();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "couldn't complete that operation");
+    } finally {
+      setOperationPendingKey(null);
+    }
+  }
 
   async function animateGeneration(g: GenerationInfo) {
     setAnimatingId(g.id);
@@ -269,14 +332,32 @@ export function ArchiveClient() {
                   download
                 </a>
                 {active.kind === "image" && (
-                  <button
-                    type="button"
-                    onClick={() => void animateGeneration(active)}
-                    disabled={animatingId === active.id}
-                    className="btn btn--outline btn--sm disabled:opacity-50"
-                  >
-                    {animatingId === active.id ? "loading…" : "animate this image"}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void runOperation("upscale_image", active)}
+                      disabled={operationPendingKey !== null}
+                      className="btn btn--outline btn--sm disabled:opacity-50"
+                    >
+                      {operationPendingKey === `${active.id}:upscale_image` ? "upscaling…" : "upscale"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void runOperation("image_to_video", active)}
+                      disabled={operationPendingKey !== null}
+                      className="btn btn--outline btn--sm disabled:opacity-50"
+                    >
+                      {operationPendingKey === `${active.id}:image_to_video` ? "animating…" : "quick animate"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void animateGeneration(active)}
+                      disabled={animatingId === active.id}
+                      className="btn btn--outline btn--sm disabled:opacity-50"
+                    >
+                      {animatingId === active.id ? "loading…" : "animate this image"}
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"

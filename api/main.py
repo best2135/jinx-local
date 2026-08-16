@@ -23,7 +23,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from api import chat_store, db, image_models, job_states, models_download, settings_store, system_health, video_models
+from api import (
+    chat_store,
+    db,
+    image_models,
+    job_states,
+    models_download,
+    operations,
+    settings_store,
+    system_health,
+    video_models,
+)
 from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
 from api.image_models import MODEL_CHOICES
 from api.llm import _call_local, stream_local
@@ -168,6 +178,17 @@ class VideoStatusResponse(BaseModel):
 
 class JobCancelResponse(BaseModel):
     ok: bool
+
+
+class OperationRequest(BaseModel):
+    user_id: str
+    input_artifact_id: str | None = None
+    prompt: str | None = None
+    model: str | None = None
+
+
+class OperationResponse(BaseModel):
+    job_id: str
 
 
 class VideoChainRequest(BaseModel):
@@ -1109,3 +1130,25 @@ async def _vram_warning(kind: str, model_key: str) -> str | None:
         f"This model's weights are ~{required_gb:.1f}GB but only about {free_gb:.1f}GB VRAM "
         "looks free right now — it may run slowly or fail to load."
     )
+
+
+# --- cross-modal operations (upscale, image-to-video) ------------------------
+
+
+@app.post("/operations/{name}", response_model=OperationResponse)
+async def start_operation(name: str, req: OperationRequest, x_internal_secret: str | None = Header(default=None)):
+    """Kind-agnostic dispatch through api/operations.py's fixed table — see
+    that module's docstring for why this isn't a generic graph engine."""
+    _require_internal_secret(x_internal_secret)
+
+    params = {}
+    if req.prompt:
+        params["prompt"] = req.prompt
+    if req.model:
+        params["model"] = req.model
+
+    try:
+        job_id = await asyncio.to_thread(operations.start_operation, name, req.user_id, req.input_artifact_id, params)
+    except operations.OperationError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return OperationResponse(job_id=job_id)

@@ -287,7 +287,10 @@ def _comfy_generate_video(
     return data, params
 
 
-def _run_job(job_id: str, prompt: str, model_key: str, user_id: str, start_image_bytes: bytes | None = None):
+def _run_job(
+    job_id: str, prompt: str, model_key: str, user_id: str, start_image_bytes: bytes | None = None,
+    parent_id: str | None = None, operation: str | None = None,
+):
     def work():
         data, params = _comfy_generate_video(prompt, model_key, start_image_bytes, job_id=job_id)
         VIDEO_DIR.mkdir(parents=True, exist_ok=True)
@@ -296,19 +299,28 @@ def _run_job(job_id: str, prompt: str, model_key: str, user_id: str, start_image
         db.record_generation(
             user_id, "video", model_key, prompt, file_name,
             job_id=job_id, params_json=json.dumps(params, separators=(",", ":")),
+            parent_id=parent_id, operation=operation,
         )
         return {"result_file": file_name}
 
     job_runner.run_job(job_id, work, label="video job")
 
 
-def start_job(prompt: str, user_id: str, model_key: str = DEFAULT_MODEL, start_image_bytes: bytes | None = None) -> str:
+def start_job(
+    prompt: str, user_id: str, model_key: str = DEFAULT_MODEL, start_image_bytes: bytes | None = None,
+    parent_id: str | None = None, operation: str | None = None,
+) -> str:
+    """`parent_id`/`operation`, if given, provenance-link the resulting
+    artifact back to the source image it was animated from (see
+    api/operations.py's `image_to_video`) — omitted by the plain `/video`
+    route, which operates on raw uploaded bytes with no archived source to
+    link to."""
     if model_key not in MODEL_CHOICES:
         model_key = DEFAULT_MODEL
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
 
     job_id = db.create_job(user_id, "video", model_key)
-    _run_job(job_id, prompt, model_key, user_id, start_image_bytes)
+    _run_job(job_id, prompt, model_key, user_id, start_image_bytes, parent_id, operation)
     return job_id
 
 

@@ -382,6 +382,29 @@ export function cancelJob(jobId: string, userId: string): Promise<JobCancelResul
   return callBackend<JobCancelResult>(`/jobs/${jobId}/cancel?user_id=${encodeURIComponent(userId)}`, {});
 }
 
+export interface OperationJob {
+  job_id: string;
+}
+
+/**
+ * Dispatches a cross-modal operation (e.g. "upscale_image", "image_to_video")
+ * through the fixed table in api/operations.py — takes an existing archived
+ * artifact as input, produces a new one provenance-linked to it.
+ */
+export function startOperation(
+  name: string,
+  userId: string,
+  inputArtifactId: string,
+  options: { prompt?: string; model?: string } = {},
+): Promise<OperationJob> {
+  return callBackend<OperationJob>(`/operations/${name}`, {
+    user_id: userId,
+    input_artifact_id: inputArtifactId,
+    ...(options.prompt ? { prompt: options.prompt } : {}),
+    ...(options.model ? { model: options.model } : {}),
+  });
+}
+
 /**
  * Raw fetch of the finished video file — not JSON, so this bypasses
  * handleResponse/callBackendGet. The caller (a Route Handler) streams the
