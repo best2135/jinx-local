@@ -36,6 +36,13 @@ function downloadName(g: GenerationInfo) {
   return `jinx-${g.kind}-${g.model}-${g.id}.${ext}`;
 }
 
+/** Human label for a derived artifact's `operation` field (see api/operations.py) — null for an ordinary generation. */
+function operationLabel(g: GenerationInfo): string | null {
+  if (g.operation === "upscale_image") return "upscaled";
+  if (g.operation === "image_to_video") return "animated";
+  return null;
+}
+
 function DownloadIcon() {
   return (
     <svg aria-hidden width="13" height="13" viewBox="0 0 24 24" fill="none">
@@ -242,7 +249,7 @@ export function ArchiveClient() {
                 aria-haspopup="dialog"
                 className="flex flex-1 flex-col overflow-hidden text-left"
               >
-                <div className="aspect-square w-full overflow-hidden bg-paper-2">
+                <div className="relative aspect-square w-full overflow-hidden bg-paper-2">
                   {g.kind === "image" ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -263,6 +270,11 @@ export function ArchiveClient() {
                       aria-label={`Video preview: ${g.prompt}`}
                       className="h-full w-full object-cover"
                     />
+                  )}
+                  {operationLabel(g) && (
+                    <span className="mono-label absolute bottom-2 left-2 rounded-full bg-ink/80 px-2 py-0.5 text-paper">
+                      {operationLabel(g)}
+                    </span>
                   )}
                 </div>
                 <div className="flex flex-col gap-1 p-3">
@@ -395,6 +407,7 @@ export function ArchiveClient() {
               <p className="break-words text-[15px] text-pretty">{active.prompt}</p>
               <span className="mono-label">
                 {active.model} · {formatDate(active.created_at)}
+                {operationLabel(active) && ` · ${operationLabel(active)}`}
               </span>
             </div>
           </div>
