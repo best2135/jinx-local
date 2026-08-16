@@ -153,6 +153,10 @@ def list_chat_models() -> list[dict]:
             "license_note": None,
             "source_url": None,
             "downloadable": False,
+            # Every installed Ollama tag is implicitly chat-capable — Ollama
+            # doesn't expose finer-grained per-model task capabilities this
+            # app uses (see api/capabilities.py).
+            "capabilities": ["chat"],
         }
     return sorted(models_by_tag.values(), key=lambda model: model["key"].casefold())
 
@@ -192,6 +196,7 @@ def list_models(kind: str) -> list[dict]:
                 "license_note": install.get("license_note"),
                 "source_url": install.get("source_url"),
                 "downloadable": bool(install.get("files")),
+                "capabilities": profile.get("capabilities") or [],
             }
         )
     return out

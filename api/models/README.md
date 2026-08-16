@@ -14,6 +14,13 @@ load time (currently just `${COMFYUI_CKPT}` on the `juggernaut` image entry) —
 everything else is a literal filename that must exist in ComfyUI's models
 folder.
 
+Every entry must also carry a non-empty `"capabilities"` array (e.g.
+`["text_to_image"]`, `["text_to_video", "image_to_video"]`) — `model_registry.py`
+raises at load time if one is missing. Valid values are the `api/capabilities.py`
+`Capability` enum's six members; `api/capabilities.installed_models_for()` is
+how a caller asks for "an installed model that can do X" without hardcoding
+model keys.
+
 **`video.json`'s `wan22` entry ships with placeholder filenames** matching
 the Comfy-Org repackaged Wan 2.2 14B naming convention at the time this was
 written — this space moves fast and repackaging names drift. Verify the
