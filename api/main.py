@@ -113,6 +113,7 @@ class ModelInfo(BaseModel):
     license_note: str | None = None
     source_url: str | None = None
     downloadable: bool = False
+    capabilities: list[str] = []
 
 
 class ModelListResponse(BaseModel):
