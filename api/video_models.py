@@ -21,6 +21,7 @@ api/model_registry.py. Ships with one entry (standard Wan 2.2 14B, official
 Comfy-Org repackaged weights) — deliberately not a community
 "uncensored"/NSFW fine-tune.
 """
+import json
 import math
 import random
 import subprocess
@@ -82,7 +83,9 @@ def _fit_to_pixel_budget(src_w: int, src_h: int, budget_w: int, budget_h: int) -
 def _workflow(
     prompt: str, seed: int, model_key: str,
     start_image_name: str | None = None, width: int | None = None, height: int | None = None,
-) -> dict:
+) -> tuple[dict, dict]:
+    """Returns (graph, params) — `params` is the parameter snapshot captured
+    into `generations.params_json` (see ORCHESTRATION_PLAN.md §6)."""
     profile = MODEL_CHOICES[model_key]
     d = profile["defaults"]
 
@@ -175,13 +178,17 @@ def _workflow(
             "inputs": {"video": ["13", 0], "filename_prefix": "jinxweb_video", "format": "mp4", "codec": "auto"},
         },
     })
-    return graph
+    params = {
+        "seed": seed, "width": width or d["width"], "height": height or d["height"],
+        "steps": d["steps"], "cfg": d["cfg"], "length": d["length"], "fps": d["fps"],
+    }
+    return graph, params
 
 
 def _workflow_5b(
     profile: dict, prompt: str, seed: int,
     start_image_name: str | None, width: int | None = None, height: int | None = None,
-) -> dict:
+) -> tuple[dict, dict]:
     """wan22_ti2v_5b: a single dense model, not a high/low-noise expert pair —
     one UNETLoader, one KSampler pass. Structurally simpler than the 14B
     two-expert graph in _workflow above."""
@@ -220,7 +227,11 @@ def _workflow_5b(
             "inputs": {"video": ["13", 0], "filename_prefix": "jinxweb_video", "format": "mp4", "codec": "auto"},
         },
     })
-    return graph
+    params = {
+        "seed": seed, "width": width or d["width"], "height": height or d["height"],
+        "steps": d["steps"], "cfg": d["cfg"], "length": d["length"], "fps": d["fps"],
+    }
+    return graph, params
 
 
 def _cancel_prompt(prompt_id: str) -> None:
@@ -241,9 +252,10 @@ def _cancel_prompt(prompt_id: str) -> None:
 
 def _comfy_generate_video(
     prompt: str, model_key: str, start_image_bytes: bytes | None = None, job_id: str | None = None,
-) -> bytes:
+) -> tuple[bytes, dict]:
     """Blocking. Queues a prompt on local ComfyUI and waits for the mp4
-    bytes. When `job_id` is given, the poll loop checks that job's
+    bytes, returning them alongside the parameter snapshot `_workflow`
+    resolved for it. When `job_id` is given, the poll loop checks that job's
     `cancel_requested` flag on every tick and raises `JobCancelledError`
     instead of continuing to wait."""
     seed = random.randint(0, 2**32 - 1)
@@ -256,7 +268,7 @@ def _comfy_generate_video(
             d = MODEL_CHOICES[model_key]["defaults"]
             width, height = _fit_to_pixel_budget(size[0], size[1], d["width"], d["height"])
 
-    graph = _workflow(prompt, seed, model_key, start_image_name, width, height)
+    graph, params = _workflow(prompt, seed, model_key, start_image_name, width, height)
     prompt_id = _comfy.submit_workflow(graph)
 
     def on_tick():
@@ -271,16 +283,20 @@ def _comfy_generate_video(
     # in ComfyUI's comfy_api) — same shape as image nodes, just with an
     # "animated" flag alongside. Not a typo.
     video_info = history["outputs"]["14"]["images"][0]
-    return _comfy.fetch_output_bytes(video_info["filename"], video_info["subfolder"], video_info["type"])
+    data = _comfy.fetch_output_bytes(video_info["filename"], video_info["subfolder"], video_info["type"])
+    return data, params
 
 
 def _run_job(job_id: str, prompt: str, model_key: str, user_id: str, start_image_bytes: bytes | None = None):
     def work():
-        data = _comfy_generate_video(prompt, model_key, start_image_bytes, job_id=job_id)
+        data, params = _comfy_generate_video(prompt, model_key, start_image_bytes, job_id=job_id)
         VIDEO_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.mp4"
         (VIDEO_DIR / file_name).write_bytes(data)
-        db.record_generation(user_id, "video", model_key, prompt, file_name)
+        db.record_generation(
+            user_id, "video", model_key, prompt, file_name,
+            job_id=job_id, params_json=json.dumps(params, separators=(",", ":")),
+        )
         return {"result_file": file_name}
 
     job_runner.run_job(job_id, work, label="video job")
@@ -363,6 +379,7 @@ def _run_chain_job(
     def work():
         db.update_job(job_id, status_text=f"clip 1/{num_clips}", progress=0.0)
         clips: list[bytes] = []
+        clip_params: dict = {}
         current_start_image = start_image_bytes
         for i in range(num_clips):
             if db.job_cancel_requested(job_id):
@@ -371,7 +388,7 @@ def _run_chain_job(
             # every clip after that (and clip 1 if a source image was given)
             # continues from a real frame via the i2v model.
             model_key = i2v_key if current_start_image is not None else t2v_key
-            data = _comfy_generate_video(prompt, model_key, current_start_image, job_id=job_id)
+            data, clip_params = _comfy_generate_video(prompt, model_key, current_start_image, job_id=job_id)
             clips.append(data)
             db.update_job(job_id, status_text=f"clip {min(i + 2, num_clips)}/{num_clips}", progress=(i + 1) / (num_clips + 1))
             if i < num_clips - 1:
@@ -383,7 +400,13 @@ def _run_chain_job(
         VIDEO_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.mp4"
         (VIDEO_DIR / file_name).write_bytes(joined)
-        db.record_generation(user_id, "video", i2v_key, prompt, file_name)
+        # Snapshot of the last clip's sampling params, plus num_clips — a
+        # chain job has no single "the" seed/params the way one clip does.
+        params = {**clip_params, "num_clips": num_clips}
+        db.record_generation(
+            user_id, "video", i2v_key, prompt, file_name,
+            job_id=job_id, params_json=json.dumps(params, separators=(",", ":")),
+        )
         return {"result_file": file_name, "progress": 1.0}
 
     job_runner.run_job(job_id, work, label="chain job")

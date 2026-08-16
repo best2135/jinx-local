@@ -11,6 +11,7 @@ the asymmetry ORCHESTRATION_PLAN.md's Phase 3 calls out. There's no cloud
 fallback here either — a failure surfaces as a failed job, not a silent
 degradation.
 """
+import json
 import random
 from pathlib import Path
 
@@ -35,7 +36,13 @@ def _clamp_dim(value: int) -> int:
     return max(512, min(2048, round(value / 8) * 8))
 
 
-def _workflow(prompt: str, seed: int, model_key: str, width: int | None = None, height: int | None = None) -> dict:
+def _workflow(
+    prompt: str, seed: int, model_key: str, width: int | None = None, height: int | None = None,
+) -> tuple[dict, dict]:
+    """Returns (graph, params) — `params` is the parameter snapshot captured
+    into `generations.params_json` (see ORCHESTRATION_PLAN.md §6), built
+    here rather than recomputed by the caller since this function already
+    resolves every value that goes into it (seed/steps/cfg/width/height)."""
     profile = MODEL_CHOICES[model_key]
     width = _clamp_dim(width) if width else profile.get("width", 1024)
     height = _clamp_dim(height) if height else profile.get("height", 1024)
@@ -82,7 +89,8 @@ def _workflow(prompt: str, seed: int, model_key: str, width: int | None = None, 
             "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
             "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "jinxweb_flux", "images": ["8", 0]}},
         })
-        return graph
+        params = {"seed": seed, "width": width, "height": height, "steps": 20, "cfg": 1}
+        return graph, params
 
     clip_ref = ["4", 1]
     graph = {
@@ -114,7 +122,11 @@ def _workflow(prompt: str, seed: int, model_key: str, width: int | None = None, 
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
         "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "jinxweb", "images": ["8", 0]}},
     })
-    return graph
+    params = {
+        "seed": seed, "width": width, "height": height,
+        "steps": profile.get("steps", 30), "cfg": profile.get("cfg", 4),
+    }
+    return graph, params
 
 
 def _cancel_prompt(prompt_id: str) -> None:
@@ -130,14 +142,15 @@ def _cancel_prompt(prompt_id: str) -> None:
 
 def _comfy_generate(
     prompt: str, model_key: str, width: int | None = None, height: int | None = None, job_id: str | None = None,
-) -> bytes:
-    """Blocking. Queues a prompt on local ComfyUI and waits for the PNG.
-    When `job_id` is given, checks that job's `cancel_requested` flag on
+) -> tuple[bytes, dict]:
+    """Blocking. Queues a prompt on local ComfyUI and waits for the PNG,
+    returning it alongside the parameter snapshot `_workflow` resolved for
+    it. When `job_id` is given, checks that job's `cancel_requested` flag on
     every poll tick and raises `JobCancelledError` instead of continuing to
     wait — same cooperative-cancellation shape as video_models.py's
     _comfy_generate_video."""
     seed = random.randint(0, 2**32 - 1)
-    graph = _workflow(prompt, seed, model_key, width, height)
+    graph, params = _workflow(prompt, seed, model_key, width, height)
 
     prompt_id = _comfy.submit_workflow(graph)
 
@@ -150,19 +163,23 @@ def _comfy_generate(
         raise job_states.JobCancelledError("cancelled by user")
 
     image_info = history["outputs"]["9"]["images"][0]
-    return _comfy.fetch_output_bytes(image_info["filename"], image_info["subfolder"], image_info["type"])
+    data = _comfy.fetch_output_bytes(image_info["filename"], image_info["subfolder"], image_info["type"])
+    return data, params
 
 
 def _run_job(
     job_id: str, prompt: str, model_key: str, user_id: str,
-    width: int | None = None, height: int | None = None, gen_id: str | None = None,
+    width: int | None = None, height: int | None = None, gen_id: str | None = None, session_id: str | None = None,
 ):
     def work():
-        data = _comfy_generate(prompt, model_key, width, height, job_id=job_id)
+        data, params = _comfy_generate(prompt, model_key, width, height, job_id=job_id)
         IMAGE_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.png"
         (IMAGE_DIR / file_name).write_bytes(data)
-        db.record_generation(user_id, "image", model_key, prompt, file_name, gen_id=gen_id)
+        db.record_generation(
+            user_id, "image", model_key, prompt, file_name, gen_id=gen_id,
+            job_id=job_id, params_json=json.dumps(params, separators=(",", ":")), session_id=session_id,
+        )
         return {"result_file": file_name}
 
     job_runner.run_job(job_id, work, label="image job")
@@ -170,7 +187,7 @@ def _run_job(
 
 def start_job(
     prompt: str, user_id: str, model_key: str = DEFAULT_MODEL,
-    width: int | None = None, height: int | None = None, gen_id: str | None = None,
+    width: int | None = None, height: int | None = None, gen_id: str | None = None, session_id: str | None = None,
 ) -> str:
     """Returns a job_id immediately — width/height are optional per-request
     overrides (clamped to a multiple of 8 in [512, 2048] by `_workflow`),
@@ -178,13 +195,15 @@ def start_job(
     that isn't set either. `gen_id`, if given, becomes the resulting
     `generations` row's id instead of a freshly-generated one — lets a
     caller (chat_visuals) know the generation id up front, before the job
-    finishes, without needing it echoed back through the job row."""
+    finishes, without needing it echoed back through the job row. `session_id`
+    links the resulting artifact back to the chat session that requested it,
+    when there is one."""
     if model_key not in MODEL_CHOICES:
         model_key = DEFAULT_MODEL
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
 
     job_id = db.create_job(user_id, "image", model_key)
-    _run_job(job_id, prompt, model_key, user_id, width, height, gen_id)
+    _run_job(job_id, prompt, model_key, user_id, width, height, gen_id, session_id)
     return job_id
 
 

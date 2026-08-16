@@ -228,6 +228,9 @@ class GenerationInfo(BaseModel):
     model: str
     prompt: str
     created_at: str
+    job_id: str | None = None
+    parent_id: str | None = None
+    operation: str | None = None
 
 
 class ArchiveListResponse(BaseModel):
@@ -381,9 +384,13 @@ async def _await_image_job(job_id: str, user_id: str) -> bytes:
         await asyncio.sleep(_IMAGE_JOB_POLL_INTERVAL)
 
 
-async def _render_chat_image(user_id: str, prompt: str, model: str) -> tuple[ChatImageResponse, ChatAttachment]:
+async def _render_chat_image(
+    user_id: str, prompt: str, model: str, session_id: str | None = None,
+) -> tuple[ChatImageResponse, ChatAttachment]:
     generation_id = uuid.uuid4().hex
-    job_id = await asyncio.to_thread(image_models.start_job, prompt, user_id, model, None, None, generation_id)
+    job_id = await asyncio.to_thread(
+        image_models.start_job, prompt, user_id, model, gen_id=generation_id, session_id=session_id,
+    )
     data = await _await_image_job(job_id, user_id)
     attachment = ChatAttachment(kind="image", generation_id=generation_id, prompt=prompt, model=model)
     response = ChatImageResponse(
@@ -664,7 +671,9 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
             image_error = "No installed image model is available. Download one in Settings to render scenes."
         else:
             try:
-                image_response, image_attachment = await _render_chat_image(req.user_id, image_prompt, image_model)
+                image_response, image_attachment = await _render_chat_image(
+                    req.user_id, image_prompt, image_model, req.session_id
+                )
             except TimeoutError:
                 image_error = "The local image render timed out; the roleplay reply was saved without an image."
             except Exception as exc:
@@ -757,7 +766,9 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
                 image_error = "No installed image model is available. Download one in Settings to render scenes."
             else:
                 try:
-                    image_response, image_attachment = await _render_chat_image(req.user_id, image_prompt, image_model)
+                    image_response, image_attachment = await _render_chat_image(
+                        req.user_id, image_prompt, image_model, req.session_id
+                    )
                 except TimeoutError:
                     image_error = "The local image render timed out; the roleplay reply was saved without an image."
                 except Exception as exc:

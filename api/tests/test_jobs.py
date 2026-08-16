@@ -28,8 +28,8 @@ class DurableJobTests(unittest.TestCase):
         finally:
             conn.close()
 
-        self.assertEqual(versions, [1, 2, 3, 4])
-        self.assertEqual(user_version, 4)
+        self.assertEqual(versions, [1, 2, 3, 4, 5])
+        self.assertEqual(user_version, 5)
 
     def test_job_updates_are_persisted_and_owner_scoped(self):
         job_id = db.create_job("local", "video", "wan22")
@@ -69,6 +69,53 @@ class DurableJobTests(unittest.TestCase):
         gen_id = db.record_generation("local", "image", "juggernaut", "a cat", "abc.png")
         self.assertTrue(gen_id)
         self.assertEqual(db.get_generation(gen_id, "local")["file_name"], "abc.png")
+
+    def test_record_generation_provenance_fields_round_trip(self):
+        job_id = db.create_job("local", "image", "juggernaut")
+        params_json = '{"seed":42,"steps":30}'
+
+        gen_id = db.record_generation(
+            "local", "image", "juggernaut", "a cat", "abc.png",
+            job_id=job_id, params_json=params_json,
+        )
+
+        row = db.get_generation(gen_id, "local")
+        self.assertEqual(row["job_id"], job_id)
+        self.assertEqual(row["params_json"], params_json)
+        self.assertIsNone(row["parent_id"])
+        self.assertIsNone(row["operation"])
+        self.assertIsNone(row["session_id"])
+
+    def test_record_generation_parent_id_links_a_derived_artifact(self):
+        original_id = db.record_generation("local", "image", "juggernaut", "a cat", "abc.png")
+
+        derived_id = db.record_generation(
+            "local", "image", "juggernaut", "a cat", "abc-upscaled.png",
+            parent_id=original_id, operation="upscale_image",
+        )
+
+        row = db.get_generation(derived_id, "local")
+        self.assertEqual(row["parent_id"], original_id)
+        self.assertEqual(row["operation"], "upscale_image")
+
+    def test_record_generation_provenance_fields_stay_null_for_untouched_call_sites(self):
+        # Backward compatibility: callers that don't opt into the new
+        # provenance kwargs get NULLs, not an error or a default value.
+        gen_id = db.record_generation("local", "video", "wan22", "a dog", "clip.mp4")
+        row = db.get_generation(gen_id, "local")
+        self.assertIsNone(row["job_id"])
+        self.assertIsNone(row["parent_id"])
+        self.assertIsNone(row["operation"])
+        self.assertIsNone(row["params_json"])
+        self.assertIsNone(row["session_id"])
+
+    def test_list_generations_includes_provenance_fields(self):
+        job_id = db.create_job("local", "image", "juggernaut")
+        db.record_generation("local", "image", "juggernaut", "a cat", "abc.png", job_id=job_id, operation="generate_image")
+
+        generations = db.list_generations("local")
+        self.assertEqual(generations[0]["job_id"], job_id)
+        self.assertEqual(generations[0]["operation"], "generate_image")
 
     def test_mark_job_running_then_finished_stamp_timestamps(self):
         job_id = db.create_job("local", "video", "wan22")

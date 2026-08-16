@@ -1,3 +1,4 @@
+import json
 import tempfile
 import time
 import unittest
@@ -33,7 +34,7 @@ class ImageJobTests(unittest.TestCase):
 
     @patch("api.image_models._comfy_generate")
     def test_start_job_runs_to_completion_and_records_generation(self, mock_generate):
-        mock_generate.return_value = b"\x89PNG-fake-bytes"
+        mock_generate.return_value = (b"\x89PNG-fake-bytes", {"seed": 1, "width": 1024, "height": 1024})
 
         job_id = image_models.start_job("a cat", "local", "juggernaut")
         job = self._wait_for_terminal(job_id)
@@ -47,15 +48,28 @@ class ImageJobTests(unittest.TestCase):
         generations = db.list_generations("local")
         self.assertEqual(len(generations), 1)
         self.assertEqual(generations[0]["model"], "juggernaut")
+        self.assertEqual(generations[0]["job_id"], job_id)
+        self.assertEqual(json.loads(generations[0]["params_json"]), {"seed": 1, "width": 1024, "height": 1024})
 
     @patch("api.image_models._comfy_generate")
     def test_start_job_with_gen_id_uses_it_for_the_generation_row(self, mock_generate):
-        mock_generate.return_value = b"fake-png"
+        mock_generate.return_value = (b"fake-png", {"seed": 2})
 
         job_id = image_models.start_job("a cat", "local", "juggernaut", gen_id="my-gen-id")
         self._wait_for_terminal(job_id)
 
         self.assertIsNotNone(db.get_generation("my-gen-id", "local"))
+
+    @patch("api.image_models._comfy_generate")
+    def test_start_job_with_session_id_links_the_generation_row(self, mock_generate):
+        mock_generate.return_value = (b"fake-png", {"seed": 3})
+        session_id = db.create_session("local")  # session_id is a real FK to chat_sessions
+
+        job_id = image_models.start_job("a cat", "local", "juggernaut", session_id=session_id)
+        self._wait_for_terminal(job_id)
+
+        generations = db.list_generations("local")
+        self.assertEqual(generations[0]["session_id"], session_id)
 
     @patch("api.image_models._comfy_generate")
     def test_start_job_records_failure_as_error_status(self, mock_generate):
@@ -69,7 +83,7 @@ class ImageJobTests(unittest.TestCase):
         self.assertIsNone(image_models.get_job_result_path(job_id, "local"))
 
     def test_start_job_falls_back_to_default_model_for_unknown_key(self):
-        with patch("api.image_models._comfy_generate", return_value=b"x") as mock_generate:
+        with patch("api.image_models._comfy_generate", return_value=(b"x", {})) as mock_generate:
             job_id = image_models.start_job("a cat", "local", "not-a-real-model")
             self._wait_for_terminal(job_id)
             mock_generate.assert_called_once()
