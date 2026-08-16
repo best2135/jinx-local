@@ -245,13 +245,30 @@ def _interrupt_comfy(prompt_id: str) -> None:
     unconditionally — this is only reachable with `JOB_CONCURRENCY=1` for
     ComfyUI-backed jobs (see job_runner.py), so "the current prompt" is
     unambiguous. A temporary direct call, moves into ComfyUIProvider once a
-    provider boundary exists."""
+    provider boundary exists.
+
+    Also calls `/free` to unload the interrupted model — confirmed via
+    manual smoke test that leaving it loaded corrupts every *subsequent*
+    job for that model type, not just this one: ComfyUI-TeaCache (a
+    third-party custom node, not core ComfyUI — see the module docstring's
+    `_TEACACHE_REL_L1_THRESH` note) caches a `previous_residual` tensor
+    across executions of the same loaded model, keyed by model identity, not
+    by prompt. An interrupt mid-sampling leaves that cache in a half-written
+    state (`None` where a tensor is expected), and the very next job on the
+    same model type crashes immediately with `AttributeError: 'NoneType'
+    object has no attribute 'to'` (surfaces here as `KeyError: '14'`, since
+    the crashed prompt's history has no SaveVideo output). Reproduced twice
+    in a row without this call, confirmed fixed by unloading."""
     try:
         requests.post(f"{COMFYUI_URL}/interrupt", timeout=10)
     except requests.RequestException:
         pass
     try:
         requests.post(f"{COMFYUI_URL}/queue", json={"delete": [prompt_id]}, timeout=10)
+    except requests.RequestException:
+        pass
+    try:
+        requests.post(f"{COMFYUI_URL}/free", json={"unload_models": True, "free_memory": True}, timeout=30)
     except requests.RequestException:
         pass
 
