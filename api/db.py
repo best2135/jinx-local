@@ -161,11 +161,25 @@ def _migration_job_control(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "jobs", "finished_at", "TEXT")
 
 
+def _migration_generation_provenance(conn: sqlite3.Connection) -> None:
+    # See ORCHESTRATION_PLAN.md §6 — artifact provenance + parameter
+    # snapshot. `parent_id` is self-referential and is the entire
+    # provenance mechanism a later phase's "Image A -> upscale -> Image B"
+    # needs — a single nullable FK, no separate edges table. No backfill:
+    # every row that existed before this migration keeps NULLs here.
+    _add_column_if_missing(conn, "generations", "job_id", "TEXT REFERENCES jobs(id)")
+    _add_column_if_missing(conn, "generations", "parent_id", "TEXT REFERENCES generations(id)")
+    _add_column_if_missing(conn, "generations", "operation", "TEXT")
+    _add_column_if_missing(conn, "generations", "params_json", "TEXT")
+    _add_column_if_missing(conn, "generations", "session_id", "TEXT REFERENCES chat_sessions(id)")
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
     (3, _migration_jobs),
     (4, _migration_job_control),
+    (5, _migration_generation_provenance),
 )
 
 
@@ -636,24 +650,40 @@ def branch_session(
 
 def record_generation(
     user_id: str, kind: str, model: str, prompt: str, file_name: str, gen_id: str | None = None,
+    job_id: str | None = None, parent_id: str | None = None, operation: str | None = None,
+    params_json: str | None = None, session_id: str | None = None,
 ) -> str:
     """`gen_id`, if given, is used verbatim instead of generating a fresh one
     — lets a caller that needs the id before the row exists (e.g. chat
-    visuals, which returns it in the chat response) supply it up front."""
+    visuals, which returns it in the chat response) supply it up front.
+
+    The rest are the provenance fields added in migration v5 — all optional
+    and backward-compatible, so existing call sites need no changes unless
+    they opt in. `parent_id` is the entire provenance mechanism a derived
+    artifact (e.g. an upscale) needs: a self-referential FK to the
+    `generations` row it came from."""
     gen_id = gen_id or uuid.uuid4().hex
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO generations (id, user_id, kind, model, prompt, file_name, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (gen_id, user_id, kind, model, prompt, file_name, _now()),
+            "INSERT INTO generations "
+            "(id, user_id, kind, model, prompt, file_name, created_at, "
+            "job_id, parent_id, operation, params_json, session_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (gen_id, user_id, kind, model, prompt, file_name, _now(),
+             job_id, parent_id, operation, params_json, session_id),
         )
     return gen_id
+
+
+_GENERATION_FIELDS = (
+    "id, kind, model, prompt, created_at, job_id, parent_id, operation, params_json, session_id"
+)
 
 
 def list_generations(user_id: str) -> list[dict]:
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT id, kind, model, prompt, created_at FROM generations WHERE user_id = ? ORDER BY created_at DESC",
+            f"SELECT {_GENERATION_FIELDS} FROM generations WHERE user_id = ? ORDER BY created_at DESC",
             (user_id,),
         ).fetchall()
     return [dict(r) for r in rows]
@@ -662,7 +692,7 @@ def list_generations(user_id: str) -> list[dict]:
 def get_generation(gen_id: str, user_id: str) -> dict | None:
     with _connect() as conn:
         row = conn.execute(
-            "SELECT id, kind, model, prompt, file_name, created_at FROM generations WHERE id = ? AND user_id = ?",
+            f"SELECT {_GENERATION_FIELDS}, file_name FROM generations WHERE id = ? AND user_id = ?",
             (gen_id, user_id),
         ).fetchone()
     return dict(row) if row else None
