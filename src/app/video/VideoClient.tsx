@@ -43,6 +43,7 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
     setNumClips,
     submitting,
     error,
+    warning,
     jobId,
     jobStatus,
     statusText,
@@ -231,6 +232,11 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
         {error && (
           <p role="alert" className="border-t border-rule px-5 py-2.5 text-sm text-accent-ink">
             {error}
+          </p>
+        )}
+        {!error && warning && (
+          <p role="status" className="border-t border-rule px-5 py-2.5 text-sm text-ink-2">
+            {warning}
           </p>
         )}
       </section>

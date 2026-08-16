@@ -216,6 +216,10 @@ button,
   background: var(--color-ink-2);
 }
 
+.app-header__mode-dot--down {
+  background: var(--color-danger);
+}
+
 .app-wordmark {
   transition: color var(--dur-short) var(--ease-out);
 }

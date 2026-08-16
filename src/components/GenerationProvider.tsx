@@ -56,6 +56,7 @@ interface ImageState {
   setResolution: (v: string) => void;
   pending: boolean;
   error: string | null;
+  warning: string | null;
   result: ImageResult | null;
   jobStatus: JobStatus | null;
   cancelling: boolean;
@@ -74,6 +75,7 @@ interface VideoState {
   setNumClips: (v: number) => void;
   submitting: boolean;
   error: string | null;
+  warning: string | null;
   jobId: string | null;
   jobStatus: JobStatus | null;
   statusText: string | null;
@@ -112,6 +114,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
   const [imageResolution, setImageResolution] = useState("auto");
   const [imageSubmitting, setImageSubmitting] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
+  const [imageWarning, setImageWarning] = useState<string | null>(null);
   const [imageResult, setImageResult] = useState<ImageResult | null>(null);
   const [imageJob, setImageJob] = useState<{ jobId: string; model: string; prompt: string } | null>(null);
   const [imageJobStatus, setImageJobStatus] = useState<JobStatus | null>(null);
@@ -123,6 +126,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
   const [numClips, setNumClips] = useState(4);
   const [videoSubmitting, setVideoSubmitting] = useState(false);
   const [videoError, setVideoError] = useState<string | null>(null);
+  const [videoWarning, setVideoWarning] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<JobStatus | null>(null);
   const [jobStatusText, setJobStatusText] = useState<string | null>(null);
@@ -288,6 +292,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
 
     setImageSubmitting(true);
     setImageError(null);
+    setImageWarning(null);
     setImageResult(null);
     setImageJob(null);
     setImageJobStatus(null);
@@ -308,6 +313,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       if (!res.ok) throw new Error(data.error ?? "couldn't start generation");
       setImageJob({ jobId: data.job_id, model: imageModel, prompt: trimmed });
       setImageJobStatus("queued");
+      setImageWarning(data.warning ?? null);
     } catch (err) {
       setImageError(err instanceof Error ? err.message : "couldn't start generation, try again in a sec");
     } finally {
@@ -337,6 +343,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
 
     setVideoSubmitting(true);
     setVideoError(null);
+    setVideoWarning(null);
     setJobId(null);
     setJobStatus(null);
     setJobStatusText(null);
@@ -356,6 +363,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       if (!res.ok) throw new Error(data.error ?? "couldn't start generation");
       setJobId(data.job_id);
       setJobStatus("queued");
+      setVideoWarning(data.warning ?? null);
     } catch (err) {
       setVideoError(err instanceof Error ? err.message : "couldn't start generation");
     } finally {
@@ -369,6 +377,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
 
     setVideoSubmitting(true);
     setVideoError(null);
+    setVideoWarning(null);
     setJobId(null);
     setJobStatus(null);
     setJobStatusText(null);
@@ -389,6 +398,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       if (!res.ok) throw new Error(data.error ?? "couldn't start generation");
       setJobId(data.job_id);
       setJobStatus("queued");
+      setVideoWarning(data.warning ?? null);
     } catch (err) {
       setVideoError(err instanceof Error ? err.message : "couldn't start generation");
     } finally {
@@ -424,6 +434,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         setResolution: setImageResolution,
         pending: imageSubmitting || imageJobStatus === "queued" || imageJobStatus === "running",
         error: imageError,
+        warning: imageWarning,
         result: imageResult,
         jobStatus: imageJobStatus,
         cancelling: imageCancelling,
@@ -441,6 +452,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         setNumClips,
         submitting: videoSubmitting,
         error: videoError,
+        warning: videoWarning,
         jobId,
         jobStatus,
         statusText: jobStatusText,
@@ -467,6 +479,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       imageSubmitting,
       imageJobStatus,
       imageError,
+      imageWarning,
       imageResult,
       imageCancelling,
       generateImage,
@@ -477,6 +490,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       numClips,
       videoSubmitting,
       videoError,
+      videoWarning,
       modelKind,
       modelKey,
       modelStatus,

@@ -39,6 +39,7 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
     setResolution,
     pending,
     error,
+    warning,
     result,
     jobStatus,
     cancelling,
@@ -151,6 +152,11 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
         {error && (
           <p role="alert" className="border-t border-rule px-5 py-2.5 text-sm text-accent-ink">
             {error}
+          </p>
+        )}
+        {!error && warning && (
+          <p role="status" className="border-t border-rule px-5 py-2.5 text-sm text-ink-2">
+            {warning}
           </p>
         )}
       </section>

@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { HeaderNav } from "@/components/HeaderNav";
 import { Logomark } from "@/components/Logomark";
+import { SystemHealthWidget } from "@/components/SystemHealthWidget";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
 export function Header() {
@@ -31,6 +32,7 @@ export function Header() {
         </div>
 
         <div className="flex shrink-0 items-center gap-3">
+          <SystemHealthWidget />
           <span className="app-header__mode hidden items-center gap-2 sm:inline-flex">
             <span aria-hidden className="app-header__mode-dot" />
             local only

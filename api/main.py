@@ -93,6 +93,7 @@ class ImageRequest(BaseModel):
 
 class ImageJobResponse(BaseModel):
     job_id: str
+    warning: str | None = None
 
 
 class ImageStatusResponse(BaseModel):
@@ -155,6 +156,7 @@ class VideoRequest(BaseModel):
 
 class VideoJobResponse(BaseModel):
     job_id: str
+    warning: str | None = None
 
 
 class VideoStatusResponse(BaseModel):
@@ -805,8 +807,11 @@ async def image(req: ImageRequest, x_internal_secret: str | None = Header(defaul
     if req.model not in MODEL_CHOICES:
         raise HTTPException(status_code=400, detail=f"unknown model, choose one of {list(MODEL_CHOICES)}")
 
-    job_id = await asyncio.to_thread(image_models.start_job, prompt, req.user_id, req.model, req.width, req.height)
-    return ImageJobResponse(job_id=job_id)
+    job_id, warning = await asyncio.gather(
+        asyncio.to_thread(image_models.start_job, prompt, req.user_id, req.model, req.width, req.height),
+        _vram_warning("image", req.model),
+    )
+    return ImageJobResponse(job_id=job_id, warning=warning)
 
 
 @app.get("/image/status/{job_id}", response_model=ImageStatusResponse)
@@ -883,8 +888,11 @@ async def video(req: VideoRequest, x_internal_secret: str | None = Header(defaul
 
     start_image_bytes = _decode_source_image(req.source_image_base64)
 
-    job_id = await asyncio.to_thread(video_models.start_job, prompt, req.user_id, req.model, start_image_bytes)
-    return VideoJobResponse(job_id=job_id)
+    job_id, warning = await asyncio.gather(
+        asyncio.to_thread(video_models.start_job, prompt, req.user_id, req.model, start_image_bytes),
+        _vram_warning("video", req.model),
+    )
+    return VideoJobResponse(job_id=job_id, warning=warning)
 
 
 @app.post("/video/chain", response_model=VideoJobResponse)
@@ -912,10 +920,13 @@ async def video_chain(req: VideoChainRequest, x_internal_secret: str | None = He
             detail="the first clip needs the Wan 2.2 text-to-video model installed (or start from an existing image)",
         )
 
-    job_id = await asyncio.to_thread(
-        video_models.start_chain_job, prompt, req.user_id, num_clips, start_image_bytes, t2v_key, i2v_key
+    job_id, warning = await asyncio.gather(
+        asyncio.to_thread(
+            video_models.start_chain_job, prompt, req.user_id, num_clips, start_image_bytes, t2v_key, i2v_key
+        ),
+        _vram_warning("video", i2v_key),
     )
-    return VideoJobResponse(job_id=job_id)
+    return VideoJobResponse(job_id=job_id, warning=warning)
 
 
 @app.get("/video/status/{job_id}", response_model=VideoStatusResponse)
@@ -1068,8 +1079,33 @@ async def devices_revoke(device_id: str, x_internal_secret: str | None = Header(
 @app.get("/system/health", response_model=SystemHealthResponse)
 async def system_health_route(x_internal_secret: str | None = Header(default=None)):
     _require_internal_secret(x_internal_secret)
-    gpu, containers = await asyncio.gather(
-        asyncio.to_thread(system_health.get_gpu_stats),
-        asyncio.to_thread(system_health.get_container_status),
+    snapshot = await asyncio.to_thread(system_health.get_health_snapshot)
+    return SystemHealthResponse(
+        gpu=[GpuInfo(**g) for g in snapshot["gpu"]], containers=[ContainerInfo(**c) for c in snapshot["containers"]]
     )
-    return SystemHealthResponse(gpu=[GpuInfo(**g) for g in gpu], containers=[ContainerInfo(**c) for c in containers])
+
+
+def _free_vram_gb(gpu_stats: list[dict]) -> float | None:
+    if not gpu_stats:
+        return None
+    return min(g["vram_total_mb"] - g["vram_used_mb"] for g in gpu_stats) / 1024
+
+
+async def _vram_warning(kind: str, model_key: str) -> str | None:
+    """Advisory only — never blocks job submission. `size_gb` is disk size,
+    not a measured runtime VRAM footprint, and ComfyUI does its own
+    paging/offload, so this is a rough first-pass proxy (see
+    ORCHESTRATION_PLAN.md §8), not a real admission check."""
+    models = await asyncio.to_thread(models_download.list_models, kind)
+    profile = next((m for m in models if m["key"] == model_key), None)
+    required_gb = profile.get("size_gb") if profile else None
+    if not required_gb:
+        return None
+    snapshot = await asyncio.to_thread(system_health.get_health_snapshot)
+    free_gb = _free_vram_gb(snapshot["gpu"])
+    if free_gb is None or required_gb <= free_gb:
+        return None
+    return (
+        f"This model's weights are ~{required_gb:.1f}GB but only about {free_gb:.1f}GB VRAM "
+        "looks free right now — it may run slowly or fail to load."
+    )

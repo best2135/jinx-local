@@ -220,6 +220,7 @@ export async function deleteChatSession(sessionId: string, userId: string): Prom
 
 export interface ImageJob {
   job_id: string;
+  warning?: string | null;
 }
 
 export function generateImage(
@@ -321,6 +322,7 @@ export function getChatModelStatus(tag: string): Promise<{ installed: boolean }>
 
 export interface VideoJob {
   job_id: string;
+  warning?: string | null;
 }
 
 export function startVideoJob(
