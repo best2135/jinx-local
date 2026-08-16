@@ -5,17 +5,17 @@ api/models/image.json / api/model_registry.py) — never imports a Discord
 bot's image_gen.py or anything NSFW-unlock related.
 """
 import random
-import time
 from pathlib import Path
 
-import requests
-
-from api.config import COMFYUI_CKPT, COMFYUI_TIMEOUT, COMFYUI_URL
+from api.config import COMFYUI_CKPT, COMFYUI_TIMEOUT
 from api.model_registry import load_registry
+from api.providers.comfyui import ComfyUIProvider
 
 _NEGATIVE_PROMPT = "worst quality, low quality, blurry, deformed, extra limbs, watermark, text"
 _MAX_PROMPT_LEN = 400
 IMAGE_DIR = Path(__file__).resolve().parent / "data" / "images"
+
+_comfy = ComfyUIProvider()
 
 # Hot-swappable — see api/models/README.md.
 MODEL_CHOICES = load_registry("image", {"COMFYUI_CKPT": COMFYUI_CKPT})
@@ -112,34 +112,13 @@ def _workflow(prompt: str, seed: int, model_key: str, width: int | None = None, 
 def _comfy_generate(prompt: str, model_key: str, width: int | None = None, height: int | None = None) -> bytes:
     """Blocking. Queues a prompt on local ComfyUI and waits for the PNG."""
     seed = random.randint(0, 2**32 - 1)
-    payload = {"prompt": _workflow(prompt, seed, model_key, width, height), "client_id": "jinxweb"}
+    graph = _workflow(prompt, seed, model_key, width, height)
 
-    res = requests.post(f"{COMFYUI_URL}/prompt", json=payload, timeout=10)
-    res.raise_for_status()
-    prompt_id = res.json()["prompt_id"]
-
-    deadline = time.monotonic() + COMFYUI_TIMEOUT
-    history = None
-    while time.monotonic() < deadline:
-        res = requests.get(f"{COMFYUI_URL}/history/{prompt_id}", timeout=10)
-        res.raise_for_status()
-        data = res.json()
-        if prompt_id in data:
-            history = data[prompt_id]
-            break
-        time.sleep(1)
-
-    if history is None:
-        raise TimeoutError("ComfyUI did not finish rendering in time")
+    prompt_id = _comfy.submit_workflow(graph)
+    history = _comfy.poll_history(prompt_id, timeout=COMFYUI_TIMEOUT, poll_interval=1.0)
 
     image_info = history["outputs"]["9"]["images"][0]
-    res = requests.get(
-        f"{COMFYUI_URL}/view",
-        params={"filename": image_info["filename"], "subfolder": image_info["subfolder"], "type": image_info["type"]},
-        timeout=30,
-    )
-    res.raise_for_status()
-    return res.content
+    return _comfy.fetch_output_bytes(image_info["filename"], image_info["subfolder"], image_info["type"])
 
 
 def generate_image(

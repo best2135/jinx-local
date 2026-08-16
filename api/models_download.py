@@ -9,15 +9,17 @@ except the checkpoint's own host (Hugging Face) and the local Ollama server
 "no cloud fallback, no cloud APIs used at runtime" posture as the rest of
 the app.
 """
-import json
 from pathlib import Path
 
 import requests
 
 from api import db, image_models, job_runner, job_states, video_models
 from api.config import COMFYUI_MODELS_DIR, LOCAL_LLM_URL
+from api.providers.ollama import OllamaProvider
 
 _CHUNK_SIZE = 8 * 1024 * 1024
+
+_ollama = OllamaProvider()
 
 # Maps a registry entry's `type` to which of its own fields point at a model
 # file, and which ComfyUI models/ subfolder that file lives in. This is how
@@ -271,21 +273,12 @@ def _run_image_video_download(job_id: str, kind: str, key: str) -> dict | None:
 
 
 def _run_chat_pull(job_id: str, tag: str) -> dict | None:
-    with requests.post(
-        f"{LOCAL_LLM_URL}/api/pull", json={"name": tag, "stream": True}, stream=True, timeout=None
-    ) as res:
-        res.raise_for_status()
-        for line in res.iter_lines():
-            if db.job_cancel_requested(job_id):
-                raise job_states.JobCancelledError("cancelled by user")
-            if not line:
-                continue
-            data = json.loads(line)
-            if data.get("error"):
-                raise RuntimeError(data["error"])
-            completed, total = data.get("completed"), data.get("total")
-            progress = completed / total if completed and total else None
-            _set_job(job_id, status_text=data.get("status"), progress=progress)
+    for data in _ollama.pull(tag):
+        if db.job_cancel_requested(job_id):
+            raise job_states.JobCancelledError("cancelled by user")
+        completed, total = data.get("completed"), data.get("total")
+        progress = completed / total if completed and total else None
+        _set_job(job_id, status_text=data.get("status"), progress=progress)
     return {"progress": 1.0}
 
 

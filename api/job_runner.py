@@ -16,6 +16,7 @@ import os
 from collections.abc import Callable
 
 from api import db, job_states
+from api.providers import ProviderError
 
 JOB_CONCURRENCY = max(1, int(os.getenv("JOB_CONCURRENCY", "1")))
 
@@ -50,6 +51,9 @@ def run_job(job_id: str, work: Callable[[], dict | None], label: str = "job") ->
             db.mark_job_finished(job_id, job_states.DONE, **extra)
         except job_states.JobCancelledError:
             db.mark_job_finished(job_id, job_states.CANCELLED)
+        except ProviderError as e:
+            print(f"[api/job_runner] {label} {job_id} failed (provider error): {e}")
+            db.mark_job_finished(job_id, job_states.ERROR, error=str(e))
         except Exception as e:
             print(f"[api/job_runner] {label} {job_id} failed: {e}")
             db.mark_job_finished(job_id, job_states.ERROR, error=str(e))

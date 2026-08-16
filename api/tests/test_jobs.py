@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from api import db, job_runner, job_states
+from api.providers import ProviderUnavailableError
 
 
 class DurableJobTests(unittest.TestCase):
@@ -136,6 +137,17 @@ class JobCancellationTests(unittest.TestCase):
         job = db.get_job(job_id, "local")
         self.assertEqual(job["status"], "error")
         self.assertEqual(job["error"], "boom")
+
+    def test_run_job_translates_provider_errors_to_error_status(self):
+        job_id = db.create_job("local", "video", "wan22")
+
+        def work():
+            raise ProviderUnavailableError("could not reach ComfyUI")
+
+        job_runner.run_job(job_id, work).result(timeout=5)
+        job = db.get_job(job_id, "local")
+        self.assertEqual(job["status"], "error")
+        self.assertEqual(job["error"], "could not reach ComfyUI")
 
     def test_run_job_done_status_persists_extra_fields(self):
         job_id = db.create_job("local", "video", "wan22")
