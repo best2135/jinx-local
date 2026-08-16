@@ -46,6 +46,12 @@ flowchart TB
             health["system_health.py"]
         end
 
+        subgraph orch["orchestration layer"]
+            direction LR
+            jobrunner["job_runner.py<br/><sub>bounded ThreadPoolExecutor<br/>JOB_CONCURRENCY, cooperative cancel</sub>"]
+            providers["providers/<br/><sub>ComfyUIProvider · OllamaProvider<br/>typed ProviderError hierarchy</sub>"]
+        end
+
         ollama[("ollama<br/><sub>local LLM runtime</sub>")]
         comfyui[("comfyui<br/><sub>local diffusion runtime</sub>")]
         sqlite[("SQLite<br/><sub>jinx.db</sub>")]
@@ -56,9 +62,13 @@ flowchart TB
     mobile -. "HTTP + X-Device-Token" .-> web
     web == "HTTP + X-Internal-Secret" ==> api
 
-    llm --> ollama
-    img --> comfyui
-    vid --> comfyui
+    llm --> providers
+    img --> jobrunner
+    vid --> jobrunner
+    ops --> jobrunner
+    jobrunner --> providers
+    providers --> ollama
+    providers --> comfyui
     store --> sqlite
     health -. "nvidia-smi, read-only" .-> gpu
     ollama --- gpu
@@ -71,7 +81,39 @@ flowchart TB
 Solid arrows are plain request flow; the dashed mobile edge and the
 `X-Internal-Secret` edge are the two token-checked trust boundaries (see
 below). `ollama`/`comfyui`/`sqlite` are drawn as the local services `api`
-orchestrates, sharing the one GPU on the box.
+orchestrates, sharing the one GPU on the box. Every path into ComfyUI/Ollama
+goes through the **orchestration layer** — see below.
+
+## Orchestration layer
+
+Sits between the request-handling modules (`llm.py`, `image_models.py`,
+`video_models.py`, `operations.py`) and the two local runtimes. Two pieces:
+
+- **`api/job_runner.py`** — the async execution model for anything that
+  doesn't fit request/response (video, upscale, image-to-video, model
+  downloads). A bounded `ThreadPoolExecutor` (`JOB_CONCURRENCY` env, default
+  1 — one GPU, so real parallelism would just thrash VRAM) runs the work;
+  each run gets a row in the `jobs` table (`queued`/`running`/`done`/`error`)
+  polled by the client. Cancellation is cooperative: a client sets
+  `cancel_requested` on the job row, and the running function polls
+  `db.job_cancel_requested()` between steps (e.g. between ComfyUI poll
+  ticks) rather than being forcibly killed mid-thread.
+- **`api/providers/`** — a typed boundary around the two external runtimes
+  (`ComfyUIProvider`, `OllamaProvider`), so `image_models.py`/`video_models.py`/
+  `llm.py` never call `requests`/`httpx` directly. A shared exception
+  hierarchy (`ProviderError` → `ProviderUnavailableError`,
+  `ProviderTimeoutError`) gives every caller one place to catch
+  "ComfyUI/Ollama is down or slow" instead of re-deriving it per call site.
+  `ProviderTimeoutError` also inherits the builtin `TimeoutError` so existing
+  `except TimeoutError` call sites keep working unchanged.
+
+`operations.py`'s dispatch table (`upscale_image`, `image_to_video`) is a
+thin layer on top of this — it resolves the source artifact and target
+model, then hands off to `image_models.start_upscale_job` /
+`video_models.start_job`, which both go through `job_runner.py` like any
+other job. It is deliberately a fixed dispatch table, not a generic DAG
+engine — ComfyUI already owns intra-generation graphs, so there's no need
+to build a second graph engine on top of it.
 
 ## Two independent auth layers
 
