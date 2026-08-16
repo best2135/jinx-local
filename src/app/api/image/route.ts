@@ -15,14 +15,14 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await generateImage(
+    const job = await generateImage(
       prompt.trim(),
       typeof model === "string" ? model : "juggernaut",
       LOCAL_USER_ID,
       typeof width === "number" ? width : undefined,
       typeof height === "number" ? height : undefined,
     );
-    return NextResponse.json(result);
+    return NextResponse.json(job);
   } catch (err) {
     return backendErrorResponse(err, "image backend unreachable, try again in a sec");
   }

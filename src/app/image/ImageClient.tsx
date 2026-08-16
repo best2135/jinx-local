@@ -30,8 +30,21 @@ interface ImageClientProps {
 
 export function ImageClient({ models, modelLoadError }: ImageClientProps) {
   const router = useRouter();
-  const { prompt, setPrompt, model, setModel, resolution, setResolution, pending, error, result, generate } =
-    useGeneration().image;
+  const {
+    prompt,
+    setPrompt,
+    model,
+    setModel,
+    resolution,
+    setResolution,
+    pending,
+    error,
+    result,
+    jobStatus,
+    cancelling,
+    generate,
+    cancel,
+  } = useGeneration().image;
   const video = useGeneration().video;
   const hasSelectedInstalledModel = models.some((item) => item.installed && item.key === model);
 
@@ -45,7 +58,9 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
     ? "Image generation is in progress."
     : result
       ? "Image generation is complete and ready to download."
-      : "";
+      : jobStatus === "cancelled"
+        ? "Image generation was cancelled."
+        : "";
 
   return (
     <div className="app-workbench app-workbench--image grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
@@ -112,13 +127,25 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
             </select>
           </div>
 
-          <button
-            type="submit"
-            disabled={pending || !prompt.trim() || !hasSelectedInstalledModel || Boolean(modelLoadError)}
-            className="btn btn--accent self-start"
-          >
-            {pending ? "Generating…" : "Generate image"}
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="submit"
+              disabled={pending || !prompt.trim() || !hasSelectedInstalledModel || Boolean(modelLoadError)}
+              className="btn btn--accent self-start"
+            >
+              {pending ? "Generating…" : "Generate image"}
+            </button>
+            {pending && (
+              <button
+                type="button"
+                onClick={() => void cancel()}
+                disabled={cancelling}
+                className="btn btn--outline btn--sm self-start"
+              >
+                {cancelling ? "Cancelling…" : "Cancel"}
+              </button>
+            )}
+          </div>
         </form>
 
         {error && (
@@ -169,6 +196,13 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
               <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center">
                 <p className="font-display text-base font-semibold">Generation stopped</p>
                 <p className="text-sm leading-6 text-ink-2">Adjust the prompt or model, then try again.</p>
+              </div>
+            )}
+
+            {jobStatus === "cancelled" && !pending && !error && !result && (
+              <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center text-ink-2">
+                <p className="font-display text-base font-semibold">Generation cancelled</p>
+                <p className="text-sm leading-6">Start a new render whenever you&rsquo;re ready.</p>
               </div>
             )}
 
