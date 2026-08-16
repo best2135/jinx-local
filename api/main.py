@@ -25,8 +25,9 @@ from pydantic import BaseModel
 
 from api import chat_store, db, image_models, job_states, models_download, settings_store, system_health, video_models
 from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
-from api.image_models import MODEL_CHOICES, generate_image
+from api.image_models import MODEL_CHOICES
 from api.llm import _call_local, stream_local
+from api.providers import comfyui
 
 PAIRING_CODE_TTL_SECONDS = 300
 
@@ -90,10 +91,15 @@ class ImageRequest(BaseModel):
     height: int | None = None
 
 
-class ImageResponse(BaseModel):
-    image_base64: str
-    backend: str
-    model: str
+class ImageJobResponse(BaseModel):
+    job_id: str
+
+
+class ImageStatusResponse(BaseModel):
+    status: str
+    error: str | None = None
+    status_text: str | None = None
+    progress: float | None = None
 
 
 class ModelInfo(BaseModel):
@@ -343,12 +349,42 @@ async def _select_installed_image_model(candidate: str | None) -> str | None:
     return installed[0] if installed else None
 
 
+_IMAGE_JOB_POLL_INTERVAL = 0.5  # seconds — a tight in-process loop, not a client-facing poll
+
+
+async def _await_image_job(job_id: str, user_id: str) -> bytes:
+    """Blocks until an image_models job reaches a terminal status, returning
+    its PNG bytes on success. This is chat visuals' own polling, internal to
+    the request handler — the reply still waits for the image exactly like
+    it did when generate_image() was one blocking call; only the mechanism
+    changed, not the timing, now that image generation is a real job (see
+    ORCHESTRATION_PLAN.md Phase 3)."""
+    while True:
+        job = await asyncio.to_thread(image_models.get_job_status, job_id, user_id)
+        if job is None:
+            raise RuntimeError("image job disappeared")
+        if job["status"] == job_states.DONE:
+            path = image_models.get_job_result_path(job_id, user_id)
+            if path is None or not path.exists():
+                raise RuntimeError("image job finished but its result file is missing")
+            return await asyncio.to_thread(path.read_bytes)
+        if job["status"] in job_states.TERMINAL_STATUSES:
+            error = job.get("error") or f"image generation {job['status']}"
+            # Preserve the TimeoutError/Exception distinction the chat
+            # routes' except blocks use for a friendlier message — the job
+            # boundary only leaves us a string, so match it against the
+            # provider's own well-known message instead of the exception
+            # type itself, which doesn't survive the job_runner boundary.
+            if comfyui.TIMEOUT_MESSAGE in error:
+                raise TimeoutError(error)
+            raise RuntimeError(error)
+        await asyncio.sleep(_IMAGE_JOB_POLL_INTERVAL)
+
+
 async def _render_chat_image(user_id: str, prompt: str, model: str) -> tuple[ChatImageResponse, ChatAttachment]:
-    data, _backend = await asyncio.to_thread(generate_image, prompt, model)
-    file_name = f"{uuid.uuid4().hex}.png"
-    image_models.IMAGE_DIR.mkdir(parents=True, exist_ok=True)
-    (image_models.IMAGE_DIR / file_name).write_bytes(data)
-    generation_id = await asyncio.to_thread(db.record_generation, user_id, "image", model, prompt, file_name)
+    generation_id = uuid.uuid4().hex
+    job_id = await asyncio.to_thread(image_models.start_job, prompt, user_id, model, None, None, generation_id)
+    data = await _await_image_job(job_id, user_id)
     attachment = ChatAttachment(kind="image", generation_id=generation_id, prompt=prompt, model=model)
     response = ChatImageResponse(
         generation_id=generation_id,
@@ -747,7 +783,7 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
-@app.post("/image", response_model=ImageResponse)
+@app.post("/image", response_model=ImageJobResponse)
 async def image(req: ImageRequest, x_internal_secret: str | None = Header(default=None)):
     _require_internal_secret(x_internal_secret)
 
@@ -757,20 +793,44 @@ async def image(req: ImageRequest, x_internal_secret: str | None = Header(defaul
     if req.model not in MODEL_CHOICES:
         raise HTTPException(status_code=400, detail=f"unknown model, choose one of {list(MODEL_CHOICES)}")
 
-    try:
-        data, backend = await asyncio.to_thread(generate_image, prompt, req.model, req.width, req.height)
-    except TimeoutError:
-        raise HTTPException(status_code=504, detail="image gen timed out, try again in a sec") from None
-    except Exception as e:
-        print(f"[api/image] generation failed: {e}")
-        raise HTTPException(status_code=502, detail="image gen is down, try again in a sec") from e
+    job_id = await asyncio.to_thread(image_models.start_job, prompt, req.user_id, req.model, req.width, req.height)
+    return ImageJobResponse(job_id=job_id)
 
-    file_name = f"{uuid.uuid4().hex}.png"
-    image_models.IMAGE_DIR.mkdir(parents=True, exist_ok=True)
-    (image_models.IMAGE_DIR / file_name).write_bytes(data)
-    await asyncio.to_thread(db.record_generation, req.user_id, "image", req.model, prompt, file_name)
 
-    return ImageResponse(image_base64=base64.b64encode(data).decode("ascii"), backend=backend, model=req.model)
+@app.get("/image/status/{job_id}", response_model=ImageStatusResponse)
+async def image_status(
+    job_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+
+    job = image_models.get_job_status(job_id, user_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    return ImageStatusResponse(
+        status=job["status"], error=job.get("error"), status_text=job.get("status_text"), progress=job.get("progress")
+    )
+
+
+@app.get("/image/result/{job_id}")
+async def image_result(
+    job_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+
+    job = image_models.get_job_status(job_id, user_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    if job["status"] != "done":
+        raise HTTPException(status_code=409, detail=f"job is {job['status']}, not ready yet")
+
+    path = image_models.get_job_result_path(job_id, user_id)
+    if path is None or not path.exists():
+        raise HTTPException(status_code=404, detail="result file missing")
+    return FileResponse(path, media_type="image/png", filename=f"jinx-image-{job_id}.png")
 
 
 def _decode_source_image(source_image_base64: str | None) -> bytes | None:

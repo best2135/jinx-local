@@ -21,6 +21,14 @@ from api.providers import ProviderTimeoutError, ProviderUnavailableError
 
 _CLIENT_ID = "jinxweb"
 
+# Exported so callers that lose the exception itself across an async
+# boundary (e.g. api/main.py's chat-visuals polling, which only sees a job's
+# `error` string, not the ProviderTimeoutError that produced it) can still
+# distinguish "timed out" from any other failure without re-parsing a
+# free-form message — check against this constant instead of a duplicated
+# literal that could drift out of sync with the one below.
+TIMEOUT_MESSAGE = "ComfyUI did not finish rendering in time"
+
 
 class ComfyUIProvider:
     def __init__(self, base_url: str = COMFYUI_URL, client_id: str = _CLIENT_ID):
@@ -65,7 +73,7 @@ class ComfyUIProvider:
             if prompt_id in data:
                 return data[prompt_id]
             time.sleep(poll_interval)
-        raise ProviderTimeoutError("ComfyUI did not finish rendering in time")
+        raise ProviderTimeoutError(TIMEOUT_MESSAGE)
 
     def fetch_output_bytes(self, filename: str, subfolder: str, type_: str) -> bytes:
         try:

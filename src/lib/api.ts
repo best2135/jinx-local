@@ -218,10 +218,8 @@ export async function deleteChatSession(sessionId: string, userId: string): Prom
   await handleResponse<{ ok: boolean }>(res);
 }
 
-export interface ImageResult {
-  image_base64: string;
-  backend: string;
-  model: string;
+export interface ImageJob {
+  job_id: string;
 }
 
 export function generateImage(
@@ -230,14 +228,35 @@ export function generateImage(
   userId: string,
   width?: number,
   height?: number,
-): Promise<ImageResult> {
-  return callBackend<ImageResult>("/image", {
+): Promise<ImageJob> {
+  return callBackend<ImageJob>("/image", {
     prompt,
     model,
     user_id: userId,
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
   });
+}
+
+export interface ImageJobStatus {
+  status: "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
+  error: string | null;
+  status_text: string | null;
+  progress: number | null;
+}
+
+export function getImageJobStatus(jobId: string, userId: string): Promise<ImageJobStatus> {
+  return callBackendGet<ImageJobStatus>(`/image/status/${jobId}?user_id=${encodeURIComponent(userId)}`);
+}
+
+/**
+ * Raw fetch of the finished image file — mirrors fetchVideoResult, the
+ * caller streams the response straight through rather than buffering it.
+ */
+export function fetchImageResult(jobId: string, userId: string, range?: string | null): Promise<Response> {
+  const headers: Record<string, string> = { "X-Internal-Secret": API_SHARED_SECRET };
+  if (range) headers["Range"] = range;
+  return fetch(`${FASTAPI_URL}/image/result/${jobId}?user_id=${encodeURIComponent(userId)}`, { headers });
 }
 
 export interface ModelInfo {

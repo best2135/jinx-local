@@ -57,7 +57,10 @@ interface ImageState {
   pending: boolean;
   error: string | null;
   result: ImageResult | null;
+  jobStatus: JobStatus | null;
+  cancelling: boolean;
   generate: () => Promise<void>;
+  cancel: () => Promise<void>;
 }
 
 interface VideoState {
@@ -107,9 +110,12 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
   const [imagePrompt, setImagePrompt] = useState("");
   const [imageModel, setImageModel] = useState("");
   const [imageResolution, setImageResolution] = useState("auto");
-  const [imagePending, setImagePending] = useState(false);
+  const [imageSubmitting, setImageSubmitting] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
   const [imageResult, setImageResult] = useState<ImageResult | null>(null);
+  const [imageJob, setImageJob] = useState<{ jobId: string; model: string; prompt: string } | null>(null);
+  const [imageJobStatus, setImageJobStatus] = useState<JobStatus | null>(null);
+  const [imageCancelling, setImageCancelling] = useState(false);
 
   const [videoPrompt, setVideoPrompt] = useState("");
   const [videoModel, setVideoModel] = useState("");
@@ -219,13 +225,73 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     };
   }, [jobId, jobStatus]);
 
+  useEffect(() => {
+    if (!imageJob || (imageJobStatus && TERMINAL_JOB_STATUSES.has(imageJobStatus))) return;
+    let stopped = false;
+
+    async function loadResult(jobId: string, model: string, prompt: string) {
+      try {
+        const fileRes = await fetch(`/api/image/result/${jobId}`);
+        if (!fileRes.ok) throw new Error("couldn't load the generated image");
+        const blob = await fileRes.blob();
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as string);
+          reader.onerror = () => reject(reader.error ?? new Error("couldn't read the generated image"));
+          reader.readAsDataURL(blob);
+        });
+        if (stopped) return;
+        startTransition(() => {
+          setImageResult({
+            imageBase64: dataUrl.split(",")[1] ?? "",
+            backend: "local",
+            model,
+            prompt,
+            filename: `jinx-${model}-${Date.now()}.png`,
+          });
+        });
+      } catch (err) {
+        if (!stopped) setImageError(err instanceof Error ? err.message : "couldn't load the generated image");
+      }
+    }
+
+    async function poll() {
+      try {
+        const res = await fetch(`/api/image/status/${imageJob!.jobId}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error ?? "couldn't check status");
+        if (stopped) return;
+        setImageJobStatus(data.status);
+        if (data.status === "error") setImageError(data.error ?? "generation failed");
+        if (data.status === "done") await loadResult(imageJob!.jobId, imageJob!.model, imageJob!.prompt);
+        if (TERMINAL_JOB_STATUSES.has(data.status)) setImageCancelling(false);
+      } catch (err) {
+        if (!stopped) {
+          setImageError(err instanceof Error ? err.message : "couldn't check status");
+          setImageJobStatus("error");
+          setImageCancelling(false);
+        }
+      }
+    }
+
+    const id = setInterval(() => void poll(), POLL_INTERVAL_MS);
+    void poll();
+    return () => {
+      stopped = true;
+      clearInterval(id);
+    };
+  }, [imageJob, imageJobStatus]);
+
   const generateImage = useCallback(async () => {
     const trimmed = imagePrompt.trim();
-    if (!trimmed || !imageModel || imagePending) return;
+    if (!trimmed || !imageModel || imageSubmitting) return;
 
-    setImagePending(true);
+    setImageSubmitting(true);
     setImageError(null);
     setImageResult(null);
+    setImageJob(null);
+    setImageJobStatus(null);
+    setImageCancelling(false);
 
     try {
       const size = parseResolution(imageResolution);
@@ -239,23 +305,31 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "generation failed");
-      startTransition(() => {
-        setImageResult({
-          imageBase64: data.image_base64,
-          backend: data.backend,
-          model: data.model,
-          prompt: trimmed,
-          filename: `jinx-${data.model}-${Date.now()}.png`,
-        });
-      });
+      if (!res.ok) throw new Error(data.error ?? "couldn't start generation");
+      setImageJob({ jobId: data.job_id, model: imageModel, prompt: trimmed });
+      setImageJobStatus("queued");
     } catch (err) {
-      setImageResult(null);
-      setImageError(err instanceof Error ? err.message : "generation failed, try again in a sec");
+      setImageError(err instanceof Error ? err.message : "couldn't start generation, try again in a sec");
     } finally {
-      setImagePending(false);
+      setImageSubmitting(false);
     }
-  }, [imagePrompt, imageModel, imageResolution, imagePending]);
+  }, [imagePrompt, imageModel, imageResolution, imageSubmitting]);
+
+  const cancelImageJob = useCallback(async () => {
+    if (!imageJob || imageCancelling) return;
+    setImageCancelling(true);
+    try {
+      const res = await fetch(`/api/jobs/${imageJob.jobId}/cancel`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "couldn't cancel generation");
+      // ok: false means the job already reached a terminal status before this
+      // request landed — the next poll tick clears imageCancelling itself.
+      if (!data.ok) setImageCancelling(false);
+    } catch (err) {
+      setImageCancelling(false);
+      setImageError(err instanceof Error ? err.message : "couldn't cancel generation");
+    }
+  }, [imageJob, imageCancelling]);
 
   const generateVideo = useCallback(async () => {
     const trimmed = videoPrompt.trim();
@@ -348,10 +422,13 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         setModel: setImageModel,
         resolution: imageResolution,
         setResolution: setImageResolution,
-        pending: imagePending,
+        pending: imageSubmitting || imageJobStatus === "queued" || imageJobStatus === "running",
         error: imageError,
         result: imageResult,
+        jobStatus: imageJobStatus,
+        cancelling: imageCancelling,
         generate: generateImage,
+        cancel: cancelImageJob,
       },
       video: {
         prompt: videoPrompt,
@@ -387,10 +464,13 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       imagePrompt,
       imageModel,
       imageResolution,
-      imagePending,
+      imageSubmitting,
+      imageJobStatus,
       imageError,
       imageResult,
+      imageCancelling,
       generateImage,
+      cancelImageJob,
       videoPrompt,
       videoModel,
       videoSourceImage,

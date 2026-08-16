@@ -3,10 +3,18 @@
 Self-contained, LoRA-free pipeline with its own model roster (see
 api/models/image.json / api/model_registry.py) — never imports a Discord
 bot's image_gen.py or anything NSFW-unlock related.
+
+Job-based, mirroring video_models.py's shape exactly (same start_job/
+_run_job/get_job_status/get_job_result_path split) — before this, image
+generation was the one synchronous request/response path left in the app,
+the asymmetry ORCHESTRATION_PLAN.md's Phase 3 calls out. There's no cloud
+fallback here either — a failure surfaces as a failed job, not a silent
+degradation.
 """
 import random
 from pathlib import Path
 
+from api import db, job_runner, job_states
 from api.config import COMFYUI_CKPT, COMFYUI_TIMEOUT
 from api.model_registry import load_registry
 from api.providers.comfyui import ComfyUIProvider
@@ -109,28 +117,83 @@ def _workflow(prompt: str, seed: int, model_key: str, width: int | None = None, 
     return graph
 
 
-def _comfy_generate(prompt: str, model_key: str, width: int | None = None, height: int | None = None) -> bytes:
-    """Blocking. Queues a prompt on local ComfyUI and waits for the PNG."""
+def _cancel_prompt(prompt_id: str) -> None:
+    """Cancels an in-flight ComfyUI prompt via the shared provider — same
+    interrupt/dequeue/free sequence video_models.py uses (see that module's
+    docstring on why `free()` isn't optional cleanup: leaving a model loaded
+    after interrupting it mid-sampling can corrupt a stateful custom node's
+    cross-execution cache for every subsequent job on that model)."""
+    _comfy.interrupt()
+    _comfy.dequeue(prompt_id)
+    _comfy.free()
+
+
+def _comfy_generate(
+    prompt: str, model_key: str, width: int | None = None, height: int | None = None, job_id: str | None = None,
+) -> bytes:
+    """Blocking. Queues a prompt on local ComfyUI and waits for the PNG.
+    When `job_id` is given, checks that job's `cancel_requested` flag on
+    every poll tick and raises `JobCancelledError` instead of continuing to
+    wait — same cooperative-cancellation shape as video_models.py's
+    _comfy_generate_video."""
     seed = random.randint(0, 2**32 - 1)
     graph = _workflow(prompt, seed, model_key, width, height)
 
     prompt_id = _comfy.submit_workflow(graph)
-    history = _comfy.poll_history(prompt_id, timeout=COMFYUI_TIMEOUT, poll_interval=1.0)
+
+    def on_tick():
+        return bool(job_id and db.job_cancel_requested(job_id))
+
+    history = _comfy.poll_history(prompt_id, timeout=COMFYUI_TIMEOUT, poll_interval=1.0, on_tick=on_tick)
+    if history is None:
+        _cancel_prompt(prompt_id)
+        raise job_states.JobCancelledError("cancelled by user")
 
     image_info = history["outputs"]["9"]["images"][0]
     return _comfy.fetch_output_bytes(image_info["filename"], image_info["subfolder"], image_info["type"])
 
 
-def generate_image(
-    prompt: str, model_key: str = DEFAULT_MODEL, width: int | None = None, height: int | None = None
-) -> tuple[bytes, str]:
-    """Returns (png_bytes, backend). Always local ComfyUI — no cloud fallback.
+def _run_job(
+    job_id: str, prompt: str, model_key: str, user_id: str,
+    width: int | None = None, height: int | None = None, gen_id: str | None = None,
+):
+    def work():
+        data = _comfy_generate(prompt, model_key, width, height, job_id=job_id)
+        IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+        file_name = f"{job_id}.png"
+        (IMAGE_DIR / file_name).write_bytes(data)
+        db.record_generation(user_id, "image", model_key, prompt, file_name, gen_id=gen_id)
+        return {"result_file": file_name}
 
-    width/height are optional per-request overrides (clamped to a multiple of
-    8 in [512, 2048] by `_workflow`) — omit either to fall back to the
-    model's own registry default, or 1024 if that isn't set either.
-    """
+    job_runner.run_job(job_id, work, label="image job")
+
+
+def start_job(
+    prompt: str, user_id: str, model_key: str = DEFAULT_MODEL,
+    width: int | None = None, height: int | None = None, gen_id: str | None = None,
+) -> str:
+    """Returns a job_id immediately — width/height are optional per-request
+    overrides (clamped to a multiple of 8 in [512, 2048] by `_workflow`),
+    omit either to fall back to the model's own registry default, or 1024 if
+    that isn't set either. `gen_id`, if given, becomes the resulting
+    `generations` row's id instead of a freshly-generated one — lets a
+    caller (chat_visuals) know the generation id up front, before the job
+    finishes, without needing it echoed back through the job row."""
     if model_key not in MODEL_CHOICES:
         model_key = DEFAULT_MODEL
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
-    return _comfy_generate(prompt, model_key, width, height), "local"
+
+    job_id = db.create_job(user_id, "image", model_key)
+    _run_job(job_id, prompt, model_key, user_id, width, height, gen_id)
+    return job_id
+
+
+def get_job_status(job_id: str, user_id: str | None = None) -> dict | None:
+    return db.get_job(job_id, user_id)
+
+
+def get_job_result_path(job_id: str, user_id: str | None = None) -> Path | None:
+    job = db.get_job(job_id, user_id)
+    if not job or job["status"] != "done" or not job.get("result_file"):
+        return None
+    return IMAGE_DIR / str(job["result_file"])
