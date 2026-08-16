@@ -3,7 +3,7 @@
     "label": "Juggernaut XL",
     "hint": "realistic, detailed — best all-rounder",
     "type": "sdxl",
-    "capabilities": ["text_to_image"],
+    "capabilities": ["text_to_image", "upscale"],
     "ckpt_name": "${COMFYUI_CKPT}",
     "install": {
       "size_gb": 6.9,
@@ -17,7 +17,7 @@
     "label": "SDXL Base 1.0",
     "hint": "vanilla stable diffusion, fast",
     "type": "sdxl",
-    "capabilities": ["text_to_image"],
+    "capabilities": ["text_to_image", "upscale"],
     "ckpt_name": "sd_xl_base_1.0.safetensors",
     "install": {
       "size_gb": 6.5,
@@ -75,7 +75,7 @@
     "label": "WAI-NSFW-Illustrious",
     "hint": "clean anime NSFW, Illustrious-based",
     "type": "sdxl",
-    "capabilities": ["text_to_image"],
+    "capabilities": ["text_to_image", "upscale"],
     "ckpt_name": "waiIllustriousSDXL_v170.safetensors",
     "clip_skip": 2,
     "cfg": 6,

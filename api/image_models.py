@@ -129,6 +129,50 @@ def _workflow(
     return graph, params
 
 
+_UPSCALE_SCALE_BY = 1.5  # conservative — a bigger factor drifts further from the source at a fixed denoise
+_UPSCALE_DENOISE = 0.4  # low enough to preserve the source's composition; high enough to add real detail
+
+
+def _upscale_workflow(prompt: str, seed: int, model_key: str, image_name: str) -> tuple[dict, dict]:
+    """LoadImage -> ImageScaleBy -> VAEEncode -> KSampler(low denoise) ->
+    VAEDecode -> SaveImage — the standard ComfyUI "hires fix"-style img2img
+    upscale: scale up, then a low-denoise sampling pass adds detail without
+    destroying the upscaled structure. Reuses whichever installed sdxl
+    checkpoint the caller picked for its own CLIP/VAE/sampling defaults, so
+    output quality matches how that checkpoint already renders. Only
+    sdxl-type checkpoints are supported — see start_upscale_job's guard;
+    flux's separate UNETLoader/DualCLIPLoader chain doesn't fit this graph."""
+    profile = MODEL_CHOICES[model_key]
+    graph = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "2": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": profile["ckpt_name"]}},
+        "3": {
+            "class_type": "ImageScaleBy",
+            "inputs": {"image": ["1", 0], "upscale_method": "lanczos", "scale_by": _UPSCALE_SCALE_BY},
+        },
+        "4": {"class_type": "VAEEncode", "inputs": {"pixels": ["3", 0], "vae": ["2", 2]}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["2", 1]}},
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": _NEGATIVE_PROMPT, "clip": ["2", 1]}},
+        "7": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": seed, "steps": profile.get("steps", 30), "cfg": profile.get("cfg", 4),
+                "sampler_name": profile.get("sampler_name", "dpmpp_2m"),
+                "scheduler": profile.get("scheduler", "karras"),
+                "denoise": _UPSCALE_DENOISE,
+                "model": ["2", 0], "positive": ["5", 0], "negative": ["6", 0], "latent_image": ["4", 0],
+            },
+        },
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["2", 2]}},
+        "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "jinxweb_upscale", "images": ["8", 0]}},
+    }
+    params = {
+        "seed": seed, "scale_by": _UPSCALE_SCALE_BY, "denoise": _UPSCALE_DENOISE,
+        "steps": profile.get("steps", 30), "cfg": profile.get("cfg", 4),
+    }
+    return graph, params
+
+
 def _cancel_prompt(prompt_id: str) -> None:
     """Cancels an in-flight ComfyUI prompt via the shared provider — same
     interrupt/dequeue/free sequence video_models.py uses (see that module's
@@ -204,6 +248,59 @@ def start_job(
 
     job_id = db.create_job(user_id, "image", model_key)
     _run_job(job_id, prompt, model_key, user_id, width, height, gen_id, session_id)
+    return job_id
+
+
+def _upscale_comfy_generate(image_bytes: bytes, prompt: str, model_key: str, job_id: str | None = None) -> tuple[bytes, dict]:
+    seed = random.randint(0, 2**32 - 1)
+    image_name = _comfy.upload_image(image_bytes, filename="jinxweb-upscale-src.png")
+    graph, params = _upscale_workflow(prompt, seed, model_key, image_name)
+
+    prompt_id = _comfy.submit_workflow(graph)
+
+    def on_tick():
+        return bool(job_id and db.job_cancel_requested(job_id))
+
+    history = _comfy.poll_history(prompt_id, timeout=COMFYUI_TIMEOUT, poll_interval=1.0, on_tick=on_tick)
+    if history is None:
+        _cancel_prompt(prompt_id)
+        raise job_states.JobCancelledError("cancelled by user")
+
+    image_info = history["outputs"]["9"]["images"][0]
+    data = _comfy.fetch_output_bytes(image_info["filename"], image_info["subfolder"], image_info["type"])
+    return data, params
+
+
+def start_upscale_job(
+    image_bytes: bytes, user_id: str, model_key: str, prompt: str = "", parent_id: str | None = None,
+) -> str:
+    """The `upscale_image` operation (see api/operations.py) — takes an
+    existing image's bytes (not a prompt-from-scratch), so this doesn't go
+    through the ordinary start_job(); it's its own small job wrapper with
+    the same lifecycle. `parent_id` is the source generation's id, so the
+    resulting artifact is provenance-linked to it (see ORCHESTRATION_PLAN.md
+    §6/§9)."""
+    if model_key not in MODEL_CHOICES:
+        raise ValueError(f"unknown image model: {model_key}")
+    if MODEL_CHOICES[model_key]["type"] != "sdxl":
+        raise ValueError("upscale currently only supports sdxl-type checkpoints")
+    prompt = prompt.strip()[:_MAX_PROMPT_LEN]
+
+    job_id = db.create_job(user_id, "image", model_key)
+
+    def work():
+        data, params = _upscale_comfy_generate(image_bytes, prompt, model_key, job_id=job_id)
+        IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+        file_name = f"{job_id}.png"
+        (IMAGE_DIR / file_name).write_bytes(data)
+        db.record_generation(
+            user_id, "image", model_key, prompt or "(upscale)", file_name,
+            job_id=job_id, parent_id=parent_id, operation="upscale_image",
+            params_json=json.dumps(params, separators=(",", ":")),
+        )
+        return {"result_file": file_name}
+
+    job_runner.run_job(job_id, work, label="upscale job")
     return job_id
 
 
