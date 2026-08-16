@@ -23,7 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from api import chat_store, db, image_models, models_download, settings_store, system_health, video_models
+from api import chat_store, db, image_models, job_states, models_download, settings_store, system_health, video_models
 from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
 from api.image_models import MODEL_CHOICES, generate_image
 from api.llm import _call_local, stream_local
@@ -155,6 +155,10 @@ class VideoStatusResponse(BaseModel):
     error: str | None = None
     status_text: str | None = None
     progress: float | None = None
+
+
+class JobCancelResponse(BaseModel):
+    ok: bool
 
 
 class VideoChainRequest(BaseModel):
@@ -776,6 +780,21 @@ def _decode_source_image(source_image_base64: str | None) -> bytes | None:
         return base64.b64decode(source_image_base64, validate=True)
     except (binascii.Error, ValueError):
         raise HTTPException(status_code=400, detail="invalid source_image_base64") from None
+
+
+@app.post("/jobs/{job_id}/cancel", response_model=JobCancelResponse)
+async def cancel_job(job_id: str, user_id: str, x_internal_secret: str | None = Header(default=None)):
+    """Kind-agnostic — works for any row in the `jobs` table (video,
+    model_download, and any future job kind), since cancellation is
+    cooperative at the job_runner/db layer, not per-kind. `ok=False` means
+    the job exists but already reached a terminal status before this request
+    landed — a no-op, not an error."""
+    _require_internal_secret(x_internal_secret)
+
+    status = await asyncio.to_thread(db.request_job_cancel, job_id, user_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    return JobCancelResponse(ok=status in job_states.ACTIVE_STATUSES)
 
 
 @app.post("/video", response_model=VideoJobResponse)

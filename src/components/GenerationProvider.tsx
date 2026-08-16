@@ -19,8 +19,13 @@ interface ImageResult {
   filename: string;
 }
 
-type JobStatus = "queued" | "running" | "done" | "error";
+type JobStatus = "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
 type ModelKind = "image" | "video" | "chat";
+
+/** Mirrors api/job_states.py's TERMINAL_STATUSES — a job in any of these
+ * states is done polling for, whether it got there via this tab's own
+ * "Cancel" button or another client (e.g. a future mobile cancel action). */
+const TERMINAL_JOB_STATUSES: ReadonlySet<JobStatus> = new Set(["done", "error", "cancelled", "interrupted"]);
 
 const POLL_INTERVAL_MS = 4000;
 const MODEL_DOWNLOAD_POLL_INTERVAL_MS = 2000;
@@ -70,8 +75,10 @@ interface VideoState {
   jobStatus: JobStatus | null;
   statusText: string | null;
   progress: number | null;
+  cancelling: boolean;
   generate: () => Promise<void>;
   generateChain: () => Promise<void>;
+  cancel: () => Promise<void>;
 }
 
 interface ModelDownloadState {
@@ -124,7 +131,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
   const [modelError, setModelError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!modelJobId || modelStatus === "done" || modelStatus === "error") return;
+    if (!modelJobId || (modelStatus && TERMINAL_JOB_STATUSES.has(modelStatus))) return;
     let cancelled = false;
 
     async function poll() {
@@ -178,24 +185,28 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const [videoCancelling, setVideoCancelling] = useState(false);
+
   useEffect(() => {
-    if (!jobId || jobStatus === "done" || jobStatus === "error") return;
-    let cancelled = false;
+    if (!jobId || (jobStatus && TERMINAL_JOB_STATUSES.has(jobStatus))) return;
+    let stopped = false;
 
     async function poll() {
       try {
         const res = await fetch(`/api/video/status/${jobId}`);
         const data = await res.json();
         if (!res.ok) throw new Error(data.error ?? "couldn't check status");
-        if (cancelled) return;
+        if (stopped) return;
         setJobStatus(data.status);
         setJobStatusText(data.status_text ?? null);
         setJobProgress(data.progress ?? null);
         if (data.status === "error") setVideoError(data.error ?? "generation failed");
+        if (TERMINAL_JOB_STATUSES.has(data.status)) setVideoCancelling(false);
       } catch (err) {
-        if (!cancelled) {
+        if (!stopped) {
           setVideoError(err instanceof Error ? err.message : "couldn't check status");
           setJobStatus("error");
+          setVideoCancelling(false);
         }
       }
     }
@@ -203,7 +214,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     const id = setInterval(() => void poll(), POLL_INTERVAL_MS);
     void poll();
     return () => {
-      cancelled = true;
+      stopped = true;
       clearInterval(id);
     };
   }, [jobId, jobStatus]);
@@ -311,6 +322,23 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     }
   }, [videoPrompt, videoModel, videoSourceImage, numClips, videoSubmitting]);
 
+  const cancelVideoJob = useCallback(async () => {
+    if (!jobId || videoCancelling) return;
+    setVideoCancelling(true);
+    try {
+      const res = await fetch(`/api/jobs/${jobId}/cancel`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "couldn't cancel generation");
+      // ok: false means the job already reached a terminal status before this
+      // request landed — the next poll tick will pick that up and clear
+      // videoCancelling itself, so nothing else to do here.
+      if (!data.ok) setVideoCancelling(false);
+    } catch (err) {
+      setVideoCancelling(false);
+      setVideoError(err instanceof Error ? err.message : "couldn't cancel generation");
+    }
+  }, [jobId, videoCancelling]);
+
   const value = useMemo(
     () => ({
       image: {
@@ -340,8 +368,10 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         jobStatus,
         statusText: jobStatusText,
         progress: jobProgress,
+        cancelling: videoCancelling,
         generate: generateVideo,
         generateChain,
+        cancel: cancelVideoJob,
       },
       models: {
         kind: modelKind,
@@ -378,8 +408,10 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       jobStatus,
       jobStatusText,
       jobProgress,
+      videoCancelling,
       generateVideo,
       generateChain,
+      cancelVideoJob,
     ],
   );
 

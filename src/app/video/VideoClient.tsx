@@ -46,8 +46,10 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
     jobId,
     jobStatus,
     statusText,
+    cancelling,
     generate,
     generateChain,
+    cancel,
   } = useGeneration().video;
   const [joinClips, setJoinClips] = useState(false);
 
@@ -77,7 +79,9 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
         ? "Video generation is in progress."
         : jobStatus === "done"
           ? "Video generation is complete and ready to play or download."
-          : "";
+          : jobStatus === "cancelled"
+            ? "Video generation was cancelled."
+            : "";
 
   return (
     <div className="app-workbench app-workbench--video grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
@@ -197,19 +201,31 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
             />
           )}
 
-          <button
-            type="submit"
-            disabled={
-              submitting ||
-              rendering ||
-              !prompt.trim() ||
-              (joinClips ? chainNotReady : !hasSelectedInstalledModel || needsImageToVideoModel) ||
-              Boolean(modelLoadError)
-            }
-            className="btn btn--accent self-start"
-          >
-            {submitting ? "Starting…" : rendering ? "Rendering…" : joinClips ? "Generate joined video" : "Generate video"}
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="submit"
+              disabled={
+                submitting ||
+                rendering ||
+                !prompt.trim() ||
+                (joinClips ? chainNotReady : !hasSelectedInstalledModel || needsImageToVideoModel) ||
+                Boolean(modelLoadError)
+              }
+              className="btn btn--accent self-start"
+            >
+              {submitting ? "Starting…" : rendering ? "Rendering…" : joinClips ? "Generate joined video" : "Generate video"}
+            </button>
+            {rendering && (
+              <button
+                type="button"
+                onClick={() => void cancel()}
+                disabled={cancelling}
+                className="btn btn--outline btn--sm self-start"
+              >
+                {cancelling ? "Cancelling…" : "Cancel"}
+              </button>
+            )}
+          </div>
         </form>
 
         {error && (
@@ -273,6 +289,13 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
               <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center">
                 <p className="font-display text-base font-semibold text-accent-ink">Video generation failed</p>
                 <p className="text-sm leading-6 text-ink-2">{error}</p>
+              </div>
+            )}
+
+            {jobStatus === "cancelled" && !submitting && !rendering && (
+              <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center text-ink-2">
+                <p className="font-display text-base font-semibold">Generation cancelled</p>
+                <p className="text-sm leading-6">Start a new render whenever you&rsquo;re ready.</p>
               </div>
             )}
 

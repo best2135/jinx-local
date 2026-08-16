@@ -335,7 +335,7 @@ export function startVideoChainJob(
 }
 
 export interface VideoJobStatus {
-  status: "queued" | "running" | "done" | "error";
+  status: "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
   error: string | null;
   status_text: string | null;
   progress: number | null;
@@ -345,6 +345,20 @@ export function getVideoJobStatus(jobId: string, userId: string): Promise<VideoJ
   return callBackendGet<VideoJobStatus>(
     `/video/status/${jobId}?user_id=${encodeURIComponent(userId)}`,
   );
+}
+
+export interface JobCancelResult {
+  ok: boolean;
+}
+
+/**
+ * Kind-agnostic — works for any job id (video, model download), since
+ * cancellation is cooperative at the backend's job_runner/db layer, not
+ * per-kind. `ok: false` means the job already reached a terminal status
+ * before this request landed — a no-op, not an error.
+ */
+export function cancelJob(jobId: string, userId: string): Promise<JobCancelResult> {
+  return callBackend<JobCancelResult>(`/jobs/${jobId}/cancel?user_id=${encodeURIComponent(userId)}`, {});
 }
 
 /**
