@@ -634,8 +634,13 @@ def branch_session(
 
 # --- generation archive ------------------------------------------------------
 
-def record_generation(user_id: str, kind: str, model: str, prompt: str, file_name: str) -> str:
-    gen_id = uuid.uuid4().hex
+def record_generation(
+    user_id: str, kind: str, model: str, prompt: str, file_name: str, gen_id: str | None = None,
+) -> str:
+    """`gen_id`, if given, is used verbatim instead of generating a fresh one
+    — lets a caller that needs the id before the row exists (e.g. chat
+    visuals, which returns it in the chat response) supply it up front."""
+    gen_id = gen_id or uuid.uuid4().hex
     with _connect() as conn:
         conn.execute(
             "INSERT INTO generations (id, user_id, kind, model, prompt, file_name, created_at) "

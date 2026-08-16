@@ -57,6 +57,19 @@ class DurableJobTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             db.update_job(job_id, user_id="someone-else")
 
+    def test_record_generation_uses_supplied_gen_id(self):
+        # image_models.start_job's `gen_id` passthrough (Phase 3) relies on
+        # this — chat_visuals needs the generation id before the job that
+        # will eventually call record_generation() even starts.
+        gen_id = db.record_generation("local", "image", "juggernaut", "a cat", "abc.png", gen_id="pregenerated-id")
+        self.assertEqual(gen_id, "pregenerated-id")
+        self.assertEqual(db.get_generation("pregenerated-id", "local")["file_name"], "abc.png")
+
+    def test_record_generation_generates_id_when_not_supplied(self):
+        gen_id = db.record_generation("local", "image", "juggernaut", "a cat", "abc.png")
+        self.assertTrue(gen_id)
+        self.assertEqual(db.get_generation(gen_id, "local")["file_name"], "abc.png")
+
     def test_mark_job_running_then_finished_stamp_timestamps(self):
         job_id = db.create_job("local", "video", "wan22")
         self.assertIsNone(db.get_job(job_id, "local")["started_at"])

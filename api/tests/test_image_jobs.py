@@ -1,0 +1,111 @@
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from api import db, image_models, job_states
+
+
+class ImageJobTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_db_file = db._DB_FILE
+        db._DB_FILE = Path(self.temp_dir.name) / "jinx-test.db"
+        db.init_db()
+
+        self.original_image_dir = image_models.IMAGE_DIR
+        image_models.IMAGE_DIR = Path(self.temp_dir.name) / "images"
+
+    def tearDown(self):
+        db._DB_FILE = self.original_db_file
+        image_models.IMAGE_DIR = self.original_image_dir
+        self.temp_dir.cleanup()
+
+    def _wait_for_terminal(self, job_id: str, timeout: float = 5) -> dict:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            job = db.get_job(job_id, "local")
+            if job["status"] in job_states.TERMINAL_STATUSES:
+                return job
+            time.sleep(0.01)
+        raise AssertionError("job did not reach a terminal status in time")
+
+    @patch("api.image_models._comfy_generate")
+    def test_start_job_runs_to_completion_and_records_generation(self, mock_generate):
+        mock_generate.return_value = b"\x89PNG-fake-bytes"
+
+        job_id = image_models.start_job("a cat", "local", "juggernaut")
+        job = self._wait_for_terminal(job_id)
+
+        self.assertEqual(job["status"], job_states.DONE)
+        self.assertEqual(job["result_file"], f"{job_id}.png")
+
+        path = image_models.get_job_result_path(job_id, "local")
+        self.assertEqual(path.read_bytes(), b"\x89PNG-fake-bytes")
+
+        generations = db.list_generations("local")
+        self.assertEqual(len(generations), 1)
+        self.assertEqual(generations[0]["model"], "juggernaut")
+
+    @patch("api.image_models._comfy_generate")
+    def test_start_job_with_gen_id_uses_it_for_the_generation_row(self, mock_generate):
+        mock_generate.return_value = b"fake-png"
+
+        job_id = image_models.start_job("a cat", "local", "juggernaut", gen_id="my-gen-id")
+        self._wait_for_terminal(job_id)
+
+        self.assertIsNotNone(db.get_generation("my-gen-id", "local"))
+
+    @patch("api.image_models._comfy_generate")
+    def test_start_job_records_failure_as_error_status(self, mock_generate):
+        mock_generate.side_effect = RuntimeError("comfyui exploded")
+
+        job_id = image_models.start_job("a cat", "local", "juggernaut")
+        job = self._wait_for_terminal(job_id)
+
+        self.assertEqual(job["status"], job_states.ERROR)
+        self.assertEqual(job["error"], "comfyui exploded")
+        self.assertIsNone(image_models.get_job_result_path(job_id, "local"))
+
+    def test_start_job_falls_back_to_default_model_for_unknown_key(self):
+        with patch("api.image_models._comfy_generate", return_value=b"x") as mock_generate:
+            job_id = image_models.start_job("a cat", "local", "not-a-real-model")
+            self._wait_for_terminal(job_id)
+            mock_generate.assert_called_once()
+            called_model_key = mock_generate.call_args[0][1]
+            self.assertEqual(called_model_key, image_models.DEFAULT_MODEL)
+
+    def test_get_job_result_path_is_none_until_job_is_done(self):
+        job_id = db.create_job("local", "image", "juggernaut")
+        self.assertIsNone(image_models.get_job_result_path(job_id, "local"))
+
+    @patch("api.image_models._comfy")
+    def test_cancel_requested_stops_the_job_and_cancels_the_comfy_prompt(self, mock_comfy):
+        # Regression test: _comfy_generate must actually check cancellation
+        # (via `job_id`/`on_tick`, mirroring video_models.py) — an earlier
+        # version of this job conversion wired the generic
+        # POST /jobs/{id}/cancel endpoint up to a UI Cancel button without
+        # ever threading job_id into image_models' own poll loop, so
+        # cancelling an image job silently did nothing and it ran to
+        # completion anyway. Confirmed via a real ComfyUI smoke test, not
+        # just reasoned about.
+        mock_comfy.submit_workflow.return_value = "prompt-123"
+        mock_comfy.poll_history.return_value = None  # on_tick signalled cancellation
+
+        job_id = db.create_job("local", "image", "juggernaut")
+        db.request_job_cancel(job_id, "local")
+
+        with self.assertRaises(job_states.JobCancelledError):
+            image_models._comfy_generate("a cat", "juggernaut", job_id=job_id)
+
+        mock_comfy.interrupt.assert_called_once()
+        mock_comfy.dequeue.assert_called_once_with("prompt-123")
+        mock_comfy.free.assert_called_once()
+
+        poll_call = mock_comfy.poll_history.call_args
+        self.assertTrue(poll_call.kwargs["on_tick"]())
+
+
+if __name__ == "__main__":
+    unittest.main()
