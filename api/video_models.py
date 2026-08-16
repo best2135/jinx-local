@@ -25,13 +25,12 @@ import math
 import random
 import subprocess
 import tempfile
-import threading
 import time
 from pathlib import Path
 
 import requests
 
-from api import db
+from api import db, job_runner, job_states
 from api.config import COMFYUI_URL
 from api.model_registry import load_registry
 
@@ -238,8 +237,32 @@ def _upload_start_image(image_bytes: bytes) -> str:
     return res.json()["name"]
 
 
-def _comfy_generate_video(prompt: str, model_key: str, start_image_bytes: bytes | None = None) -> bytes:
-    """Blocking. Queues a prompt on local ComfyUI and waits for the mp4 bytes."""
+def _interrupt_comfy(prompt_id: str) -> None:
+    """Best-effort cancel of the in-flight ComfyUI prompt: `/interrupt` stops
+    whatever ComfyUI is currently executing, `/queue {"delete": [...]}`
+    removes it if it hadn't started yet (covers a job cancelled while still
+    waiting behind another one in ComfyUI's own queue). Safe to call
+    unconditionally — this is only reachable with `JOB_CONCURRENCY=1` for
+    ComfyUI-backed jobs (see job_runner.py), so "the current prompt" is
+    unambiguous. A temporary direct call, moves into ComfyUIProvider once a
+    provider boundary exists."""
+    try:
+        requests.post(f"{COMFYUI_URL}/interrupt", timeout=10)
+    except requests.RequestException:
+        pass
+    try:
+        requests.post(f"{COMFYUI_URL}/queue", json={"delete": [prompt_id]}, timeout=10)
+    except requests.RequestException:
+        pass
+
+
+def _comfy_generate_video(
+    prompt: str, model_key: str, start_image_bytes: bytes | None = None, job_id: str | None = None,
+) -> bytes:
+    """Blocking. Queues a prompt on local ComfyUI and waits for the mp4
+    bytes. When `job_id` is given, the poll loop checks that job's
+    `cancel_requested` flag on every tick and raises `JobCancelledError`
+    instead of continuing to wait."""
     seed = random.randint(0, 2**32 - 1)
     start_image_name = _upload_start_image(start_image_bytes) if start_image_bytes else None
 
@@ -262,6 +285,9 @@ def _comfy_generate_video(prompt: str, model_key: str, start_image_bytes: bytes 
     deadline = time.monotonic() + _VIDEO_TIMEOUT
     history = None
     while time.monotonic() < deadline:
+        if job_id and db.job_cancel_requested(job_id):
+            _interrupt_comfy(prompt_id)
+            raise job_states.JobCancelledError("cancelled by user")
         res = requests.get(f"{COMFYUI_URL}/history/{prompt_id}", timeout=10)
         res.raise_for_status()
         data = res.json()
@@ -287,18 +313,15 @@ def _comfy_generate_video(prompt: str, model_key: str, start_image_bytes: bytes 
 
 
 def _run_job(job_id: str, prompt: str, model_key: str, user_id: str, start_image_bytes: bytes | None = None):
-    db.update_job(job_id, status="running")
-    try:
-        data = _comfy_generate_video(prompt, model_key, start_image_bytes)
+    def work():
+        data = _comfy_generate_video(prompt, model_key, start_image_bytes, job_id=job_id)
         VIDEO_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.mp4"
-        path = VIDEO_DIR / file_name
-        path.write_bytes(data)
-        db.update_job(job_id, status="done", result_file=file_name)
+        (VIDEO_DIR / file_name).write_bytes(data)
         db.record_generation(user_id, "video", model_key, prompt, file_name)
-    except Exception as e:
-        print(f"[api/video_models] job {job_id} failed: {e}")
-        db.update_job(job_id, status="error", error=str(e))
+        return {"result_file": file_name}
+
+    job_runner.run_job(job_id, work, label="video job")
 
 
 def start_job(prompt: str, user_id: str, model_key: str = DEFAULT_MODEL, start_image_bytes: bytes | None = None) -> str:
@@ -307,8 +330,7 @@ def start_job(prompt: str, user_id: str, model_key: str = DEFAULT_MODEL, start_i
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
 
     job_id = db.create_job(user_id, "video", model_key)
-
-    threading.Thread(target=_run_job, args=(job_id, prompt, model_key, user_id, start_image_bytes), daemon=True).start()
+    _run_job(job_id, prompt, model_key, user_id, start_image_bytes)
     return job_id
 
 
@@ -376,16 +398,18 @@ def _run_chain_job(
     job_id: str, prompt: str, num_clips: int, user_id: str,
     start_image_bytes: bytes | None, t2v_key: str | None, i2v_key: str,
 ):
-    db.update_job(job_id, status="running", status_text=f"clip 1/{num_clips}", progress=0.0)
-    try:
+    def work():
+        db.update_job(job_id, status_text=f"clip 1/{num_clips}", progress=0.0)
         clips: list[bytes] = []
         current_start_image = start_image_bytes
         for i in range(num_clips):
+            if db.job_cancel_requested(job_id):
+                raise job_states.JobCancelledError("cancelled by user")
             # Clip 1 without a supplied source image is plain text-to-video;
             # every clip after that (and clip 1 if a source image was given)
             # continues from a real frame via the i2v model.
             model_key = i2v_key if current_start_image is not None else t2v_key
-            data = _comfy_generate_video(prompt, model_key, current_start_image)
+            data = _comfy_generate_video(prompt, model_key, current_start_image, job_id=job_id)
             clips.append(data)
             db.update_job(job_id, status_text=f"clip {min(i + 2, num_clips)}/{num_clips}", progress=(i + 1) / (num_clips + 1))
             if i < num_clips - 1:
@@ -397,11 +421,10 @@ def _run_chain_job(
         VIDEO_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.mp4"
         (VIDEO_DIR / file_name).write_bytes(joined)
-        db.update_job(job_id, status="done", result_file=file_name, progress=1.0)
         db.record_generation(user_id, "video", i2v_key, prompt, file_name)
-    except Exception as e:
-        print(f"[api/video_models] chain job {job_id} failed: {e}")
-        db.update_job(job_id, status="error", error=str(e))
+        return {"result_file": file_name, "progress": 1.0}
+
+    job_runner.run_job(job_id, work, label="chain job")
 
 
 def _is_lightning(profile: dict) -> bool:
@@ -443,12 +466,7 @@ def start_chain_job(
 ) -> str:
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
     job_id = db.create_job(user_id, "video", i2v_key)
-
-    threading.Thread(
-        target=_run_chain_job,
-        args=(job_id, prompt, num_clips, user_id, start_image_bytes, t2v_key, i2v_key),
-        daemon=True,
-    ).start()
+    _run_chain_job(job_id, prompt, num_clips, user_id, start_image_bytes, t2v_key, i2v_key)
     return job_id
 
 

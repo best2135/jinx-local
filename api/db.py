@@ -18,6 +18,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from api import job_states
+
 _DB_FILE = Path(__file__).resolve().parent / "data" / "jinx.db"
 
 _SCHEMA = """
@@ -146,10 +148,24 @@ def _migration_jobs(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs(user_id, created_at DESC)")
 
 
+def _migration_job_control(conn: sqlite3.Connection) -> None:
+    # See ORCHESTRATION_PLAN.md §5 — bounded job concurrency + cancellation.
+    # `operation`/`provider` are unused until a later phase's dispatch table
+    # populates them; they're added now so that phase is a pure code change,
+    # not another migration.
+    _add_column_if_missing(conn, "jobs", "operation", "TEXT")
+    _add_column_if_missing(conn, "jobs", "provider", "TEXT")
+    _add_column_if_missing(conn, "jobs", "cancel_requested", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(conn, "jobs", "params_json", "TEXT")
+    _add_column_if_missing(conn, "jobs", "started_at", "TEXT")
+    _add_column_if_missing(conn, "jobs", "finished_at", "TEXT")
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
     (3, _migration_jobs),
+    (4, _migration_job_control),
 )
 
 
@@ -184,17 +200,24 @@ def init_db():
             "ON chat_sessions(user_id, pinned DESC, updated_at DESC)"
         )
         # A process restart cannot resume Python threads safely. Make that
-        # interruption explicit instead of leaving clients polling forever.
+        # interruption explicit instead of leaving clients polling forever —
+        # `interrupted` (not `error`) so a genuine failure and "we killed you
+        # via restart" are distinguishable in the UI.
+        now = _now()
         conn.execute(
-            "UPDATE jobs SET status = 'error', error = ?, updated_at = ? "
-            "WHERE status IN ('queued', 'running')",
-            ("job interrupted by backend restart", _now()),
+            "UPDATE jobs SET status = ?, error = ?, finished_at = ?, updated_at = ? "
+            "WHERE status IN (?, ?)",
+            (job_states.INTERRUPTED, "job interrupted by backend restart", now, now,
+             job_states.QUEUED, job_states.RUNNING),
         )
 
 
 # --- durable background jobs -----------------------------------------------
 
-_JOB_FIELDS = frozenset({"status", "progress", "status_text", "error", "result_file", "model"})
+_JOB_FIELDS = frozenset({
+    "status", "progress", "status_text", "error", "result_file", "model",
+    "operation", "provider", "params_json", "started_at", "finished_at",
+})
 
 
 def create_job(user_id: str, kind: str, model: str | None = None) -> str:
@@ -203,8 +226,8 @@ def create_job(user_id: str, kind: str, model: str | None = None) -> str:
     with _connect() as conn:
         conn.execute(
             "INSERT INTO jobs (id, user_id, kind, model, status, progress, status_text, error, result_file, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, 'queued', NULL, NULL, NULL, NULL, ?, ?)",
-            (job_id, user_id, kind, model, now, now),
+            "VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)",
+            (job_id, user_id, kind, model, job_states.QUEUED, now, now),
         )
     return job_id
 
@@ -223,6 +246,72 @@ def update_job(job_id: str, **fields: object) -> bool:
             (*values, _now(), job_id),
         )
     return cursor.rowcount > 0
+
+
+def mark_job_running(job_id: str) -> bool:
+    """The queued→running transition, stamping `started_at` — the gap
+    between `created_at` and `started_at` is genuine queue-wait time now that
+    job_runner.py bounds concurrency instead of spawning a thread per job."""
+    now = _now()
+    with _connect() as conn:
+        cursor = conn.execute(
+            "UPDATE jobs SET status = ?, started_at = ?, updated_at = ? WHERE id = ?",
+            (job_states.RUNNING, now, now, job_id),
+        )
+    return cursor.rowcount > 0
+
+
+def mark_job_finished(job_id: str, status: str, **fields: object) -> bool:
+    """Any terminal transition (done/error/cancelled) — the one call site
+    that stamps `finished_at`, so `finished_at - started_at` is a meaningful
+    duration for every job kind. Prefer this over `update_job(status=...)`
+    for a job's last update."""
+    if status not in job_states.TERMINAL_STATUSES:
+        raise ValueError(f"not a terminal status: {status!r}")
+    unsupported = set(fields).difference(_JOB_FIELDS)
+    if unsupported:
+        raise ValueError(f"Unsupported job fields: {sorted(unsupported)}")
+    now = _now()
+    assignments = "".join(f", {field} = ?" for field in fields)
+    values = [fields[field] for field in fields]
+    with _connect() as conn:
+        cursor = conn.execute(
+            f"UPDATE jobs SET status = ?, finished_at = ?, updated_at = ?{assignments} WHERE id = ?",
+            (status, now, now, *values, job_id),
+        )
+    return cursor.rowcount > 0
+
+
+def job_cancel_requested(job_id: str) -> bool:
+    """Cheap poll target for a running job's own loop — a single-column
+    lookup rather than the full `get_job` row."""
+    with _connect() as conn:
+        row = conn.execute("SELECT cancel_requested FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    return bool(row and row["cancel_requested"])
+
+
+def request_job_cancel(job_id: str, user_id: str | None = None) -> str | None:
+    """Flags a job for cooperative cancellation. Returns the job's status at
+    the time of the request, or None if it doesn't exist / isn't owned by
+    `user_id`. Only queued/running jobs actually get flagged — cancelling a
+    job that already reached a terminal status is a deliberate no-op (the
+    caller can tell by checking the returned status), not an error."""
+    with _connect() as conn:
+        if user_id is None:
+            row = conn.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT status FROM jobs WHERE id = ? AND user_id = ?",
+                (job_id, user_id),
+            ).fetchone()
+        if row is None:
+            return None
+        if row["status"] in job_states.ACTIVE_STATUSES:
+            conn.execute(
+                "UPDATE jobs SET cancel_requested = 1, updated_at = ? WHERE id = ?",
+                (_now(), job_id),
+            )
+    return row["status"]
 
 
 def get_job(job_id: str, user_id: str | None = None) -> dict | None:

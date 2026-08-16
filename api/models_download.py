@@ -10,12 +10,11 @@ except the checkpoint's own host (Hugging Face) and the local Ollama server
 the app.
 """
 import json
-import threading
 from pathlib import Path
 
 import requests
 
-from api import db, image_models, video_models
+from api import db, image_models, job_runner, job_states, video_models
 from api.config import COMFYUI_MODELS_DIR, LOCAL_LLM_URL
 
 _CHUNK_SIZE = 8 * 1024 * 1024
@@ -200,7 +199,7 @@ def _set_job(job_id: str, **fields):
     db.update_job(job_id, **fields)
 
 
-def _download_file(url: str, dest: Path, hf_token: str | None, on_progress):
+def _download_file(url: str, dest: Path, hf_token: str | None, on_progress, should_cancel=lambda: False):
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
         on_progress(1.0)
@@ -224,6 +223,8 @@ def _download_file(url: str, dest: Path, hf_token: str | None, on_progress):
         downloaded = resume_from
         with open(part, "wb" if resume_from == 0 else "ab") as f:
             for chunk in res.iter_content(chunk_size=_CHUNK_SIZE):
+                if should_cancel():
+                    raise job_states.JobCancelledError("cancelled by user")
                 if not chunk:
                     continue
                 f.write(chunk)
@@ -233,75 +234,70 @@ def _download_file(url: str, dest: Path, hf_token: str | None, on_progress):
     part.replace(dest)
 
 
-def _run_image_video_download(job_id: str, kind: str, key: str):
+def _run_image_video_download(job_id: str, kind: str, key: str) -> dict | None:
     profile = _registry_for(kind)[key]
     install = profile.get("install") or {}
     files = install.get("files") or []
 
     if not files:
-        _set_job(job_id, status="error", error="this model has no automatic download — see api/models/README.md")
-        return
+        raise RuntimeError("this model has no automatic download — see api/models/README.md")
 
     hf_token = None
     if install.get("license") == "gated-hf":
         hf_token = (db.get_settings(["hf_token"]).get("hf_token") or "").strip() or None
         if not hf_token:
-            _set_job(job_id, status="error", error="add a Hugging Face token in Settings first, this model needs one")
-            return
+            raise RuntimeError("add a Hugging Face token in Settings first, this model needs one")
+
+    def should_cancel() -> bool:
+        return db.job_cancel_requested(job_id)
 
     total_files = len(files)
-    try:
-        for i, file_spec in enumerate(files):
-            dest = Path(COMFYUI_MODELS_DIR) / file_spec["subfolder"] / file_spec["filename"]
+    for i, file_spec in enumerate(files):
+        if should_cancel():
+            raise job_states.JobCancelledError("cancelled by user")
+        dest = Path(COMFYUI_MODELS_DIR) / file_spec["subfolder"] / file_spec["filename"]
 
-            def on_progress(frac, i=i):
-                _set_job(job_id, progress=(i + frac) / total_files)
+        def on_progress(frac, i=i):
+            _set_job(job_id, progress=(i + frac) / total_files)
 
-            if dest.exists():
-                # Already on disk — e.g. a text encoder/VAE shared with another
-                # registry entry that's already installed. Don't re-fetch it.
-                on_progress(1.0)
+        if dest.exists():
+            # Already on disk — e.g. a text encoder/VAE shared with another
+            # registry entry that's already installed. Don't re-fetch it.
+            on_progress(1.0)
+            continue
+
+        _download_file(file_spec["url"], dest, hf_token, on_progress, should_cancel)
+    return {"progress": 1.0}
+
+
+def _run_chat_pull(job_id: str, tag: str) -> dict | None:
+    with requests.post(
+        f"{LOCAL_LLM_URL}/api/pull", json={"name": tag, "stream": True}, stream=True, timeout=None
+    ) as res:
+        res.raise_for_status()
+        for line in res.iter_lines():
+            if db.job_cancel_requested(job_id):
+                raise job_states.JobCancelledError("cancelled by user")
+            if not line:
                 continue
-
-            _download_file(file_spec["url"], dest, hf_token, on_progress)
-        _set_job(job_id, status="done", progress=1.0)
-    except Exception as e:
-        print(f"[api/models_download] job {job_id} ({kind}:{key}) failed: {e}")
-        _set_job(job_id, status="error", error=str(e))
-
-
-def _run_chat_pull(job_id: str, tag: str):
-    try:
-        with requests.post(
-            f"{LOCAL_LLM_URL}/api/pull", json={"name": tag, "stream": True}, stream=True, timeout=None
-        ) as res:
-            res.raise_for_status()
-            for line in res.iter_lines():
-                if not line:
-                    continue
-                data = json.loads(line)
-                if data.get("error"):
-                    raise RuntimeError(data["error"])
-                completed, total = data.get("completed"), data.get("total")
-                progress = completed / total if completed and total else None
-                _set_job(job_id, status_text=data.get("status"), progress=progress)
-        _set_job(job_id, status="done", progress=1.0)
-    except Exception as e:
-        print(f"[api/models_download] chat pull job {job_id} ({tag}) failed: {e}")
-        _set_job(job_id, status="error", error=str(e))
+            data = json.loads(line)
+            if data.get("error"):
+                raise RuntimeError(data["error"])
+            completed, total = data.get("completed"), data.get("total")
+            progress = completed / total if completed and total else None
+            _set_job(job_id, status_text=data.get("status"), progress=progress)
+    return {"progress": 1.0}
 
 
 def start_download_job(kind: str, key: str, user_id: str = "local") -> str:
     job_id = db.create_job(user_id.strip() or "local", "model_download", f"{kind}:{key}")
 
-    def _runner():
-        _set_job(job_id, status="running")
+    def work():
         if kind == "chat":
-            _run_chat_pull(job_id, key)
-        else:
-            _run_image_video_download(job_id, kind, key)
+            return _run_chat_pull(job_id, key)
+        return _run_image_video_download(job_id, kind, key)
 
-    threading.Thread(target=_runner, daemon=True).start()
+    job_runner.run_job(job_id, work, label=f"download job ({kind}:{key})")
     return job_id
 
 
