@@ -106,8 +106,16 @@ unless a future decision explicitly changes the tap-target policy.
   list (new/search/history) lives inside the widened `AppRail`, not as a
   column inside the page itself — matching the merged nav+history rail seen
   in Manus/Grok/ChatGPT. `AppRail.tsx` widens from `w-[4.25rem]` (icon-only)
-  to `w-[19rem]` only while on `/chat`, showing the route icons as a compact
-  top strip and rendering `ChatClient.tsx`'s session list below them. That
+  to `w-[19rem]` while expanded, showing the route icons as a compact top
+  strip and rendering `ChatClient.tsx`'s session list below them. Expansion
+  defaults to on for `/chat` and off elsewhere, but a manual toggle button
+  (under the logo, `PanelLeftClose`/`PanelLeftOpen`) lets the user override
+  that default on any route; the override is persisted in `localStorage`
+  (`jinx:rail-expanded`) and then wins on every route until toggled again.
+  The horizontal icon-strip-plus-portaled-session-list layout only renders
+  when `expanded && isChatRoute` — collapsing the rail while on `/chat` falls
+  through to the same vertical icon-only nav every other collapsed route
+  uses, rather than trying to lay out that strip at 4.25rem width. That
   session list is owned entirely by `ChatClient.tsx` (all its state/handlers
   stay there); it reaches the rail via `ChatRailSlot.tsx`, a small context
   that hands `AppRail` a DOM node to register and `ChatClient` a node to
