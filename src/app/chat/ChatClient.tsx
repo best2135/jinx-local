@@ -1,6 +1,7 @@
 "use client";
 
 import { startTransition, useEffect, useRef, useState, ViewTransition } from "react";
+import { createPortal } from "react-dom";
 import { ArrowUp, Loader2, Search, Sparkles, X } from "lucide-react";
 
 import { ChatModelPicker } from "@/components/ChatModelPicker";
@@ -15,9 +16,11 @@ import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { useMediaQuery } from "@/lib/use-media-query";
 import type { ChatAttachment, ModelInfo } from "@/lib/api";
 import { loadVisualPreference, saveVisualPreference } from "@/lib/chat-storage";
 import { useChatContext } from "@/app/chat/useChatContext";
+import { useChatRailSlot } from "@/components/ChatRailSlot";
 
 type InlineImageAttachment = ChatAttachment & { image_base64?: string };
 
@@ -185,6 +188,8 @@ export function ChatClient({
   const sessionSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionSearchRef = useRef("");
   const modelUpdateInFlightRef = useRef(false);
+  const { slot: railSlot } = useChatRailSlot();
+  const isDesktopRail = useMediaQuery("(min-width: 768px)");
 
   const hasInstalledImageModel = initialImageModels.some((model) => model.installed);
 
@@ -759,10 +764,155 @@ export function ChatClient({
   const safeAssistantTagline =
     (typeof assistantTagline === "string" ? assistantTagline.trim() : "") || "a local mind with a sharp edge.";
 
+  // Rendered inline on mobile (no desktop rail) and portaled into AppRail's
+  // chat-route slot on desktop — see the mount call below. Only one of those
+  // two placements is ever active at a time, so the ids here never collide.
+  const sessionsPanel = (
+      <div aria-labelledby="chat-sessions-heading" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="flex items-center justify-between border-b px-4 py-3.5">
+          <div>
+            <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Conversations</p>
+            <h2 id="chat-sessions-heading" className="mt-1 font-display text-base font-semibold tracking-[-0.02em]">
+              Your conversations
+            </h2>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={sessionControlsPending || !canCreateDefaultSession}
+            onClick={() => void newSession()}
+            title={!canCreateDefaultSession ? "Install the saved default chat model in Settings first." : undefined}
+          >
+            {creatingSession ? "creating…" : "+ new"}
+          </Button>
+        </div>
+        <div className="border-b p-2.5">
+          <label htmlFor="conversation-search" className="sr-only">
+            Search conversations
+          </label>
+          <InputGroup>
+            <InputGroupAddon>
+              <Search className="size-4" />
+            </InputGroupAddon>
+            <InputGroupInput
+              id="conversation-search"
+              type="search"
+              value={sessionSearch}
+              maxLength={120}
+              autoComplete="off"
+              spellCheck={false}
+              aria-busy={sessionsSearching}
+              placeholder="Search conversations"
+              onChange={(event) => changeSessionSearch(event.target.value)}
+              className="h-11 [&::-webkit-search-cancel-button]:appearance-none"
+            />
+            {(sessionsSearching || sessionSearch) && (
+              <InputGroupAddon align="inline-end">
+                {sessionsSearching && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
+                {sessionSearch && (
+                  <InputGroupButton
+                    size="icon-sm"
+                    onClick={() => changeSessionSearch("")}
+                    aria-label="Clear conversation search"
+                  >
+                    <X />
+                  </InputGroupButton>
+                )}
+              </InputGroupAddon>
+            )}
+          </InputGroup>
+          <span className="sr-only" role="status" aria-live="polite">
+            {sessionsSearching
+              ? "Searching conversations"
+              : sessionSearch.trim()
+                ? `${sessions.length} conversation${sessions.length === 1 ? "" : "s"} found`
+                : ""}
+          </span>
+          {sessionActionError && (
+            <p role="alert" className="mt-2 px-1 text-xs leading-5 text-destructive">
+              {sessionActionError}
+            </p>
+          )}
+        </div>
+        <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+          {sessionsLoading && (
+            <p role="status" className="px-3 py-4 text-sm text-muted-foreground">
+              loading chats…
+            </p>
+          )}
+
+          {sessionsError && (
+            <div className="flex flex-col items-start gap-3 px-3 py-4">
+              <p role="alert" className="text-sm text-destructive">
+                {sessionsError}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={sessionsLoading}
+                onClick={() => void refreshSessions({ showLoading: true })}
+              >
+                try again
+              </Button>
+            </div>
+          )}
+
+          {!sessionsLoading && !sessionsError && !sessionsSearching && sessions.length === 0 && (
+            <p className="px-3 py-4 text-sm text-muted-foreground">
+              {sessionSearch.trim() ? "No conversations match that search." : "No conversations yet. Start one above."}
+            </p>
+          )}
+
+          {!sessionsLoading &&
+            sessions.map((session) => {
+              const active = session.id === activeSessionId;
+              const loading = active && conversationLoading;
+
+              return (
+                <ChatSessionItem
+                  key={session.id}
+                  session={session}
+                  active={active}
+                  loading={loading}
+                  disabled={sessionControlsPending}
+                  mutating={mutatingSessionId === session.id}
+                  onOpen={() => void openSession(session.id, { summaryModel: session.model })}
+                  onTogglePin={() => void toggleSessionPin(session)}
+                  onRename={(title) => renameSession(session, title)}
+                  onDelete={() => setSessionToDelete(session)}
+                />
+              );
+            })}
+        </div>
+        <div className="border-t px-4 py-3.5">
+          <div className="flex items-center gap-3">
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[12px] border bg-muted text-foreground">
+              <Logomark size={17} />
+            </span>
+            <div className="min-w-0">
+              <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Local assistant</p>
+              <p className="truncate text-sm font-medium">{safeAssistantName}</p>
+              <p className="truncate text-xs text-muted-foreground">{safeAssistantTagline}</p>
+            </div>
+          </div>
+        </div>
+      </div>
+  );
+
   return (
     <div className="chat-workspace mx-auto flex min-h-0 w-full max-w-[96rem] flex-1 flex-col gap-3 px-3 py-3 sm:px-5 sm:py-4">
-      <div className="flex min-h-0 flex-1 flex-col gap-3 lg:grid lg:grid-cols-[17rem_minmax(0,1fr)]">
-        <div className="chat-panel relative order-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card text-card-foreground ring-1 ring-foreground/10 lg:order-none lg:col-start-2 lg:row-start-1">
+      <div className="flex min-h-0 flex-1 flex-col gap-3">
+        {!isDesktopRail && (
+          <aside
+            aria-labelledby="chat-sessions-heading"
+            className="flex min-h-[12rem] max-h-[30vh] min-w-0 flex-col overflow-hidden rounded-xl border bg-card text-card-foreground ring-1 ring-foreground/10"
+          >
+            {sessionsPanel}
+          </aside>
+        )}
+        <div className="chat-panel relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card text-card-foreground ring-1 ring-foreground/10">
         <div className="flex min-w-0 items-center justify-between gap-4 border-b px-4 py-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-3">
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[14px] border bg-muted text-foreground">
@@ -1079,141 +1229,9 @@ export function ChatClient({
         )}
         </div>
 
-        <aside
-          aria-labelledby="chat-sessions-heading"
-          className="order-1 flex min-h-[12rem] max-h-[30vh] min-w-0 flex-col overflow-hidden rounded-xl border bg-card text-card-foreground ring-1 ring-foreground/10 lg:order-none lg:col-start-1 lg:row-start-1 lg:min-h-0 lg:max-h-none"
-        >
-        <div className="flex items-center justify-between border-b px-4 py-3.5">
-          <div>
-            <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Conversations</p>
-            <h2 id="chat-sessions-heading" className="mt-1 font-display text-base font-semibold tracking-[-0.02em]">
-              Your conversations
-            </h2>
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={sessionControlsPending || !canCreateDefaultSession}
-            onClick={() => void newSession()}
-            title={!canCreateDefaultSession ? "Install the saved default chat model in Settings first." : undefined}
-          >
-            {creatingSession ? "creating…" : "+ new"}
-          </Button>
-        </div>
-        <div className="border-b p-2.5">
-          <label htmlFor="conversation-search" className="sr-only">
-            Search conversations
-          </label>
-          <InputGroup>
-            <InputGroupAddon>
-              <Search className="size-4" />
-            </InputGroupAddon>
-            <InputGroupInput
-              id="conversation-search"
-              type="search"
-              value={sessionSearch}
-              maxLength={120}
-              autoComplete="off"
-              spellCheck={false}
-              aria-busy={sessionsSearching}
-              placeholder="Search conversations"
-              onChange={(event) => changeSessionSearch(event.target.value)}
-              className="h-11 [&::-webkit-search-cancel-button]:appearance-none"
-            />
-            {(sessionsSearching || sessionSearch) && (
-              <InputGroupAddon align="inline-end">
-                {sessionsSearching && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
-                {sessionSearch && (
-                  <InputGroupButton
-                    size="icon-sm"
-                    onClick={() => changeSessionSearch("")}
-                    aria-label="Clear conversation search"
-                  >
-                    <X />
-                  </InputGroupButton>
-                )}
-              </InputGroupAddon>
-            )}
-          </InputGroup>
-          <span className="sr-only" role="status" aria-live="polite">
-            {sessionsSearching
-              ? "Searching conversations"
-              : sessionSearch.trim()
-                ? `${sessions.length} conversation${sessions.length === 1 ? "" : "s"} found`
-                : ""}
-          </span>
-          {sessionActionError && (
-            <p role="alert" className="mt-2 px-1 text-xs leading-5 text-destructive">
-              {sessionActionError}
-            </p>
-          )}
-        </div>
-        <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
-          {sessionsLoading && (
-            <p role="status" className="px-3 py-4 text-sm text-muted-foreground">
-              loading chats…
-            </p>
-          )}
-
-          {sessionsError && (
-            <div className="flex flex-col items-start gap-3 px-3 py-4">
-              <p role="alert" className="text-sm text-destructive">
-                {sessionsError}
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={sessionsLoading}
-                onClick={() => void refreshSessions({ showLoading: true })}
-              >
-                try again
-              </Button>
-            </div>
-          )}
-
-          {!sessionsLoading && !sessionsError && !sessionsSearching && sessions.length === 0 && (
-            <p className="px-3 py-4 text-sm text-muted-foreground">
-              {sessionSearch.trim() ? "No conversations match that search." : "No conversations yet. Start one above."}
-            </p>
-          )}
-
-          {!sessionsLoading &&
-            sessions.map((session) => {
-              const active = session.id === activeSessionId;
-              const loading = active && conversationLoading;
-
-              return (
-                <ChatSessionItem
-                  key={session.id}
-                  session={session}
-                  active={active}
-                  loading={loading}
-                  disabled={sessionControlsPending}
-                  mutating={mutatingSessionId === session.id}
-                  onOpen={() => void openSession(session.id, { summaryModel: session.model })}
-                  onTogglePin={() => void toggleSessionPin(session)}
-                  onRename={(title) => renameSession(session, title)}
-                  onDelete={() => setSessionToDelete(session)}
-                />
-              );
-            })}
-        </div>
-        <div className="border-t px-4 py-3.5">
-          <div className="flex items-center gap-3">
-            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[12px] border bg-muted text-foreground">
-              <Logomark size={17} />
-            </span>
-            <div className="min-w-0">
-              <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Local assistant</p>
-              <p className="truncate text-sm font-medium">{safeAssistantName}</p>
-              <p className="truncate text-xs text-muted-foreground">{safeAssistantTagline}</p>
-            </div>
-          </div>
-        </div>
-        </aside>
       </div>
+
+      {isDesktopRail && railSlot ? createPortal(sessionsPanel, railSlot) : null}
 
       <ConfirmDialog
         open={sessionToDelete !== null}

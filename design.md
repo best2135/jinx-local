@@ -102,10 +102,25 @@ unless a future decision explicitly changes the tap-target policy.
 
 ## Page rules
 
-- `/chat` is a conversation workspace: sessions on the left, messages in the
-  center, composer anchored at the bottom. The composer is a single surface;
-  model and visual controls stay inside it. The message thread keeps a custom
-  `role="log"` scroll-anchored container (no shadcn equivalent) and React's
+- `/chat` is a conversation workspace: on desktop (`md` and up) the session
+  list (new/search/history) lives inside the widened `AppRail`, not as a
+  column inside the page itself — matching the merged nav+history rail seen
+  in Manus/Grok/ChatGPT. `AppRail.tsx` widens from `w-[4.25rem]` (icon-only)
+  to `w-[19rem]` only while on `/chat`, showing the route icons as a compact
+  top strip and rendering `ChatClient.tsx`'s session list below them. That
+  session list is owned entirely by `ChatClient.tsx` (all its state/handlers
+  stay there); it reaches the rail via `ChatRailSlot.tsx`, a small context
+  that hands `AppRail` a DOM node to register and `ChatClient` a node to
+  `createPortal` its session-list JSX into — AppRail never owns chat-session
+  state. Below `md`, the rail is hidden entirely (as it always was) and
+  `ChatClient` renders the same session-list JSX inline instead, above the
+  chat panel, via `useMediaQuery("(min-width: 768px)")`
+  (`src/lib/use-media-query.ts`) choosing one placement or the other — never
+  both at once, which is what keeps `#chat-sessions-heading`/
+  `#conversation-search` from colliding. Messages stay in the center, composer
+  anchored at the bottom; the composer is a single surface with model and
+  visual controls inside it. The message thread keeps a custom `role="log"`
+  scroll-anchored container (no shadcn equivalent) and React's
   `ViewTransition` for message enter animation — don't replace either.
 - `/image` and `/video` use the same two-column workbench: prompt/model
   controls on the left (a `Card`), a large output stage on the right (another

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Archive, Image as ImageIcon, MessageSquare, Settings, Video } from "lucide-react";
 
+import { useChatRailSlot } from "@/components/ChatRailSlot";
 import { Logomark } from "@/components/Logomark";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -61,13 +62,18 @@ function RailLink({
 export function AppRail() {
   const pathname = usePathname();
   const settingsActive = isActivePath(pathname, "/settings");
+  const isChatRoute = isActivePath(pathname, "/chat");
+  const { setSlot } = useChatRailSlot();
 
   return (
     <aside
-      className="hidden w-[4.25rem] shrink-0 flex-col border-r border-sidebar-border bg-sidebar md:flex"
+      className={cn(
+        "hidden shrink-0 flex-col border-r border-sidebar-border bg-sidebar md:flex",
+        isChatRoute ? "w-[19rem]" : "w-[4.25rem]",
+      )}
       aria-label="Workspace navigation"
     >
-      <div className="flex h-14 items-center justify-center border-b border-sidebar-border">
+      <div className="flex h-14 shrink-0 items-center justify-center border-b border-sidebar-border">
         <Link
           href="/"
           aria-label="Jinx AI home"
@@ -77,13 +83,28 @@ export function AppRail() {
         </Link>
       </div>
 
-      <nav className="flex flex-1 flex-col items-center gap-1.5 px-2 py-4" aria-label="Primary">
-        {NAV_ITEMS.map(({ href, label, Icon }) => (
-          <RailLink key={href} href={href} label={label} Icon={Icon} active={isActivePath(pathname, href)} />
-        ))}
-      </nav>
+      {isChatRoute ? (
+        <>
+          <nav
+            className="flex shrink-0 items-center justify-center gap-1.5 border-b border-sidebar-border px-2 py-2.5"
+            aria-label="Primary"
+          >
+            {NAV_ITEMS.map(({ href, label, Icon }) => (
+              <RailLink key={href} href={href} label={label} Icon={Icon} active={isActivePath(pathname, href)} />
+            ))}
+          </nav>
+          {/* ChatClient portals its session list (new/search/history) in here on desktop. */}
+          <div ref={(element) => setSlot(element)} className="flex min-h-0 flex-1 flex-col" />
+        </>
+      ) : (
+        <nav className="flex flex-1 flex-col items-center gap-1.5 px-2 py-4" aria-label="Primary">
+          {NAV_ITEMS.map(({ href, label, Icon }) => (
+            <RailLink key={href} href={href} label={label} Icon={Icon} active={isActivePath(pathname, href)} />
+          ))}
+        </nav>
+      )}
 
-      <div className="flex flex-col items-center gap-1.5 border-t border-sidebar-border px-2 py-3">
+      <div className="flex shrink-0 flex-col items-center gap-1.5 border-t border-sidebar-border px-2 py-3">
         <RailLink href="/settings" label="Settings" Icon={Settings} active={settingsActive} />
         <span className="mt-1 font-mono text-[9px] uppercase tracking-[0.14em] text-sidebar-foreground/60">
           local
