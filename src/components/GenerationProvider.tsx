@@ -265,9 +265,18 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error ?? "couldn't check status");
         if (stopped) return;
-        setImageJobStatus(data.status);
         if (data.status === "error") setImageError(data.error ?? "generation failed");
+        // Load the result BEFORE publishing the terminal "done" status.
+        // imageJobStatus is this effect's own dependency — setting it first
+        // would let React re-run the effect (and its cleanup, which sets
+        // `stopped = true`) while loadResult's fetch/blob/FileReader chain
+        // is still in flight on this exact closure, silently discarding an
+        // already-fetched image: the file lands in the archive (the backend
+        // job really did finish) but setImageResult never runs, so the page
+        // never shows it.
         if (data.status === "done") await loadResult(imageJob!.jobId, imageJob!.model, imageJob!.prompt);
+        if (stopped) return;
+        setImageJobStatus(data.status);
         if (TERMINAL_JOB_STATUSES.has(data.status)) setImageCancelling(false);
       } catch (err) {
         if (!stopped) {
