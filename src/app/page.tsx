@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 function ChatPreview() {
   return (
     <Card role="group" aria-label="Example local chat" className="w-full max-w-sm">
-      <CardHeader className="flex-row items-center justify-between border-b pb-4">
+      <CardHeader className="flex flex-row items-center justify-between border-b pb-4">
         <span className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Chat</span>
         <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
