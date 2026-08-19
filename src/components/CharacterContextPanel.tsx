@@ -111,7 +111,7 @@ export function CharacterContextPanel({
         </div>
 
         <Tabs value={activeTab} onValueChange={(value) => onTabChange(value as ContextTab)} className="min-h-0 flex-1 gap-0">
-          <TabsList className="grid h-auto grid-cols-4 gap-1 rounded-none border-b bg-transparent p-1.5">
+          <TabsList className="grid h-auto grid-cols-4 gap-1.5 rounded-none border-b bg-transparent px-5 py-2.5">
             {TABS.map(({ key, label, Icon }) => (
               <TabsTrigger
                 key={key}
@@ -125,10 +125,11 @@ export function CharacterContextPanel({
           </TabsList>
 
           <TabsContent value="overview" className="min-h-0 flex-1 overflow-y-auto p-5">
-            <div className="space-y-5">
-              <div className="space-y-2">
+            <div className="space-y-4">
+              <div>
                 <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">character card</p>
-                <p className="text-[15px] leading-relaxed text-muted-foreground">
+                <h3 className="mt-2 font-display text-lg font-semibold tracking-[-0.02em]">{assistantName}, running locally.</h3>
+                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
                   {assistantName} is the local voice behind this workspace. Keep the conversation loose, or give it a world to remember.
                 </p>
               </div>
@@ -144,7 +145,7 @@ export function CharacterContextPanel({
               </div>
               <div className="space-y-2 border-t pt-4">
                 <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">quick actions</p>
-                <a href="/settings#assistant" className="flex min-h-11 items-center justify-between rounded-lg border px-3 text-sm font-medium transition-colors hover:bg-muted">
+                <a href="/settings#assistant" className="flex min-h-11 items-center justify-between rounded-xl border px-3 text-sm font-medium transition-colors hover:bg-muted">
                   edit character card
                   <ExternalLink className="size-4" />
                 </a>
@@ -153,7 +154,7 @@ export function CharacterContextPanel({
                   variant="outline"
                   onClick={onBranch}
                   disabled={branchDisabled}
-                  className="flex min-h-11 w-full items-center justify-between px-3 font-normal"
+                  className="flex min-h-11 w-full items-center justify-between rounded-xl px-3 font-normal"
                 >
                   branch this conversation
                   <GitBranch className="size-4" />
@@ -195,7 +196,7 @@ export function CharacterContextPanel({
                 </Button>
               </form>
               <div className="space-y-2">
-                {memories.length === 0 && <p className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground">Nothing pinned yet. Save a useful detail from a reply.</p>}
+                {memories.length === 0 && <p className="rounded-xl border border-dashed p-3 text-sm text-muted-foreground">Nothing pinned yet. Save a useful detail from a reply.</p>}
                 {memories.map((memory) => (
                   <div key={memory} className="group flex items-start gap-3 rounded-xl border bg-muted p-3">
                     <span className="mt-0.5 text-primary"><Brain className="size-4" /></span>
@@ -225,7 +226,7 @@ export function CharacterContextPanel({
                 </Button>
               </form>
               <div className="space-y-2">
-                {lore.length === 0 && <p className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground">No lore yet. Add a location, relationship, or rule of the world.</p>}
+                {lore.length === 0 && <p className="rounded-xl border border-dashed p-3 text-sm text-muted-foreground">No lore yet. Add a location, relationship, or rule of the world.</p>}
                 {lore.map((entry) => (
                   <article key={entry.id} className="rounded-xl border p-3">
                     <div className="flex items-start justify-between gap-3">
