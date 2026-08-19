@@ -192,6 +192,17 @@ instead, chosen by an actual `matchMedia` check rather than CSS hiding, so
 only one placement is ever mounted at a time. See `design.md`'s `/chat` page
 rule for the full mechanism.
 
+The browser root (`/`) is a marketing landing page, not the app itself — Jinx
+is meant to feel like an app you open (chat/image/video/archive/settings),
+not a website you browse. `AppChrome.tsx` (mounted once in `layout.tsx`)
+branches on `pathname === "/"`: everywhere else renders the usual
+`AppRail`/`Header` workspace shell, but `/` instead renders under
+`LandingHeader.tsx`, a minimal marketing top bar (logo, a few route links,
+theme toggle, one primary "Open Jinx" CTA into `/chat`) with no rail, no
+`SystemHealthWidget`, no workspace chrome at all. `src/app/page.tsx`'s hero
+was changed to match — one primary CTA rather than three parallel workspace
+buttons. See `design.md`'s homepage page rule.
+
 A new conversation's title is chosen by the local model, not the literal
 first message: after the first exchange, `api/llm.py`'s `generate_title`
 asks the same chat model for a short title from the opening exchange, and

@@ -84,13 +84,10 @@ export default function Home() {
 
           <div className="flex flex-wrap gap-3">
             <Button asChild size="lg">
-              <Link href="/chat">Open chat</Link>
+              <Link href="/chat">Open Jinx</Link>
             </Button>
             <Button asChild variant="outline" size="lg">
-              <Link href="/image">Generate an image</Link>
-            </Button>
-            <Button asChild variant="outline" size="lg">
-              <Link href="/video">Generate a video</Link>
+              <a href="#capabilities-heading">See what it can do</a>
             </Button>
           </div>
 

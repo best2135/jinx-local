@@ -1,9 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono, Inter } from "next/font/google";
-import { ViewTransition } from "react";
 
-import { AppRail } from "@/components/AppRail";
-import { Header } from "@/components/Header";
+import { AppChrome } from "@/components/AppChrome";
 import { ChatRailSlotProvider } from "@/components/ChatRailSlot";
 import { GenerationProvider } from "@/components/GenerationProvider";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -81,21 +79,7 @@ export default function RootLayout({
         <TooltipProvider>
           <GenerationProvider>
             <ChatRailSlotProvider>
-              <div className="app-frame flex min-h-0 flex-1">
-                <AppRail />
-                <div className="app-column flex min-w-0 flex-1 flex-col">
-                  <Header />
-                  <main
-                    id="main-content"
-                    tabIndex={-1}
-                    className="app-main flex min-h-0 flex-1 flex-col overflow-y-auto"
-                  >
-                    <ViewTransition default="none" enter="fade-in" exit="fade-out">
-                      {children}
-                    </ViewTransition>
-                  </main>
-                </div>
-              </div>
+              <AppChrome>{children}</AppChrome>
             </ChatRailSlotProvider>
           </GenerationProvider>
         </TooltipProvider>

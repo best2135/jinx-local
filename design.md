@@ -136,8 +136,13 @@ unless a future decision explicitly changes the tap-target policy.
   navigation and keeps the existing horizontal `HeaderNav.tsx` links as a
   small-screen fallback. Do not re-add a persistent footer that reduces the
   chat work area.
-- The homepage may explain the product briefly, but it must send users into a
-  task quickly and must not invent decorative illustrations.
+- `/` is the browser-facing marketing front door, not a workspace page — it is
+  the one route `AppChrome.tsx` renders outside the `AppRail`/`Header`
+  workspace shell entirely, under its own minimal `LandingHeader.tsx` (logo,
+  a few route links, theme toggle, one primary "Open Jinx" CTA). It may
+  explain the product briefly, but it must send users into a task quickly
+  (one strong primary CTA, not a row of equally-weighted buttons) and must
+  not invent decorative illustrations.
 
 ## Engineering constraints
 
