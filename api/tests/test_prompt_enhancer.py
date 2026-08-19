@@ -76,6 +76,15 @@ class EnhancePromptTests(unittest.TestCase):
         self.assertIn("image", prompt_enhancer._SYSTEM_PROMPTS)
         self.assertIn("video", prompt_enhancer._SYSTEM_PROMPTS)
 
+    def test_every_system_prompt_instructs_preserving_named_characters(self):
+        # A named character/person must survive the rewrite verbatim instead
+        # of being genericized (e.g. "Mikasa Ackerman" -> "a woman") — every
+        # prompt kind (including image_nsfw) needs this instruction.
+        for kind, text in prompt_enhancer._SYSTEM_PROMPTS.items():
+            with self.subTest(kind=kind):
+                self.assertIn("names a specific character or person", text)
+                self.assertIn("generic description", text)
+
 
 if __name__ == "__main__":
     unittest.main()
