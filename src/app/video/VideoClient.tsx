@@ -1,16 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Video as VideoIcon } from "lucide-react";
 
+import { ProgressBar } from "@/components/ProgressBar";
 import { useGeneration } from "@/components/GenerationProvider";
 import { ModelPicker } from "@/components/ModelPicker";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { ModelInfo } from "@/lib/api";
+import { cn } from "@/lib/utils";
 
 const MIN_CLIPS = 2;
 const MAX_CLIPS = 6;
@@ -21,6 +22,34 @@ const MAX_CLIPS = 6;
 // a source image, unlike a plain wan22_t2v checkpoint which would ignore it.
 function acceptsSourceImage(modelType: string | null): boolean {
   return modelType === "wan22_i2v" || modelType === "wan22_ti2v_5b";
+}
+
+type Stage = "idle" | "queued" | "preparing" | "generating" | "stitching" | "error" | "cancelled" | "done";
+
+/**
+ * Maps the real job status/statusText the backend already reports onto the
+ * stages a video render actually goes through. There's no distinct "loading
+ * model" signal from ComfyUI today — "preparing"/"generating"/"stitching"
+ * are the genuine phases api/video_models.py reports via status_text
+ * ("enhancing prompt…", "clip N/M", "joining clips…").
+ */
+function deriveStage(params: {
+  submitting: boolean;
+  jobStatus: string | null;
+  statusText: string | null;
+  error: string | null;
+}): Stage {
+  const { submitting, jobStatus, statusText, error } = params;
+  if (error) return "error";
+  if (jobStatus === "done") return "done";
+  if (jobStatus === "cancelled" || jobStatus === "interrupted") return "cancelled";
+  if (submitting || jobStatus === "queued") return "queued";
+  if (jobStatus === "running") {
+    if (statusText?.includes("enhancing")) return "preparing";
+    if (statusText?.includes("joining")) return "stitching";
+    return "generating";
+  }
+  return "idle";
 }
 
 interface VideoClientProps {
@@ -44,6 +73,7 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
     jobId,
     jobStatus,
     statusText,
+    progress,
     cancelling,
     generate,
     generateChain,
@@ -69,124 +99,141 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
     if (i2vModel && i2vModel.key !== model) setModel(i2vModel.key);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only re-steer when a fresh image arrives, not on every model change
   }, [sourceImageBase64]);
-  const statusAnnouncement = submitting
-    ? "Starting local video generation."
-    : jobStatus === "queued"
+
+  // jobStatus resets away from "done" whenever a new job starts, so keying
+  // on it alone recomputes exactly once per completion.
+  const completedAt = useMemo(
+    () => (jobStatus === "done" ? new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null),
+    [jobStatus],
+  );
+
+  function submit() {
+    void (joinClips ? generateChain() : generate());
+  }
+
+  const stage = deriveStage({ submitting, jobStatus, statusText, error });
+
+  const stageLabel: Record<Stage, string | null> = {
+    idle: null,
+    queued: "queued",
+    preparing: "preparing…",
+    generating: statusText && /^clip \d+\/\d+$/.test(statusText) ? statusText : "generating…",
+    stitching: "stitching…",
+    error: "error",
+    cancelled: "stopped",
+    done: "ready",
+  };
+
+  const statusAnnouncement =
+    stage === "queued"
       ? "Video generation is queued."
-      : jobStatus === "running"
+      : stage === "preparing" || stage === "generating" || stage === "stitching"
         ? "Video generation is in progress."
-        : jobStatus === "done"
+        : stage === "done"
           ? "Video generation is complete and ready to play or download."
-          : jobStatus === "cancelled"
+          : stage === "cancelled"
             ? "Video generation was cancelled."
             : "";
 
-  return (
-    <div className="grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
-      <Card className="overflow-hidden lg:col-span-5">
-        <CardHeader className="flex flex-row items-center justify-between border-b pb-4">
-          <div>
-            <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Create</p>
-            <h2 className="mt-1 font-display text-[18px] font-semibold tracking-[-0.03em]">
-              Create a video
-            </h2>
-          </div>
-          <span className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
-            <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> local
-          </span>
-        </CardHeader>
+  const resultUrl = jobId ? `/api/video/result/${jobId}` : null;
+  const resolvedModelLabel = models.find((item) => item.key === model)?.label ?? model;
 
-        <CardContent>
-          <form
-            name="video-generation"
-            className="flex flex-col gap-5"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void (joinClips ? generateChain() : generate());
-            }}
-          >
-            {sourceImageBase64 && (
-              <div className="flex items-center gap-3 rounded-lg border p-2">
-                {/* eslint-disable-next-line @next/next/no-img-element -- base64 data URI, next/image gains nothing here */}
-                <img
-                  src={`data:image/png;base64,${sourceImageBase64}`}
-                  alt="Source image to animate"
-                  className="h-16 w-16 shrink-0 rounded-md object-cover"
+  return (
+    <div className="flex w-full flex-1 flex-col gap-6 lg:flex-row lg:items-stretch">
+      <aside className="flex w-full shrink-0 flex-col gap-5 border-b border-border pb-6 lg:w-[380px] lg:border-r lg:border-b-0 lg:pr-6 lg:pb-0">
+        <h2 className="font-display text-lg font-semibold tracking-[-0.02em]">Create</h2>
+
+        <form
+          name="video-generation"
+          className="flex flex-col gap-5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            submit();
+          }}
+        >
+          {sourceImageBase64 && (
+            <div className="flex items-center gap-3">
+              {/* eslint-disable-next-line @next/next/no-img-element -- base64 data URI, next/image gains nothing here */}
+              <img
+                src={`data:image/png;base64,${sourceImageBase64}`}
+                alt="Source image to animate"
+                className="h-14 w-14 shrink-0 rounded-lg border object-cover"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium">Animating this image</p>
+                <p className="truncate text-xs text-muted-foreground">The video model will pick up motion from this frame.</p>
+              </div>
+              <Button type="button" variant="outline" size="sm" onClick={() => setSourceImage(null)} className="shrink-0">
+                Remove
+              </Button>
+            </div>
+          )}
+
+          {needsImageToVideoModel && (
+            <p role="alert" className="rounded-full border border-destructive/40 px-4 py-2.5 text-sm text-destructive">
+              Pick an installed image-to-video model (e.g. Wan 2.2 image-to-video) to animate this image — a
+              text-to-video model would just ignore it.
+            </p>
+          )}
+
+          <div>
+            <label htmlFor="video-prompt" className="mb-2 block text-sm font-semibold">
+              Prompt
+            </label>
+            <Textarea
+              id="video-prompt"
+              name="prompt"
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              rows={5}
+              placeholder="a cat skateboarding down a hallway…"
+              autoComplete="off"
+              required
+              className="min-h-36 text-[15px]"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label className="flex items-center gap-2.5 text-sm font-medium">
+              <Checkbox checked={joinClips} onCheckedChange={(checked) => setJoinClips(checked === true)} />
+              Join several short clips into one longer video
+            </label>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Renders {numClips} short clips back to back, each continuing from the last frame of the one before, then
+              joins them — faster and more coherent than one long render.
+            </p>
+            {joinClips && (
+              <div className="flex items-center gap-3 pt-1">
+                <label htmlFor="video-num-clips" className="text-xs font-medium text-muted-foreground">
+                  Clips
+                </label>
+                <Input
+                  id="video-num-clips"
+                  type="number"
+                  min={MIN_CLIPS}
+                  max={MAX_CLIPS}
+                  value={numClips}
+                  onChange={(event) =>
+                    setNumClips(Math.min(MAX_CLIPS, Math.max(MIN_CLIPS, Number(event.target.value) || MIN_CLIPS)))
+                  }
+                  className="w-20 text-[15px]"
                 />
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium">Animating this image</p>
-                  <p className="truncate text-xs text-muted-foreground">The video model will pick up motion from this frame.</p>
-                </div>
-                <Button type="button" variant="outline" size="sm" onClick={() => setSourceImage(null)} className="shrink-0">
-                  Remove
-                </Button>
               </div>
             )}
+          </div>
 
-            {needsImageToVideoModel && (
-              <p role="alert" className="rounded-full border border-destructive/40 px-4 py-2.5 text-sm text-destructive">
-                Pick an installed image-to-video model (e.g. Wan 2.2 image-to-video) to animate this image — a
-                text-to-video model would just ignore it.
-              </p>
-            )}
+          {chainNotReady && (
+            <p role="alert" className="rounded-full border border-destructive/40 px-4 py-2.5 text-sm text-destructive">
+              Joining clips needs the Wan 2.2 image-to-video model installed (and the text-to-video model too, unless
+              you&rsquo;re starting from an existing image) — download them in Settings first.
+            </p>
+          )}
 
+          {!joinClips && (
             <div>
-              <label htmlFor="video-prompt" className="mb-2 block font-display text-sm font-semibold">
-                Prompt
+              <label className="mb-1.5 block font-mono text-xs uppercase tracking-wide text-muted-foreground">
+                Model
               </label>
-              <Textarea
-                id="video-prompt"
-                name="prompt"
-                value={prompt}
-                onChange={(event) => setPrompt(event.target.value)}
-                rows={4}
-                placeholder="a cat skateboarding down a hallway…"
-                autoComplete="off"
-                required
-                className="min-h-32 text-[15px]"
-              />
-            </div>
-
-            <div className="flex flex-col gap-2 rounded-lg border p-3">
-              <label className="flex items-center gap-2 text-sm font-medium">
-                <Checkbox
-                  checked={joinClips}
-                  onCheckedChange={(checked) => setJoinClips(checked === true)}
-                />
-                Join several short clips into one longer video
-              </label>
-              <p className="text-xs text-muted-foreground">
-                Renders {numClips} short clips back to back, each continuing from the last frame of the one before, then
-                joins them — faster and more coherent than one long render.
-              </p>
-              {joinClips && (
-                <div className="flex items-center gap-3">
-                  <label htmlFor="video-num-clips" className="text-xs font-medium text-muted-foreground">
-                    Clips
-                  </label>
-                  <Input
-                    id="video-num-clips"
-                    type="number"
-                    min={MIN_CLIPS}
-                    max={MAX_CLIPS}
-                    value={numClips}
-                    onChange={(event) =>
-                      setNumClips(Math.min(MAX_CLIPS, Math.max(MIN_CLIPS, Number(event.target.value) || MIN_CLIPS)))
-                    }
-                    className="w-20 text-[15px]"
-                  />
-                </div>
-              )}
-            </div>
-
-            {chainNotReady && (
-              <p role="alert" className="rounded-full border border-destructive/40 px-4 py-2.5 text-sm text-destructive">
-                Joining clips needs the Wan 2.2 image-to-video model installed (and the text-to-video model too, unless
-                you&rsquo;re starting from an existing image) — download them in Settings first.
-              </p>
-            )}
-
-            {!joinClips && (
               <ModelPicker
                 kind="video"
                 models={models}
@@ -194,129 +241,154 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
                 onSelectionChange={setModel}
                 loadError={modelLoadError}
               />
-            )}
+            </div>
+          )}
 
-            <div className="flex items-center gap-3">
-              <Button
-                type="submit"
-                disabled={
-                  submitting ||
-                  rendering ||
-                  !prompt.trim() ||
-                  (joinClips ? chainNotReady : !hasSelectedInstalledModel || needsImageToVideoModel) ||
-                  Boolean(modelLoadError)
-                }
-                className="self-start"
-              >
-                {submitting ? "Starting…" : rendering ? "Rendering…" : joinClips ? "Generate joined video" : "Generate video"}
+          <div className="flex flex-col gap-2 pt-1">
+            <Button
+              type="submit"
+              size="lg"
+              disabled={
+                submitting ||
+                rendering ||
+                !prompt.trim() ||
+                (joinClips ? chainNotReady : !hasSelectedInstalledModel || needsImageToVideoModel) ||
+                Boolean(modelLoadError)
+              }
+              className="w-full text-[15px] font-semibold"
+            >
+              {submitting ? "Starting…" : rendering ? "Rendering…" : joinClips ? "Generate joined video" : "Generate video"}
+            </Button>
+            {rendering && (
+              <Button type="button" variant="outline" onClick={() => void cancel()} disabled={cancelling}>
+                {cancelling ? "Cancelling…" : "Cancel"}
               </Button>
-              {rendering && (
-                <Button type="button" variant="outline" size="sm" onClick={() => void cancel()} disabled={cancelling} className="self-start">
-                  {cancelling ? "Cancelling…" : "Cancel"}
-                </Button>
-              )}
-            </div>
-          </form>
-
-          {error && (
-            <p role="alert" className="mt-4 border-t pt-4 text-sm text-destructive">
-              {error}
-            </p>
-          )}
-          {!error && warning && (
-            <p role="status" className="mt-4 border-t pt-4 text-sm text-muted-foreground">
-              {warning}
-            </p>
-          )}
-        </CardContent>
-      </Card>
-
-      <section className="flex flex-col lg:col-span-7" aria-labelledby="video-preview-title">
-        <Card className="flex min-h-[24rem] flex-1 flex-col overflow-hidden lg:min-h-[32rem]">
-          <CardHeader className="flex flex-row items-center justify-between border-b pb-4">
-            <div>
-              <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">render stage</p>
-              <h2 id="video-preview-title" className="mt-1 font-display text-[18px] font-semibold tracking-[-0.03em]">
-                Video output
-              </h2>
-            </div>
-            {(submitting || jobStatus) && (
-              <span className="rounded-full bg-muted px-2.5 py-1 font-mono text-xs text-muted-foreground">
-                {submitting ? "Starting" : jobStatus === "done" ? "Ready" : jobStatus}
-              </span>
             )}
-          </CardHeader>
+          </div>
+        </form>
 
-          <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-            {statusAnnouncement}
+        {error && (
+          <p role="alert" className="border-t pt-4 text-sm text-destructive">
+            {error}
           </p>
+        )}
+        {!error && warning && (
+          <p role="status" className="border-t pt-4 text-sm text-muted-foreground">
+            {warning}
+          </p>
+        )}
+      </aside>
 
-          <CardContent className="flex flex-1 items-center justify-center py-5" aria-busy={submitting || rendering}>
-            {!jobId && !submitting && !rendering && !error && (
-              <div className="flex flex-col items-center gap-3 px-6 text-center text-muted-foreground">
-                <span className="grid h-11 w-11 place-items-center rounded-full bg-muted">
-                  <VideoIcon className="size-[22px]" />
-                </span>
-                <p className="max-w-sm text-sm leading-6">
+      <section className="flex min-h-[26rem] flex-1 flex-col gap-3 lg:min-h-0" aria-labelledby="video-output-heading">
+        <div className="flex items-center justify-between gap-3">
+          <h2 id="video-output-heading" className="font-mono text-xs uppercase tracking-wide text-muted-foreground">
+            Output
+          </h2>
+          {stageLabel[stage] && (
+            <span
+              className={cn(
+                "inline-flex items-center gap-1.5 font-mono text-xs",
+                stage === "error" ? "text-destructive" : "text-muted-foreground",
+              )}
+            >
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 rounded-full",
+                  stage === "done" ? "bg-emerald-500" : stage === "error" ? "bg-destructive" : "bg-muted-foreground/60",
+                  (stage === "queued" || stage === "preparing" || stage === "generating" || stage === "stitching") &&
+                    "animate-pulse",
+                )}
+              />
+              {stageLabel[stage]}
+            </span>
+          )}
+        </div>
+
+        <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {statusAnnouncement}
+        </p>
+
+        <div
+          className="relative flex flex-1 flex-col items-center justify-center overflow-hidden rounded-2xl bg-muted/40 p-6"
+          aria-busy={submitting || rendering}
+        >
+          {stage === "idle" && (
+            <div className="flex flex-col items-center gap-3 px-6 text-center text-muted-foreground">
+              <span className="grid size-14 place-items-center rounded-2xl border border-dashed border-border">
+                <VideoIcon className="size-6" />
+              </span>
+              <div className="max-w-sm space-y-1">
+                <p className="text-sm font-medium text-foreground">Nothing rendered yet</p>
+                <p className="text-sm leading-6">
                   Choose an installed model and start a render. It continues in the background if you leave this page.
                 </p>
               </div>
-            )}
+            </div>
+          )}
 
-            {(submitting || rendering) && (
-              <div className="flex flex-col items-center gap-3 px-6 text-center text-muted-foreground">
-                <div
-                  aria-hidden="true"
-                  className="flex aspect-video w-full max-w-md animate-pulse items-center justify-center rounded-lg bg-muted text-sm"
-                >
-                  {submitting
-                    ? "Starting…"
-                    : jobStatus === "queued"
-                      ? "Queued…"
-                      : (statusText ?? "Rendering…")}
-                </div>
-                <p className="max-w-md text-sm leading-6">
+          {(stage === "queued" || stage === "preparing" || stage === "generating" || stage === "stitching") && (
+            <div className="flex w-full max-w-md flex-col items-center gap-4">
+              <div
+                aria-hidden="true"
+                className="flex aspect-video w-full animate-pulse items-center justify-center rounded-xl bg-background/40 text-sm text-muted-foreground"
+              >
+                {stageLabel[stage]}
+              </div>
+              <div className="w-full space-y-2">
+                <ProgressBar progress={progress} label="Video render progress" />
+                <p className="text-center text-sm leading-6 text-muted-foreground">
                   Video generation runs locally in the background. You can leave this page and check back later.
                 </p>
               </div>
-            )}
+            </div>
+          )}
 
-            {error && !submitting && !rendering && (
-              <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center">
-                <p className="font-display text-base font-semibold text-destructive">Video generation failed</p>
-                <p className="text-sm leading-6 text-muted-foreground">{error}</p>
+          {stage === "error" && (
+            <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center">
+              <p className="font-display text-base font-semibold">Video generation failed</p>
+              <p className="text-sm leading-6 text-muted-foreground">{error}</p>
+            </div>
+          )}
+
+          {stage === "cancelled" && (
+            <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center text-muted-foreground">
+              <p className="font-display text-base font-semibold text-foreground">Generation cancelled</p>
+              <p className="text-sm leading-6">Start a new render whenever you&rsquo;re ready.</p>
+            </div>
+          )}
+
+          {stage === "done" && resultUrl && (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-4">
+              <video src={resultUrl} controls className="max-h-[58vh] w-auto max-w-full rounded-xl shadow-sm" aria-label="Generated video" />
+              <div className="flex w-full max-w-2xl flex-wrap items-start justify-between gap-3 border-t border-border/70 pt-3">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm text-foreground">{prompt}</p>
+                  <p className="font-mono text-xs text-muted-foreground">
+                    {resolvedModelLabel}
+                    {joinClips ? ` · ${numClips} clips joined` : ""}
+                    {completedAt ? ` · ${completedAt}` : ""}
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <Button asChild variant="outline" size="sm">
+                    <a href={resultUrl} target="_blank" rel="noopener noreferrer">
+                      Open
+                    </a>
+                  </Button>
+                  <Button asChild variant="outline" size="sm">
+                    <a href={resultUrl} download={`jinx-video-${jobId}.mp4`}>
+                      Save
+                    </a>
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" onClick={submit} disabled={submitting || rendering}>
+                    Regenerate
+                  </Button>
+                </div>
               </div>
-            )}
-
-            {jobStatus === "cancelled" && !submitting && !rendering && (
-              <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center text-muted-foreground">
-                <p className="font-display text-base font-semibold">Generation cancelled</p>
-                <p className="text-sm leading-6">Start a new render whenever you&rsquo;re ready.</p>
-              </div>
-            )}
-
-            {jobStatus === "done" && jobId && (
-              <figure className="flex w-full max-w-md flex-col gap-2 rounded-lg border p-2">
-                <video
-                  src={`/api/video/result/${jobId}`}
-                  controls
-                  className="w-full rounded-md"
-                  aria-label="Generated video"
-                />
-                <figcaption className="flex items-center justify-between px-1 pb-1 font-mono text-xs text-muted-foreground">
-                  <span>Local render</span>
-                  <a
-                    href={`/api/video/result/${jobId}`}
-                    download={`jinx-video-${jobId}.mp4`}
-                    className="font-medium text-primary underline-offset-4 hover:underline"
-                  >
-                    Download video
-                  </a>
-                </figcaption>
-              </figure>
-            )}
-          </CardContent>
-        </Card>
+            </div>
+          )}
+        </div>
       </section>
     </div>
   );

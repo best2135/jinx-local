@@ -122,30 +122,46 @@ unless a future decision explicitly changes the tap-target policy.
   visual controls inside it. The message thread keeps a custom `role="log"`
   scroll-anchored container (no shadcn equivalent) and React's
   `ViewTransition` for message enter animation — don't replace either.
-- `/image` is a control-panel-plus-canvas workbench, not two floating cards:
-  a narrow (~380px) borderless controls column on the left (prompt is the
-  visually dominant field; model/resolution and future generation settings —
-  seed, steps, sampler, guidance, aspect ratio — sit in a small-label
-  `grid-cols-2` cluster below it so new fields tile in without redesigning
-  the panel) separated from the canvas only by a `border-r` (desktop) or
-  `border-b` (stacked mobile), never a `Card`. The output side is a `flex-1`
-  canvas — a soft `bg-muted/40` surface with no border, no card chrome —
-  that fills the remaining width and stretches to the page's available
-  height (via `.app-page`'s existing `min-height: 100%` plus `flex-1` down
-  the tree) so it doesn't end in an empty region on tall viewports. Canvas
-  states (idle / queued / generating / error / cancelled / ready) share one
-  consistently-sized frame so switching between them doesn't jolt the
-  layout; a quiet `font-mono` "Output" label plus a small dot+text status
-  (queued/generating/ready/error) sits above the frame, sourced from
-  `useGeneration().image`'s real job status, not a synthetic label. A
-  rendered image gets an artifact-style metadata line (model · resolution ·
-  completion time) and an action row (Open / Save / Regenerate / Animate)
-  below it, all built on functionality that already existed (the same
-  data-URI download, and `generate()`/`video.setSourceImage` calls the page
-  already made) — don't wire an action that has no real handler behind it.
-  Do not add an explanatory hero above the controls. `/video` still uses the
-  prior two-`Card` workbench layout — this pattern hasn't been extended
-  there yet.
+- `/image` and `/video` are control-panel-plus-canvas workbenches, not two
+  floating cards: a narrow (~380px) borderless controls column on the left
+  (prompt is the visually dominant field) separated from the canvas only by
+  a `border-r` (desktop) or `border-b` (stacked mobile), never a `Card`. The
+  output side is a `flex-1` canvas — a soft `bg-muted/40` surface with no
+  border, no card chrome — that fills the remaining width and stretches to
+  the page's available height (via `.app-page`'s existing `min-height: 100%`
+  plus `flex-1` down the tree) so it doesn't end in an empty region on tall
+  viewports. Canvas states share one consistently-sized frame so switching
+  between them doesn't jolt the layout; a quiet `font-mono` "Output" label
+  plus a small dot+text status sits above the frame, sourced from real job
+  status (`useGeneration().image`/`.video`), not a synthetic label. A
+  finished render gets an artifact-style metadata line (model, and for
+  images resolution/completion time; for video the clip count when clips
+  were joined) and an action row (Open / Save / Regenerate, plus Animate on
+  `/image` only) below it, all built on functionality that already existed
+  (the same data-URI/result-endpoint download, and `generate()`/
+  `video.setSourceImage` calls the page already made) — don't wire an action
+  with no real handler behind it. Do not add an explanatory hero above the
+  controls.
+
+  `/image`'s model/resolution and future generation settings — seed, steps,
+  sampler, guidance, aspect ratio — sit in a small-label `grid-cols-2`
+  cluster below the prompt so new fields tile in without redesigning the
+  panel; image canvas states are idle/queued/generating/error/cancelled/
+  ready.
+
+  `/video`'s "join several short clips" option is a plain checkbox row (no
+  nested card) with muted helper text and a clips-count field that only
+  appears once checked; the model picker is preceded by a visible "Model"
+  label and shows a short form in the trigger (e.g. "Wan 2.2 14B ·
+  Lightning", via `ModelPicker`'s `shortVideoLabel`) with the full registry
+  label still available via `title` and in the finished-render metadata
+  line. Video canvas states are idle/queued/preparing/generating/stitching/
+  error/cancelled/done, derived from the job's real `status`/`statusText`
+  (`api/video_models.py`'s "enhancing prompt…"/"clip N/M"/"joining
+  clips…") — there is no distinct "loading model" signal from ComfyUI to
+  show, so don't invent one. Clip progress (`ProgressBar`, reused from the
+  model-download UI) shows real 0–1 progress during a joined render and
+  falls back to its indeterminate state for a single, non-chained render.
 - `/archive` is a simple media library with a responsive grid of `Card`s, a
   `Dialog`-based preview, download, and delete actions.
 - `/settings` is a labeled form with anchored `Card` sections for the
