@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+
 interface GpuInfo {
   index: number;
   name: string;
@@ -66,19 +68,26 @@ export function SystemHealthWidget() {
   const down = health.containers.filter((c) => c.status === "down");
   if (!gpu && down.length === 0) return null;
 
-  const title = [
+  const breakdown = [
     ...health.gpu.map((g) => `${g.name}: ${g.utilization_pct}% · ${gbLabel(g.vram_used_mb, g.vram_total_mb)} · ${g.temp_c}°C`),
     ...health.containers.map((c) => `${c.name}: ${c.status}`),
-  ].join("\n");
+  ];
 
   return (
-    <span className="app-header__mode hidden items-center gap-2 sm:inline-flex" title={title}>
-      <span aria-hidden className={`app-header__mode-dot${down.length ? " app-header__mode-dot--down" : ""}`} />
-      {down.length > 0
-        ? `${down[0].name} down`
-        : gpu
-          ? `GPU ${gpu.utilization_pct}% · ${gbLabel(gpu.vram_used_mb, gpu.vram_total_mb)}`
-          : null}
-    </span>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="hidden items-center gap-2 text-xs text-muted-foreground sm:inline-flex">
+          <span aria-hidden className={`size-1.5 rounded-full ${down.length ? "bg-destructive" : "bg-emerald-500"}`} />
+          {down.length > 0
+            ? `${down[0].name} down`
+            : gpu
+              ? `GPU ${gpu.utilization_pct}% · ${gbLabel(gpu.vram_used_mb, gpu.vram_total_mb)}`
+              : null}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" className="whitespace-pre-line text-left">
+        {breakdown.join("\n")}
+      </TooltipContent>
+    </Tooltip>
   );
 }

@@ -6,6 +6,8 @@ import { AppRail } from "@/components/AppRail";
 import { Header } from "@/components/Header";
 import { GenerationProvider } from "@/components/GenerationProvider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 import "./globals.css";
 
@@ -68,10 +70,10 @@ export default function RootLayout({
             :root[data-theme] blocks. */}
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
-      <body className="app-shell flex h-dvh flex-col overflow-hidden bg-paper text-ink font-sans">
+      <body className="app-shell flex h-dvh flex-col overflow-hidden bg-background text-foreground font-sans">
         <a
           href="#main-content"
-          className="btn sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50"
+          className={cn(buttonVariants(), "sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50")}
         >
           skip to content
         </a>
