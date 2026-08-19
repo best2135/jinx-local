@@ -1,10 +1,14 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { Download, Images, Loader2, X } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useGeneration } from "@/components/GenerationProvider";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 
 interface GenerationInfo {
   id: string;
@@ -15,16 +19,6 @@ interface GenerationInfo {
   job_id?: string | null;
   parent_id?: string | null;
   operation?: string | null;
-}
-
-function EmptyIcon() {
-  return (
-    <svg aria-hidden width="26" height="26" viewBox="0 0 24 24" fill="none">
-      <rect x="3.5" y="4.5" width="17" height="15" rx="3" stroke="currentColor" strokeWidth="1.4" />
-      <circle cx="9" cy="10" r="1.6" stroke="currentColor" strokeWidth="1.4" />
-      <path d="m5 17 4.5-5 3.5 4 2.5-3 3.5 4" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-    </svg>
-  );
 }
 
 function formatDate(iso: string) {
@@ -41,20 +35,6 @@ function operationLabel(g: GenerationInfo): string | null {
   if (g.operation === "upscale_image") return "upscaled";
   if (g.operation === "image_to_video") return "animated";
   return null;
-}
-
-function DownloadIcon() {
-  return (
-    <svg aria-hidden width="13" height="13" viewBox="0 0 24 24" fill="none">
-      <path
-        d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
 }
 
 type OperationName = "upscale_image" | "image_to_video";
@@ -76,7 +56,6 @@ export function ArchiveClient() {
   const [deleteTarget, setDeleteTarget] = useState<GenerationInfo | null>(null);
   const [animatingId, setAnimatingId] = useState<string | null>(null);
   const [operationPendingKey, setOperationPendingKey] = useState<string | null>(null);
-  const previewDialogRef = useRef<HTMLDialogElement>(null);
 
   async function refreshGenerations() {
     try {
@@ -165,19 +144,6 @@ export function ArchiveClient() {
     })();
   }, []);
 
-  useEffect(() => {
-    const dialog = previewDialogRef.current;
-    if (!dialog) return;
-
-    if (active && !dialog.open) dialog.showModal();
-    if (!active && dialog.open) dialog.close();
-  }, [active]);
-
-  function closePreview() {
-    previewDialogRef.current?.close();
-    setActive(null);
-  }
-
   async function deleteGeneration(id: string): Promise<boolean> {
     setDeletingId(id);
     setError(null);
@@ -204,44 +170,46 @@ export function ArchiveClient() {
 
   return (
     <div
-      className="app-page app-route--archive mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-6 px-4 py-7 sm:px-7 sm:py-8"
+      className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-6 px-4 py-7 sm:px-7 sm:py-8"
       aria-busy={generations === null}
     >
-      <header className="app-route-heading flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-5">
+      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-5">
         <div>
-          <p className="eyebrow">Library</p>
+          <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Library</p>
           <h1 className="mt-2 font-display text-3xl font-semibold tracking-[-0.055em] sm:text-4xl">Archive</h1>
         </div>
-        <p className="mono-label">{generations === null ? "loading" : `${generations.length} ${generations.length === 1 ? "item" : "items"}`}</p>
+        <p className="font-mono text-xs text-muted-foreground">
+          {generations === null ? "loading" : `${generations.length} ${generations.length === 1 ? "item" : "items"}`}
+        </p>
       </header>
 
       {error && (
-        <p role="alert" className="mb-4 text-sm text-accent-ink">
+        <p role="alert" className="mb-4 text-sm text-destructive">
           {error}
         </p>
       )}
 
       {generations === null && (
-        <p role="status" className="text-sm text-ink-2">
+        <p role="status" className="text-sm text-muted-foreground">
           loading archive…
         </p>
       )}
 
       {generations !== null && generations.length === 0 && !error && (
-        <div className="card flex flex-col items-center gap-3 px-6 py-16 text-center text-ink-2">
-          <span className="grid h-11 w-11 place-items-center rounded-full bg-paper-2">
-            <EmptyIcon />
+        <Card className="flex flex-col items-center gap-3 px-6 py-16 text-center text-muted-foreground">
+          <span className="grid h-11 w-11 place-items-center rounded-full bg-muted">
+            <Images className="size-[22px]" />
           </span>
           <p className="text-sm">Nothing here yet. Images and videos you generate land in this archive.</p>
-        </div>
+        </Card>
       )}
 
       {generations && generations.length > 0 && (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
           {generations.map((g) => (
-            <article
+            <Card
               key={g.id}
-              className="app-archive-card card group relative flex flex-col [contain-intrinsic-size:320px] [content-visibility:auto]"
+              className="group relative flex flex-col gap-0 overflow-hidden p-0 [contain-intrinsic-size:320px] [content-visibility:auto]"
             >
               <button
                 type="button"
@@ -249,7 +217,7 @@ export function ArchiveClient() {
                 aria-haspopup="dialog"
                 className="flex flex-1 flex-col overflow-hidden text-left"
               >
-                <div className="relative aspect-square w-full overflow-hidden bg-paper-2">
+                <div className="relative aspect-square w-full overflow-hidden bg-muted">
                   {g.kind === "image" ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -272,14 +240,14 @@ export function ArchiveClient() {
                     />
                   )}
                   {operationLabel(g) && (
-                    <span className="mono-label absolute bottom-2 left-2 rounded-full bg-ink/80 px-2 py-0.5 text-paper">
+                    <span className="absolute bottom-2 left-2 rounded-full bg-foreground/80 px-2 py-0.5 font-mono text-xs text-background">
                       {operationLabel(g)}
                     </span>
                   )}
                 </div>
                 <div className="flex flex-col gap-1 p-3">
                   <span className="truncate text-sm">{g.prompt}</span>
-                  <span className="mono-label">
+                  <span className="font-mono text-xs text-muted-foreground">
                     {g.kind} · {formatDate(g.created_at)}
                   </span>
                 </div>
@@ -289,9 +257,9 @@ export function ArchiveClient() {
                 download={downloadName(g)}
                 onClick={(e) => e.stopPropagation()}
                 aria-label={`download ${g.prompt}`}
-                className="absolute top-2 left-2 grid h-11 w-11 place-items-center rounded-full bg-ink/80 text-paper opacity-90 transition-opacity hover:opacity-100"
+                className="absolute top-2 left-2 grid h-9 w-9 place-items-center rounded-full bg-foreground/80 text-background opacity-90 transition-opacity hover:opacity-100"
               >
-                <DownloadIcon />
+                <Download className="size-[15px]" />
               </a>
               <button
                 type="button"
@@ -301,118 +269,113 @@ export function ArchiveClient() {
                 }}
                 disabled={deletingId === g.id}
                 aria-label={`delete ${g.prompt}`}
-                className="absolute top-2 right-2 grid h-11 w-11 place-items-center rounded-full bg-ink/80 text-paper opacity-90 transition-opacity hover:opacity-100 disabled:opacity-50"
+                className="absolute top-2 right-2 grid h-9 w-9 place-items-center rounded-full bg-foreground/80 text-background opacity-90 transition-opacity hover:opacity-100 disabled:opacity-50"
               >
                 {deletingId === g.id ? (
-                  <span className="mono-label text-[10px]">…</span>
+                  <Loader2 className="size-[15px] animate-spin" />
                 ) : (
-                  <svg aria-hidden width="13" height="13" viewBox="0 0 24 24" fill="none">
-                    <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                  </svg>
+                  <X className="size-[15px]" />
                 )}
               </button>
-            </article>
+            </Card>
           ))}
         </div>
       )}
 
-      <dialog
-        ref={previewDialogRef}
-        aria-labelledby="archive-preview-title"
-        className="app-archive-dialog m-auto max-h-[calc(100dvh-3rem)] w-[min(42rem,calc(100%-3rem))] overflow-hidden rounded-[var(--radius-card)] border border-rule bg-paper p-0 text-ink shadow-2xl backdrop:bg-black/70"
-        onCancel={(event) => {
-          event.preventDefault();
-          closePreview();
-        }}
-        onClose={() => setActive(null)}
-        onClick={(event) => {
-          if (event.target === event.currentTarget) closePreview();
-        }}
-      >
-        {active && (
-          <div className="flex max-h-[calc(100dvh-3rem)] min-w-0 flex-col overflow-hidden">
-            <div className="flex flex-col gap-3 border-b border-rule px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-              <h2 id="archive-preview-title" className="font-display text-lg font-semibold">
-                {active.kind === "image" ? "image" : "video"}
-              </h2>
-              <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href={`/api/archive/${active.id}/file`}
-                  download={downloadName(active)}
-                  className="btn btn--outline btn--sm"
-                >
-                  download
-                </a>
-                {active.kind === "image" && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void runOperation("upscale_image", active)}
-                      disabled={operationPendingKey !== null}
-                      className="btn btn--outline btn--sm disabled:opacity-50"
-                    >
-                      {operationPendingKey === `${active.id}:upscale_image` ? "upscaling…" : "upscale"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void runOperation("image_to_video", active)}
-                      disabled={operationPendingKey !== null}
-                      className="btn btn--outline btn--sm disabled:opacity-50"
-                    >
-                      {operationPendingKey === `${active.id}:image_to_video` ? "animating…" : "quick animate"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void animateGeneration(active)}
-                      disabled={animatingId === active.id}
-                      className="btn btn--outline btn--sm disabled:opacity-50"
-                    >
-                      {animatingId === active.id ? "loading…" : "animate this image"}
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setDeleteTarget(active)}
-                  disabled={deletingId === active.id}
-                  className="btn btn--outline btn--sm text-accent-ink disabled:opacity-50"
-                >
-                  {deletingId === active.id ? "deleting…" : "delete"}
-                </button>
-                <button type="button" onClick={closePreview} className="btn btn--outline btn--sm">
-                  close
-                </button>
+      <Dialog open={active !== null} onOpenChange={(next) => !next && setActive(null)}>
+        <DialogContent
+          showCloseButton={false}
+          className="flex max-h-[calc(100dvh-3rem)] w-[min(42rem,calc(100%-3rem))] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
+        >
+          {active && (
+            <>
+              <div className="flex flex-col gap-3 border-b px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+                <DialogTitle className="font-display text-lg font-medium">
+                  {active.kind === "image" ? "image" : "video"}
+                </DialogTitle>
+                <DialogDescription className="sr-only">{active.prompt}</DialogDescription>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button asChild variant="outline" size="sm">
+                    <a href={`/api/archive/${active.id}/file`} download={downloadName(active)}>
+                      download
+                    </a>
+                  </Button>
+                  {active.kind === "image" && (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void runOperation("upscale_image", active)}
+                        disabled={operationPendingKey !== null}
+                      >
+                        {operationPendingKey === `${active.id}:upscale_image` ? "upscaling…" : "upscale"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void runOperation("image_to_video", active)}
+                        disabled={operationPendingKey !== null}
+                      >
+                        {operationPendingKey === `${active.id}:image_to_video` ? "animating…" : "quick animate"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void animateGeneration(active)}
+                        disabled={animatingId === active.id}
+                      >
+                        {animatingId === active.id ? "loading…" : "animate this image"}
+                      </Button>
+                    </>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setDeleteTarget(active)}
+                    disabled={deletingId === active.id}
+                    className="text-destructive"
+                  >
+                    {deletingId === active.id ? "deleting…" : "delete"}
+                  </Button>
+                  <Button type="button" variant="ghost" size="icon-sm" onClick={() => setActive(null)} aria-label="close">
+                    <X />
+                  </Button>
+                </div>
               </div>
-            </div>
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-paper-2 p-4 overscroll-contain">
-              {active.kind === "image" ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={`/api/archive/${active.id}/file`}
-                  alt={active.prompt}
-                  width={1024}
-                  height={1024}
-                  className="max-h-[60vh] w-full rounded-md object-contain"
-                />
-              ) : (
-                <video
-                  src={`/api/archive/${active.id}/file`}
-                  controls
-                  aria-label={`Generated video: ${active.prompt}`}
-                  className="max-h-[60vh] w-full rounded-md"
-                />
-              )}
-            </div>
-            <div className="flex flex-col gap-1 px-5 py-3.5">
-              <p className="break-words text-[15px] text-pretty">{active.prompt}</p>
-              <span className="mono-label">
-                {active.model} · {formatDate(active.created_at)}
-                {operationLabel(active) && ` · ${operationLabel(active)}`}
-              </span>
-            </div>
-          </div>
-        )}
-      </dialog>
+              <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto overscroll-contain bg-muted p-4">
+                {active.kind === "image" ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={`/api/archive/${active.id}/file`}
+                    alt={active.prompt}
+                    width={1024}
+                    height={1024}
+                    className="max-h-[60vh] w-full rounded-md object-contain"
+                  />
+                ) : (
+                  <video
+                    src={`/api/archive/${active.id}/file`}
+                    controls
+                    aria-label={`Generated video: ${active.prompt}`}
+                    className="max-h-[60vh] w-full rounded-md"
+                  />
+                )}
+              </div>
+              <div className="flex flex-col gap-1 px-5 py-3.5">
+                <p className="text-pretty break-words text-[15px]">{active.prompt}</p>
+                <span className="font-mono text-xs text-muted-foreground">
+                  {active.model} · {formatDate(active.created_at)}
+                  {operationLabel(active) && ` · ${operationLabel(active)}`}
+                </span>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <ConfirmDialog
         open={deleteTarget !== null}
