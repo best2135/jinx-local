@@ -55,14 +55,32 @@ class EnhancePromptTests(unittest.TestCase):
         self.assertEqual(system_prompt, prompt_enhancer._SYSTEM_PROMPTS["image"])
 
     @patch("api.prompt_enhancer._call_local", return_value="enhanced")
-    def test_nsfw_system_prompt_swap_is_scoped_to_image_kind(self, mock_call):
-        # The image_nsfw swap is keyed on kind == "image"; a "video" call
-        # must keep the default "video" system prompt even if model_key
-        # happens to match a _MODEL_OVERRIDES entry.
+    def test_nsfw_system_prompt_swap_also_applies_to_video_kind(self, mock_call):
+        # image_to_video ("quick animate") passes the *source image's*
+        # model_key here even though the actual generation uses a wan22_*
+        # i2v model — an NSFW-sourced image must still route to the
+        # uncensored enhancer + video_nsfw prompt for its video rewrite.
         prompt_enhancer.enhance_prompt("a cat", "video", "wai_nsfw_illustrious")
 
+        model = mock_call.call_args[0][3]
         system_prompt = mock_call.call_args[0][2]
-        self.assertEqual(system_prompt, prompt_enhancer._SYSTEM_PROMPTS["video"])
+        self.assertEqual(model, prompt_enhancer._MODEL_OVERRIDES["wai_nsfw_illustrious"])
+        self.assertEqual(system_prompt, prompt_enhancer._SYSTEM_PROMPTS["video_nsfw"])
+
+    @patch("api.prompt_enhancer._call_local", return_value="enhanced")
+    def test_nsfw_system_prompt_swap_falls_back_when_no_nsfw_variant_exists(self, mock_call):
+        # A hypothetical overridden model_key for a kind with no "{kind}_nsfw"
+        # entry must still fall back to that kind's default system prompt,
+        # not raise a KeyError.
+        fake_prompts = {**prompt_enhancer._SYSTEM_PROMPTS, "widget": "widget system prompt"}
+        with (
+            patch.dict(prompt_enhancer._MODEL_OVERRIDES, {"some_model": "some-uncensored-model"}),
+            patch.dict(prompt_enhancer._SYSTEM_PROMPTS, fake_prompts, clear=True),
+        ):
+            prompt_enhancer.enhance_prompt("a cat", "widget", "some_model")
+
+        system_prompt = mock_call.call_args[0][2]
+        self.assertEqual(system_prompt, "widget system prompt")
 
     @patch("api.prompt_enhancer._call_local", side_effect=RuntimeError("ollama unreachable"))
     def test_ollama_failure_falls_back_to_the_raw_prompt(self, mock_call):
