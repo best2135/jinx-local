@@ -221,7 +221,7 @@ def _run_job(
 ):
     def work():
         db.update_job(job_id, status_text="enhancing prompt…")
-        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "image")[:_MAX_PROMPT_LEN]
+        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "image", model_key)[:_MAX_PROMPT_LEN]
         data, params = _comfy_generate(enhanced_prompt, model_key, width, height, job_id=job_id)
         IMAGE_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.png"
@@ -296,7 +296,7 @@ def start_upscale_job(
 
     def work():
         db.update_job(job_id, status_text="enhancing prompt…")
-        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "image")[:_MAX_PROMPT_LEN]
+        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "image", model_key)[:_MAX_PROMPT_LEN]
         data, params = _upscale_comfy_generate(image_bytes, enhanced_prompt, model_key, job_id=job_id)
         IMAGE_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.png"

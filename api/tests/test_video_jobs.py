@@ -27,7 +27,9 @@ class VideoJobParamsTests(unittest.TestCase):
         # api.prompt_enhancer.enhance_prompt (local Ollama) before ComfyUI —
         # stub it to an identity pass-through so these job tests don't need
         # a real Ollama server and keep asserting on the literal prompt text.
-        self._enhance_patcher = patch("api.prompt_enhancer.enhance_prompt", side_effect=lambda prompt, kind: prompt)
+        self._enhance_patcher = patch(
+            "api.prompt_enhancer.enhance_prompt", side_effect=lambda prompt, kind, model_key=None: prompt
+        )
         self._enhance_patcher.start()
 
     def tearDown(self):

@@ -13,10 +13,21 @@ regardless of which chat model the user has selected as their default, so
 it doesn't drift if that setting changes. qwen3.5:9b must be pulled in
 Ollama for this to work; it's the same model config.LOCAL_LLM_MODEL
 defaults to, so a stock install already has it.
+
+`_MODEL_OVERRIDES` swaps the enhancer model for specific *image* model_keys
+(api/models/image.json) — currently just wai_nsfw_illustrious, the one
+NSFW-capable checkpoint, since the default aligned qwen3.5:9b can refuse or
+sanitize an explicit prompt instead of rewriting it. Both must be pulled in
+Ollama for the respective path to work; the enhancer falls back to the raw
+prompt if either isn't (same as any other Ollama failure, see below).
 """
 from api.llm import _call_local
 
 _ENHANCER_MODEL = "qwen3.5:9b"
+
+_MODEL_OVERRIDES = {
+    "wai_nsfw_illustrious": "hf.co/mradermacher/Qwen3.5-9B-Claude-4.6-Opus-Deckard-V4.2-Uncensored-Heretic-Thinking-i1-GGUF:i1-Q4_K_M",
+}
 
 _SYSTEM_PROMPTS = {
     "image": (
@@ -46,17 +57,20 @@ _SYSTEM_PROMPTS = {
 }
 
 
-def enhance_prompt(prompt: str, kind: str) -> str:
+def enhance_prompt(prompt: str, kind: str, model_key: str | None = None) -> str:
     """Blocking — call off the event loop, same as the ComfyUI calls it feeds
     into. Returns `prompt` unchanged if it's blank (nothing to enhance, e.g.
     upscale's optional re-prompt) or if the local Ollama call fails for any
     reason — generation must not hard-fail just because the enhancement step
-    couldn't reach Ollama."""
+    couldn't reach Ollama. `model_key` is the image/video model this prompt
+    is generating with (api/models/{image,video}.json) — only consulted for
+    `_MODEL_OVERRIDES`; anything not listed there uses `_ENHANCER_MODEL`."""
     prompt = prompt.strip()
     if not prompt:
         return prompt
+    model = _MODEL_OVERRIDES.get(model_key, _ENHANCER_MODEL)
     try:
-        enhanced = _call_local([], prompt, _SYSTEM_PROMPTS[kind], _ENHANCER_MODEL)
+        enhanced = _call_local([], prompt, _SYSTEM_PROMPTS[kind], model)
     except Exception as exc:
         print(f"[api/prompt_enhancer] enhancement failed, using raw prompt: {exc}")
         return prompt

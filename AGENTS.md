@@ -11,11 +11,25 @@ backend (`api/`) wrapping multiple local AI models behind one interface:
 chat, image generation, and video generation, plus an archive of past
 generations and a settings page for the assistant's name/system prompt.
 Fully standalone — no dependency on any sibling repo — and fully local: chat
-only ever calls a local Ollama server, image/video generation only ever
-calls a local ComfyUI instance. No cloud LLM/image APIs are called anywhere;
-there's no config path that sends a prompt off this machine. The whole stack
-(`web`, `api`, `ollama`, `comfyui`) ships as one Docker Compose bundle — see
-`compose.yaml` and "Deploy topology" below.
+only ever calls a local Ollama server, and image/video generation renders
+through a local ComfyUI instance. No cloud LLM/image APIs are called
+anywhere; there's no config path that sends a prompt off this machine. The
+whole stack (`web`, `api`, `ollama`, `comfyui`) ships as one Docker Compose
+bundle — see `compose.yaml` and "Deploy topology" below.
+
+Every image/video prompt is rewritten by the local Ollama model before it
+reaches ComfyUI — `api/prompt_enhancer.py`, called unconditionally from
+`image_models.py`/`video_models.py`'s job workers (plain `/image`, `/video`,
+`/video/chain`, the upscale re-prompt, and chat visuals' auto-written scene
+prompt all go through it). There is no setting to turn this off. It calls the
+same local Ollama server chat uses, but a pinned model (`qwen3.5:9b`,
+hardcoded as `prompt_enhancer._ENHANCER_MODEL`) rather than whatever chat
+model the user has selected — deliberately, so it doesn't drift if that
+selection changes — so the fully-local guarantee above still holds.
+`prompt_enhancer._MODEL_OVERRIDES` swaps that pinned model per *image*
+model_key for cases where the aligned default would refuse/sanitize instead
+of rewrite — currently just `wai_nsfw_illustrious`, routed to a locally
+pulled uncensored Qwen3.5 finetune instead.
 
 Which image/video *models* are available is data, not code: `api/models/image.json`
 and `api/models/video.json` (loaded by `api/model_registry.py`) list every
