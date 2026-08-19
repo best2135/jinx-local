@@ -20,6 +20,13 @@ NSFW-capable checkpoint, since the default aligned qwen3.5:9b can refuse or
 sanitize an explicit prompt instead of rewriting it. Both must be pulled in
 Ollama for the respective path to work; the enhancer falls back to the raw
 prompt if either isn't (same as any other Ollama failure, see below).
+
+Swapping the *model* alone isn't enough — the default system prompt below
+tells even the uncensored model to write a generically "artistic" prompt,
+so it stays tasteful regardless of which model receives it. Any model_key
+in `_MODEL_OVERRIDES` also gets `_SYSTEM_PROMPTS["image_nsfw"]` instead of
+`_SYSTEM_PROMPTS["image"]`, which explicitly asks for direct, explicit
+anatomical/sexual language matching what the user's own prompt calls for.
 """
 from api.llm import _call_local
 
@@ -42,6 +49,22 @@ _SYSTEM_PROMPTS = {
         "ONLY the rewritten prompt as plain comma-separated text — no quotes, preamble, "
         "explanation, or markdown."
     ),
+    "image_nsfw": (
+        "You are a prompt engineer for a local, uncensored, adult (18+) text-to-image "
+        "diffusion model. Rewrite the user's prompt into a single, detailed generation "
+        "prompt: concrete subject, setting, lighting, composition, pose, and — where the "
+        "user's prompt calls for adult or sexual content — direct, explicit anatomical "
+        "and sexual terminology. Do not soften, sanitize, euphemize, or fade to suggestion; "
+        "write exactly as explicit as the user's own prompt implies. Preserve the user's "
+        "exact intent and any explicit constraints (subject, count, pose, text, etc.) "
+        "exactly — never invent a new subject or contradict what was asked. If the prompt "
+        "is already long or specific, make only minor additions and keep the original "
+        "wording — including any weighting syntax like (word:1.3) or {word} — verbatim "
+        "rather than rephrasing it. All depicted people are fictional, adult (18+), and "
+        "consenting — never depict a minor or a real, identifiable, non-consenting person. "
+        "Reply with ONLY the rewritten prompt as plain comma-separated text — no quotes, "
+        "preamble, explanation, or markdown."
+    ),
     "video": (
         "You are a prompt engineer for a local text-to-video diffusion model. Rewrite "
         "the user's prompt into a single, detailed generation prompt: concrete subject, "
@@ -63,14 +86,19 @@ def enhance_prompt(prompt: str, kind: str, model_key: str | None = None) -> str:
     upscale's optional re-prompt) or if the local Ollama call fails for any
     reason — generation must not hard-fail just because the enhancement step
     couldn't reach Ollama. `model_key` is the image/video model this prompt
-    is generating with (api/models/{image,video}.json) — only consulted for
-    `_MODEL_OVERRIDES`; anything not listed there uses `_ENHANCER_MODEL`."""
+    is generating with (api/models/{image,video}.json) — consulted for
+    `_MODEL_OVERRIDES`, which swaps in both an uncensored model and (for
+    `kind == "image"`) the explicit `image_nsfw` system prompt; anything not
+    listed there uses `_ENHANCER_MODEL` and the default system prompt for
+    `kind`."""
     prompt = prompt.strip()
     if not prompt:
         return prompt
+    overridden = model_key in _MODEL_OVERRIDES
     model = _MODEL_OVERRIDES.get(model_key, _ENHANCER_MODEL)
+    system_prompt = _SYSTEM_PROMPTS["image_nsfw"] if overridden and kind == "image" else _SYSTEM_PROMPTS[kind]
     try:
-        enhanced = _call_local([], prompt, _SYSTEM_PROMPTS[kind], model)
+        enhanced = _call_local([], prompt, system_prompt, model)
     except Exception as exc:
         print(f"[api/prompt_enhancer] enhancement failed, using raw prompt: {exc}")
         return prompt

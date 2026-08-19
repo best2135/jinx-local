@@ -37,6 +37,33 @@ class EnhancePromptTests(unittest.TestCase):
         self.assertEqual(model, prompt_enhancer._MODEL_OVERRIDES["wai_nsfw_illustrious"])
         self.assertNotEqual(model, prompt_enhancer._ENHANCER_MODEL)
 
+    @patch("api.prompt_enhancer._call_local", return_value="enhanced")
+    def test_nsfw_model_key_uses_the_explicit_system_prompt(self, mock_call):
+        # Swapping the model alone isn't enough — the default "image" system
+        # prompt only asks for a generically "artistic" rewrite, so even the
+        # uncensored model would stay tasteful without this.
+        prompt_enhancer.enhance_prompt("a cat", "image", "wai_nsfw_illustrious")
+
+        system_prompt = mock_call.call_args[0][2]
+        self.assertEqual(system_prompt, prompt_enhancer._SYSTEM_PROMPTS["image_nsfw"])
+
+    @patch("api.prompt_enhancer._call_local", return_value="enhanced")
+    def test_non_overridden_model_key_uses_the_default_system_prompt(self, mock_call):
+        prompt_enhancer.enhance_prompt("a cat", "image", "juggernaut")
+
+        system_prompt = mock_call.call_args[0][2]
+        self.assertEqual(system_prompt, prompt_enhancer._SYSTEM_PROMPTS["image"])
+
+    @patch("api.prompt_enhancer._call_local", return_value="enhanced")
+    def test_nsfw_system_prompt_swap_is_scoped_to_image_kind(self, mock_call):
+        # The image_nsfw swap is keyed on kind == "image"; a "video" call
+        # must keep the default "video" system prompt even if model_key
+        # happens to match a _MODEL_OVERRIDES entry.
+        prompt_enhancer.enhance_prompt("a cat", "video", "wai_nsfw_illustrious")
+
+        system_prompt = mock_call.call_args[0][2]
+        self.assertEqual(system_prompt, prompt_enhancer._SYSTEM_PROMPTS["video"])
+
     @patch("api.prompt_enhancer._call_local", side_effect=RuntimeError("ollama unreachable"))
     def test_ollama_failure_falls_back_to_the_raw_prompt(self, mock_call):
         self.assertEqual(prompt_enhancer.enhance_prompt("a cat", "video"), "a cat")
