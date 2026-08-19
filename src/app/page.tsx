@@ -9,27 +9,33 @@ import { cn } from "@/lib/utils";
 
 const RAIL_ICONS = [MessageSquare, ImageIcon, Video, Archive] as const;
 
+// Fixed light styling, not semantic tokens — this is meant to read as a
+// static screenshot of the app (like LM Studio's own product screenshot),
+// so it needs to hold contrast against the always-dark hero regardless of
+// the site's own light/dark toggle. Tokens would go near-black in dark mode
+// and disappear into that backdrop (see AGENTS.md's ParticleField note for
+// the sibling bug this section originally shipped with).
 function AppPreviewFrame() {
   return (
     <div
       role="img"
       aria-label="Preview of the Jinx chat workspace"
-      className="overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
+      className="overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-2xl"
     >
-      <div className="flex items-center gap-1.5 border-b border-border bg-muted/60 px-4 py-3">
-        <span aria-hidden className="size-2.5 rounded-full bg-red-400/70" />
-        <span aria-hidden className="size-2.5 rounded-full bg-amber-400/70" />
-        <span aria-hidden className="size-2.5 rounded-full bg-emerald-400/70" />
-        <span className="ml-3 font-mono text-[11px] text-muted-foreground">jinx — local workspace</span>
+      <div className="flex items-center gap-1.5 border-b border-neutral-200 bg-neutral-50 px-4 py-3">
+        <span aria-hidden className="size-2.5 rounded-full bg-red-400" />
+        <span aria-hidden className="size-2.5 rounded-full bg-amber-400" />
+        <span aria-hidden className="size-2.5 rounded-full bg-emerald-400" />
+        <span className="ml-3 font-mono text-[11px] text-neutral-500">jinx — local workspace</span>
       </div>
       <div className="flex h-[22rem] sm:h-[26rem]">
-        <div className="hidden w-16 shrink-0 flex-col items-center gap-3 border-r border-sidebar-border bg-sidebar py-4 sm:flex">
+        <div className="hidden w-16 shrink-0 flex-col items-center gap-3 border-r border-neutral-200 bg-neutral-50 py-4 sm:flex">
           {RAIL_ICONS.map((Icon, index) => (
             <span
               key={index}
               className={cn(
                 "grid h-9 w-9 place-items-center rounded-lg",
-                index === 0 ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground/60",
+                index === 0 ? "bg-neutral-900 text-white" : "text-neutral-400",
               )}
             >
               <Icon className="size-[17px]" />
@@ -38,17 +44,19 @@ function AppPreviewFrame() {
         </div>
         <div className="flex flex-1 flex-col gap-3 p-5 sm:p-6">
           <div className="flex items-start gap-2">
-            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-muted text-foreground">
+            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-neutral-100 text-neutral-900">
               <Logomark size={14} />
             </span>
-            <p className="rounded-2xl rounded-tl-md bg-muted px-3.5 py-2 text-sm leading-snug">What can you do?</p>
+            <p className="rounded-2xl rounded-tl-md bg-neutral-100 px-3.5 py-2 text-sm leading-snug text-neutral-900">
+              What can you do?
+            </p>
           </div>
           <div className="flex justify-end">
-            <p className="max-w-[80%] rounded-2xl rounded-tr-md bg-primary px-3.5 py-2 text-sm leading-snug text-primary-foreground">
+            <p className="max-w-[80%] rounded-2xl rounded-tr-md bg-neutral-900 px-3.5 py-2 text-sm leading-snug text-white">
               Chat, images, and video — all rendered on your own GPU. Nothing leaves this machine.
             </p>
           </div>
-          <div className="mt-auto flex items-center rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm text-muted-foreground">
+          <div className="mt-auto flex items-center rounded-xl border border-neutral-200 bg-white px-3.5 py-2.5 text-sm text-neutral-400">
             Message Jinx…
           </div>
         </div>
@@ -131,7 +139,12 @@ export default function Home() {
         </div>
       </section>
 
-      <div className="mx-auto -mt-14 w-full max-w-[1100px] px-4 sm:-mt-20 sm:px-7">
+      {/* relative z-10: without an explicit stacking context, Chromium paints
+          this negative-margin-overlapped card BEHIND the hero section above
+          it despite being later in DOM order — confirmed via elementsFromPoint,
+          not assumed from spec. Without this the card is fully invisible,
+          hidden under the hero's own background. */}
+      <div className="relative z-10 mx-auto -mt-14 w-full max-w-[1100px] px-4 sm:-mt-20 sm:px-7">
         <AppPreviewFrame />
       </div>
 
