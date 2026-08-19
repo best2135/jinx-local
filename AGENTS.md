@@ -199,9 +199,26 @@ branches on `pathname === "/"`: everywhere else renders the usual
 `AppRail`/`Header` workspace shell, but `/` instead renders under
 `LandingHeader.tsx`, a minimal marketing top bar (logo, a few route links,
 theme toggle, one primary "Open Jinx" CTA into `/chat`) with no rail, no
-`SystemHealthWidget`, no workspace chrome at all. `src/app/page.tsx`'s hero
-was changed to match — one primary CTA rather than three parallel workspace
-buttons. See `design.md`'s homepage page rule.
+`SystemHealthWidget`, no workspace chrome at all. Modeled directly on
+reference screenshots of LM Studio's and Gemini's marketing pages: the hero
+(`LandingHeader.tsx` + `page.tsx`'s hero section) is a fixed dark band
+(hardcoded `bg-neutral-950`/white text, not the app's semantic tokens, so it
+looks the same regardless of the light/dark toggle) with `ParticleField.tsx`
+— a small canvas particle field that springs away from the pointer, the
+"draggable" effect referenced from Gemini's page — as its background, and a
+hand-built "window chrome" preview of the real chat UI below the fold
+(`AppPreviewFrame` in `page.tsx`) mirrors LM Studio's product-screenshot
+placement. That preview is hand-built from the same components/tokens as the
+real app, deliberately not an actual screenshot — screenshotting the live
+dev instance would risk baking real conversation history into a public-facing
+asset. `ParticleField` reads `prefers-reduced-motion` itself and renders one
+static frame instead of animating; when changing it, note that setting
+`canvas.width`/`.height` clears the pixel buffer, and `ResizeObserver.observe()`
+fires an async initial callback that does exactly that — the reduced-motion
+path must redraw from inside `resize()` itself, not just once up front, or
+that async clear leaves the canvas permanently blank. See `design.md`'s
+homepage page rule for the full exception this carves out of the no-gradients/
+no-decorative-illustration rule (scoped to `/` only).
 
 A new conversation's title is chosen by the local model, not the literal
 first message: after the first exchange, `api/llm.py`'s `generate_title`

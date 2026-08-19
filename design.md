@@ -141,8 +141,24 @@ unless a future decision explicitly changes the tap-target policy.
   workspace shell entirely, under its own minimal `LandingHeader.tsx` (logo,
   a few route links, theme toggle, one primary "Open Jinx" CTA). It may
   explain the product briefly, but it must send users into a task quickly
-  (one strong primary CTA, not a row of equally-weighted buttons) and must
-  not invent decorative illustrations.
+  (one strong primary CTA, not a row of equally-weighted buttons).
+  **`/` is also the one documented exception to "no gradients/full-bleed
+  color/decorative illustration"**: its hero band (`LandingHeader.tsx` +
+  `page.tsx`'s hero `<section>`) is deliberately a fixed dark band
+  (`bg-neutral-950`, literal white text/border utilities, not semantic
+  tokens) regardless of the app's own light/dark toggle, carrying
+  `ParticleField.tsx` — a small canvas pointer-reactive particle field —
+  as its background, referencing the marketing pages of LM Studio/Gemini the
+  product direction was explicitly modeled on. Below the hero, a framed
+  "window chrome" preview of the real chat UI (`AppPreviewFrame` in
+  `page.tsx`, hand-built from the same tokens/components as the real app —
+  not a screenshot, so it never risks leaking real conversation data) mirrors
+  LM Studio's screenshot-under-the-fold pattern, then the page reverts to
+  normal theme-aware surfaces for the capability list. This exception is
+  scoped to `/` only — never reuse `bg-neutral-950`/literal white utilities
+  or `ParticleField` inside any workspace page. `ParticleField` skips its
+  animation loop and renders one static frame under
+  `prefers-reduced-motion: reduce`, per the motion rule below.
 
 ## Engineering constraints
 

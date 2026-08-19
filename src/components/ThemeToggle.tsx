@@ -4,10 +4,11 @@ import { useEffect, useState } from "react";
 import { Moon, Sun } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 type Theme = "light" | "dark";
 
-export function ThemeToggle() {
+export function ThemeToggle({ className }: { className?: string } = {}) {
   const [theme, setTheme] = useState<Theme | null>(null);
 
   useEffect(() => {
@@ -37,7 +38,7 @@ export function ThemeToggle() {
       onClick={toggle}
       aria-label={theme === "dark" ? "switch to light mode" : "switch to dark mode"}
       title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-      className="rounded-full text-muted-foreground"
+      className={cn("rounded-full text-muted-foreground", className)}
     >
       {theme === "dark" ? <Sun /> : <Moon />}
     </Button>
