@@ -2,7 +2,7 @@ import Link from "next/link";
 
 import { HeaderNav } from "@/components/HeaderNav";
 import { Logomark } from "@/components/Logomark";
-import { SystemHealthWidget } from "@/components/SystemHealthWidget";
+import { SystemStatus } from "@/components/SystemStatus";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
 export function Header() {
@@ -24,19 +24,10 @@ export function Header() {
           </Link>
 
           <HeaderNav />
-
-          <span className="hidden items-center gap-2 text-xs text-muted-foreground md:inline-flex">
-            <span aria-hidden className="size-1.5 rounded-full bg-muted-foreground/60" />
-            local workspace
-          </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-3">
-          <SystemHealthWidget />
-          <span className="hidden items-center gap-2 text-xs text-muted-foreground sm:inline-flex">
-            <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" />
-            local only
-          </span>
+          <SystemStatus />
           <ThemeToggle />
         </div>
       </div>

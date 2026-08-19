@@ -29,15 +29,21 @@ function gbLabel(usedMb: number, totalMb: number): string {
   return `${(usedMb / 1024).toFixed(1)}/${(totalMb / 1024).toFixed(1)}GB`;
 }
 
+interface SystemHealthWidgetProps {
+  /** Rendered in place of this widget's usual `null` when there's no GPU/health data to show. */
+  fallback?: React.ReactNode;
+}
+
 /**
  * Compact GPU/VRAM + container-health indicator in the shared header —
  * polls /api/system/health/web the way GenerationProvider.tsx's job-status
  * effects already do (setInterval + an immediate first call + a `stopped`
- * cleanup flag). Renders nothing on a GPU-less dev machine or if the
- * backend can't be reached — this is ambient telemetry, not a primary
- * control, so it degrades silently rather than showing an error banner.
+ * cleanup flag). Renders `fallback` (or nothing, by default) on a GPU-less
+ * dev machine or if the backend can't be reached — this is ambient
+ * telemetry, not a primary control, so it degrades silently rather than
+ * showing an error banner.
  */
-export function SystemHealthWidget() {
+export function SystemHealthWidget({ fallback = null }: SystemHealthWidgetProps = {}) {
   const [health, setHealth] = useState<SystemHealth | null>(null);
 
   useEffect(() => {
@@ -62,11 +68,11 @@ export function SystemHealthWidget() {
     };
   }, []);
 
-  if (!health) return null;
+  if (!health) return fallback;
 
   const gpu = health.gpu[0];
   const down = health.containers.filter((c) => c.status === "down");
-  if (!gpu && down.length === 0) return null;
+  if (!gpu && down.length === 0) return fallback;
 
   const breakdown = [
     ...health.gpu.map((g) => `${g.name}: ${g.utilization_pct}% · ${gbLabel(g.vram_used_mb, g.vram_total_mb)} · ${g.temp_c}°C`),
