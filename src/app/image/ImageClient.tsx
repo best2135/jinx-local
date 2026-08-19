@@ -1,21 +1,27 @@
 "use client";
 
+import { useMemo, ViewTransition } from "react";
 import { useRouter } from "next/navigation";
-import { ViewTransition } from "react";
 import { ImageIcon } from "lucide-react";
 
 import { IMAGE_RESOLUTIONS, useGeneration } from "@/components/GenerationProvider";
 import { ModelPicker } from "@/components/ModelPicker";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import type { ModelInfo } from "@/lib/api";
+import { cn } from "@/lib/utils";
 
 interface ImageClientProps {
   models: ModelInfo[];
   modelLoadError: string | null;
+}
+
+type Stage = "idle" | "queued" | "generating" | "error" | "cancelled" | "ready";
+
+function formatResolution(value: string) {
+  return value === "auto" ? "auto resolution" : value.replace("x", " × ");
 }
 
 export function ImageClient({ models, modelLoadError }: ImageClientProps) {
@@ -39,71 +45,101 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
   const video = useGeneration().video;
   const hasSelectedInstalledModel = models.some((item) => item.installed && item.key === model);
 
+  // A fresh `result` object arrives once per completed generation, so this
+  // recomputes exactly on completion rather than every render.
+  const completedAt = useMemo(
+    () => (result ? new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null),
+    [result],
+  );
+
   function animateResult() {
     if (!result) return;
     video.setSourceImage(result.imageBase64);
     video.setPrompt(result.prompt);
     router.push("/video");
   }
-  const statusAnnouncement = pending
-    ? "Image generation is in progress."
-    : result
-      ? "Image generation is complete and ready to download."
-      : jobStatus === "cancelled"
-        ? "Image generation was cancelled."
-        : "";
+
+  const stage: Stage =
+    error && !pending
+      ? "error"
+      : result && !pending
+        ? "ready"
+        : pending
+          ? jobStatus === "queued"
+            ? "queued"
+            : "generating"
+          : jobStatus === "cancelled"
+            ? "cancelled"
+            : "idle";
+
+  const stageLabel: Record<Stage, string | null> = {
+    idle: null,
+    queued: "queued",
+    generating: "generating…",
+    error: "error",
+    cancelled: "cancelled",
+    ready: "ready",
+  };
+
+  const statusAnnouncement =
+    stage === "queued"
+      ? "Image generation is queued."
+      : stage === "generating"
+        ? "Image generation is in progress."
+        : stage === "ready"
+          ? "Image generation is complete and ready to download."
+          : stage === "cancelled"
+            ? "Image generation was cancelled."
+            : "";
+
+  const dataUri = result ? `data:image/png;base64,${result.imageBase64}` : null;
 
   return (
-    <div className="grid w-full grid-cols-1 gap-6 lg:grid-cols-12">
-      <Card className="overflow-hidden lg:col-span-5">
-        <CardHeader className="flex flex-row items-center justify-between border-b pb-4">
-          <div>
-            <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Create</p>
-            <h2 className="mt-1 font-display text-[18px] font-semibold tracking-[-0.03em]">
-              Create an image
-            </h2>
-          </div>
-          <span className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
-            <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> local
-          </span>
-        </CardHeader>
+    <div className="flex w-full flex-1 flex-col gap-6 lg:flex-row lg:items-stretch">
+      <aside className="flex w-full shrink-0 flex-col gap-5 border-b border-border pb-6 lg:w-[380px] lg:border-r lg:border-b-0 lg:pr-6 lg:pb-0">
+        <h2 className="font-display text-lg font-semibold tracking-[-0.02em]">Create</h2>
 
-        <CardContent>
-          <form
-            name="image-generation"
-            className="flex flex-col gap-5"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void generate();
-            }}
-          >
-            <div>
-              <label htmlFor="image-prompt" className="mb-2 block font-display text-sm font-semibold">
-                Prompt
+        <form
+          name="image-generation"
+          className="flex flex-col gap-5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void generate();
+          }}
+        >
+          <div>
+            <label htmlFor="image-prompt" className="mb-2 block text-sm font-semibold">
+              Prompt
+            </label>
+            <Textarea
+              id="image-prompt"
+              name="prompt"
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              rows={5}
+              placeholder="a cat riding a skateboard…"
+              autoComplete="off"
+              required
+              className="min-h-36 text-[15px]"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="col-span-2">
+              <label className="mb-1.5 block font-mono text-xs uppercase tracking-wide text-muted-foreground">
+                Model
               </label>
-              <Textarea
-                id="image-prompt"
-                name="prompt"
-                value={prompt}
-                onChange={(event) => setPrompt(event.target.value)}
-                rows={4}
-                placeholder="a cat riding a skateboard…"
-                autoComplete="off"
-                required
-                className="min-h-32 text-[15px]"
+              <ModelPicker
+                kind="image"
+                models={models}
+                selectedKey={model}
+                onSelectionChange={setModel}
+                loadError={modelLoadError}
               />
             </div>
 
-            <ModelPicker
-              kind="image"
-              models={models}
-              selectedKey={model}
-              onSelectionChange={setModel}
-              loadError={modelLoadError}
-            />
-
-            <div>
-              <label htmlFor="image-resolution" className="mb-2 block font-display text-sm font-semibold">
+            <div className="col-span-2 sm:col-span-1">
+              <label htmlFor="image-resolution" className="mb-1.5 block font-mono text-xs uppercase tracking-wide text-muted-foreground">
                 Resolution
               </label>
               <Select value={resolution} onValueChange={setResolution}>
@@ -119,112 +155,149 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
                 </SelectContent>
               </Select>
             </div>
+            {/* Future settings (seed, steps, sampler, guidance, aspect ratio) tile into
+                this same grid as additional col-span-1 cells. */}
+          </div>
 
-            <div className="flex items-center gap-3">
-              <Button
-                type="submit"
-                disabled={pending || !prompt.trim() || !hasSelectedInstalledModel || Boolean(modelLoadError)}
-                className="self-start"
-              >
-                {pending ? "Generating…" : "Generate image"}
-              </Button>
-              {pending && (
-                <Button type="button" variant="outline" size="sm" onClick={() => void cancel()} disabled={cancelling} className="self-start">
-                  {cancelling ? "Cancelling…" : "Cancel"}
-                </Button>
-              )}
-            </div>
-          </form>
-
-          {error && (
-            <p role="alert" className="mt-4 border-t pt-4 text-sm text-destructive">
-              {error}
-            </p>
-          )}
-          {!error && warning && (
-            <p role="status" className="mt-4 border-t pt-4 text-sm text-muted-foreground">
-              {warning}
-            </p>
-          )}
-        </CardContent>
-      </Card>
-
-      <section className="flex flex-col lg:col-span-7" aria-labelledby="image-preview-title">
-        <Card className="flex min-h-[24rem] flex-1 flex-col overflow-hidden lg:min-h-[32rem]">
-          <CardHeader className="flex flex-row items-center justify-between border-b pb-4">
-            <div>
-              <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">render stage</p>
-              <h2 id="image-preview-title" className="mt-1 font-display text-[18px] font-semibold tracking-[-0.03em]">
-                Image output
-              </h2>
-            </div>
-            {result && <span className="rounded-full bg-muted px-2.5 py-1 font-mono text-xs text-muted-foreground">Local render</span>}
-          </CardHeader>
-
-          <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-            {statusAnnouncement}
-          </p>
-
-          <CardContent className="flex flex-1 items-center justify-center py-5" aria-busy={pending}>
-            {!result && !pending && !error && (
-              <div className="flex flex-col items-center gap-3 px-6 text-center text-muted-foreground">
-                <span className="grid h-11 w-11 place-items-center rounded-full bg-muted">
-                  <ImageIcon className="size-[22px]" />
-                </span>
-                <p className="max-w-sm text-sm leading-6">
-                  Your image will appear here. Choose an installed model and write a prompt to begin.
-                </p>
-              </div>
-            )}
-
+          <div className="flex flex-col gap-2 pt-1">
+            <Button
+              type="submit"
+              size="lg"
+              disabled={pending || !prompt.trim() || !hasSelectedInstalledModel || Boolean(modelLoadError)}
+              className="w-full text-[15px] font-semibold"
+            >
+              {pending ? "Generating…" : "Generate image"}
+            </Button>
             {pending && (
-              <div aria-hidden="true" className="relative flex aspect-square w-full max-w-md items-center justify-center">
+              <Button type="button" variant="outline" onClick={() => void cancel()} disabled={cancelling}>
+                {cancelling ? "Cancelling…" : "Cancel"}
+              </Button>
+            )}
+          </div>
+        </form>
+
+        {error && (
+          <p role="alert" className="border-t pt-4 text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        {!error && warning && (
+          <p role="status" className="border-t pt-4 text-sm text-muted-foreground">
+            {warning}
+          </p>
+        )}
+      </aside>
+
+      <section className="flex min-h-[26rem] flex-1 flex-col gap-3 lg:min-h-0" aria-labelledby="image-output-heading">
+        <div className="flex items-center justify-between gap-3">
+          <h2 id="image-output-heading" className="font-mono text-xs uppercase tracking-wide text-muted-foreground">
+            Output
+          </h2>
+          {stageLabel[stage] && (
+            <span
+              className={cn(
+                "inline-flex items-center gap-1.5 font-mono text-xs",
+                stage === "error" ? "text-destructive" : "text-muted-foreground",
+              )}
+            >
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 rounded-full",
+                  stage === "ready" ? "bg-emerald-500" : stage === "error" ? "bg-destructive" : "bg-muted-foreground/60",
+                  (stage === "queued" || stage === "generating") && "animate-pulse",
+                )}
+              />
+              {stageLabel[stage]}
+            </span>
+          )}
+        </div>
+
+        <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {statusAnnouncement}
+        </p>
+
+        <div
+          className="relative flex flex-1 flex-col items-center justify-center overflow-hidden rounded-2xl bg-muted/40 p-6"
+          aria-busy={pending}
+        >
+          {stage === "idle" && (
+            <div className="flex flex-col items-center gap-3 px-6 text-center text-muted-foreground">
+              <span className="grid size-14 place-items-center rounded-2xl border border-dashed border-border">
+                <ImageIcon className="size-6" />
+              </span>
+              <div className="max-w-sm space-y-1">
+                <p className="text-sm font-medium text-foreground">Nothing rendered yet</p>
+                <p className="text-sm leading-6">Write a prompt, pick a model, and generate to see it here.</p>
+              </div>
+            </div>
+          )}
+
+          {(stage === "queued" || stage === "generating") && (
+            <div aria-hidden="true" className="flex w-full max-w-md flex-col items-center gap-3">
+              <div className="relative aspect-square w-full overflow-hidden rounded-xl">
                 <Skeleton className="absolute inset-0" />
-                <span className="relative text-sm text-muted-foreground">Rendering locally…</span>
               </div>
-            )}
+              <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">
+                {stage === "queued" ? "queued…" : "rendering locally…"}
+              </p>
+            </div>
+          )}
 
-            {error && !pending && (
-              <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center">
-                <p className="font-display text-base font-semibold">Generation stopped</p>
-                <p className="text-sm leading-6 text-muted-foreground">Adjust the prompt or model, then try again.</p>
+          {stage === "error" && (
+            <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center">
+              <p className="font-display text-base font-semibold">Generation stopped</p>
+              <p className="text-sm leading-6 text-muted-foreground">Adjust the prompt or model, then try again.</p>
+            </div>
+          )}
+
+          {stage === "cancelled" && (
+            <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center text-muted-foreground">
+              <p className="font-display text-base font-semibold text-foreground">Generation cancelled</p>
+              <p className="text-sm leading-6">Start a new render whenever you&rsquo;re ready.</p>
+            </div>
+          )}
+
+          {stage === "ready" && result && dataUri && (
+            <ViewTransition enter="fade-in" default="none">
+              <div className="flex h-full w-full flex-col items-center justify-center gap-4">
+                {/* eslint-disable-next-line @next/next/no-img-element -- base64 data URI, next/image gains nothing here */}
+                <img
+                  src={dataUri}
+                  alt={result.prompt}
+                  className="max-h-[58vh] w-auto max-w-full rounded-xl object-contain shadow-sm"
+                />
+                <div className="flex w-full max-w-2xl flex-wrap items-start justify-between gap-3 border-t border-border/70 pt-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm text-foreground">{result.prompt}</p>
+                    <p className="font-mono text-xs text-muted-foreground">
+                      {result.model} · {formatResolution(resolution)}
+                      {completedAt ? ` · ${completedAt}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <Button asChild variant="outline" size="sm">
+                      <a href={dataUri} target="_blank" rel="noopener noreferrer">
+                        Open
+                      </a>
+                    </Button>
+                    <Button asChild variant="outline" size="sm">
+                      <a href={dataUri} download={result.filename}>
+                        Save
+                      </a>
+                    </Button>
+                    <Button type="button" variant="outline" size="sm" onClick={() => void generate()} disabled={pending}>
+                      Regenerate
+                    </Button>
+                    <Button type="button" variant="outline" size="sm" onClick={animateResult}>
+                      Animate
+                    </Button>
+                  </div>
+                </div>
               </div>
-            )}
-
-            {jobStatus === "cancelled" && !pending && !error && !result && (
-              <div className="flex max-w-sm flex-col items-center gap-2 px-6 text-center text-muted-foreground">
-                <p className="font-display text-base font-semibold">Generation cancelled</p>
-                <p className="text-sm leading-6">Start a new render whenever you&rsquo;re ready.</p>
-              </div>
-            )}
-
-            {result && !pending && (
-              <ViewTransition enter="fade-in" default="none">
-                <figure className="flex w-full max-w-md flex-col gap-2 rounded-lg border p-2">
-                  {/* eslint-disable-next-line @next/next/no-img-element -- base64 data URI, next/image gains nothing here */}
-                  <img
-                    src={`data:image/png;base64,${result.imageBase64}`}
-                    alt={result.prompt}
-                    className="w-full rounded-md"
-                  />
-                  <figcaption className="flex items-center justify-between px-1 pb-1 font-mono text-xs text-muted-foreground">
-                    <span>{result.model}</span>
-                    <a
-                      href={`data:image/png;base64,${result.imageBase64}`}
-                      download={result.filename}
-                      className="font-medium text-primary underline-offset-4 hover:underline"
-                    >
-                      Download image
-                    </a>
-                  </figcaption>
-                  <Button type="button" variant="outline" size="sm" onClick={animateResult} className="mx-1 mb-1 self-start">
-                    Animate this image
-                  </Button>
-                </figure>
-              </ViewTransition>
-            )}
-          </CardContent>
-        </Card>
+            </ViewTransition>
+          )}
+        </div>
       </section>
     </div>
   );
