@@ -46,6 +46,12 @@ const OPERATION_STATUS_PATH: Record<OperationName, "image" | "video"> = {
 
 const OPERATION_POLL_INTERVAL_MS = 2000;
 
+/** "Quick animate" is a one-click action with no model picker — pin it to the
+ * fast Lightning I2V checkpoint rather than falling back to operations.py's
+ * default (first installed image_to_video-capable model), which would
+ * otherwise resolve to the slower plain wan22_i2v. */
+const QUICK_ANIMATE_MODEL = "wan22_i2v_lightning";
+
 export function ArchiveClient() {
   const router = useRouter();
   const video = useGeneration().video;
@@ -83,7 +89,10 @@ export function ArchiveClient() {
       const res = await fetch(`/api/operations/${name}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ inputArtifactId: g.id }),
+        body: JSON.stringify({
+          inputArtifactId: g.id,
+          model: name === "image_to_video" ? QUICK_ANIMATE_MODEL : undefined,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "couldn't start that");
