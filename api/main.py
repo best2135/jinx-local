@@ -1,7 +1,9 @@
 """jinx-web's FastAPI backend — fully local, no cloud calls anywhere.
 
-Chat only ever calls local Ollama (api/llm.py); image/video only ever call
-local ComfyUI (api/image_models.py, api/video_models.py). Standalone package,
+Chat only ever calls local Ollama (api/llm.py); image/video generation
+renders through local ComfyUI (api/image_models.py, api/video_models.py),
+after every prompt is unconditionally rewritten by the same local Ollama
+server (api/prompt_enhancer.py) — no toggle to skip it. Standalone package,
 no dependency on any sibling repo.
 
 Run from the jinx-web repo root:

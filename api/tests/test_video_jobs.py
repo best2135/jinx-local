@@ -23,7 +23,15 @@ class VideoJobParamsTests(unittest.TestCase):
         self.original_video_dir = video_models.VIDEO_DIR
         video_models.VIDEO_DIR = Path(self.temp_dir.name) / "videos"
 
+        # start_job now always runs every prompt through
+        # api.prompt_enhancer.enhance_prompt (local Ollama) before ComfyUI —
+        # stub it to an identity pass-through so these job tests don't need
+        # a real Ollama server and keep asserting on the literal prompt text.
+        self._enhance_patcher = patch("api.prompt_enhancer.enhance_prompt", side_effect=lambda prompt, kind: prompt)
+        self._enhance_patcher.start()
+
     def tearDown(self):
+        self._enhance_patcher.stop()
         db._DB_FILE = self.original_db_file
         video_models.VIDEO_DIR = self.original_video_dir
         self.temp_dir.cleanup()
