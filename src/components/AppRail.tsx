@@ -41,17 +41,11 @@ function RailLink({
           aria-current={active ? "page" : undefined}
           data-active={active ? "true" : "false"}
           className={cn(
-            "group relative grid h-10 w-10 place-items-center rounded-lg text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:translate-y-px",
+            "group grid h-10 w-10 place-items-center rounded-lg text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:translate-y-px",
             active && "bg-sidebar-accent text-sidebar-accent-foreground",
           )}
         >
-          {active && (
-            <span
-              aria-hidden
-              className="absolute -left-2 h-5 w-0.5 rounded-r-full bg-sidebar-primary"
-            />
-          )}
-          <Icon className="size-[19px]" />
+          <Icon className={cn("size-[19px]", active && "stroke-[2.25]")} />
           <span className="sr-only">{label}</span>
         </Link>
       </TooltipTrigger>
@@ -107,11 +101,8 @@ export function AppRail() {
         )}
       </ViewTransition>
 
-      <div className="flex shrink-0 flex-col items-center gap-1.5 border-t border-sidebar-border px-2 py-3">
+      <div className="flex shrink-0 flex-col items-center border-t border-sidebar-border px-2 py-3">
         <RailLink href="/settings" label="Settings" Icon={Settings} active={settingsActive} />
-        <span className="mt-1 font-mono text-[9px] uppercase tracking-[0.14em] text-sidebar-foreground/60">
-          local
-        </span>
       </div>
     </aside>
   );

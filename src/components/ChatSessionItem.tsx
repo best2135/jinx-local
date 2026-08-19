@@ -101,8 +101,8 @@ export function ChatSessionItem({
   return (
     <div
       className={cn(
-        "group overflow-hidden rounded-lg border transition-colors",
-        active ? "border-border bg-muted text-foreground" : "border-transparent text-muted-foreground hover:bg-muted/60",
+        "group overflow-hidden rounded-lg border border-transparent transition-colors",
+        active ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/60",
       )}
     >
       <div className="flex min-w-0 items-stretch gap-0.5">
