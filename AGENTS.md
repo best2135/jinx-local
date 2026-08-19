@@ -26,6 +26,10 @@ same local Ollama server chat uses, but a pinned model (`qwen3.5:9b`,
 hardcoded as `prompt_enhancer._ENHANCER_MODEL`) rather than whatever chat
 model the user has selected — deliberately, so it doesn't drift if that
 selection changes — so the fully-local guarantee above still holds.
+`prompt_enhancer._MODEL_OVERRIDES` swaps that pinned model per *image*
+model_key for cases where the aligned default would refuse/sanitize instead
+of rewrite — currently just `wai_nsfw_illustrious`, routed to a locally
+pulled uncensored Qwen3.5 finetune instead.
 
 Which image/video *models* are available is data, not code: `api/models/image.json`
 and `api/models/video.json` (loaded by `api/model_registry.py`) list every

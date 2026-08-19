@@ -20,6 +20,22 @@ class EnhancePromptTests(unittest.TestCase):
         self.assertEqual(history, [])
         self.assertEqual(latest_message, "a cat")
         self.assertIn("image", system_prompt)
+        self.assertEqual(model, prompt_enhancer._ENHANCER_MODEL)
+
+    @patch("api.prompt_enhancer._call_local", return_value="enhanced")
+    def test_unlisted_model_key_uses_the_default_enhancer_model(self, mock_call):
+        prompt_enhancer.enhance_prompt("a cat", "image", "juggernaut")
+
+        model = mock_call.call_args[0][3]
+        self.assertEqual(model, prompt_enhancer._ENHANCER_MODEL)
+
+    @patch("api.prompt_enhancer._call_local", return_value="enhanced")
+    def test_nsfw_model_key_uses_the_override_model(self, mock_call):
+        prompt_enhancer.enhance_prompt("a cat", "image", "wai_nsfw_illustrious")
+
+        model = mock_call.call_args[0][3]
+        self.assertEqual(model, prompt_enhancer._MODEL_OVERRIDES["wai_nsfw_illustrious"])
+        self.assertNotEqual(model, prompt_enhancer._ENHANCER_MODEL)
 
     @patch("api.prompt_enhancer._call_local", side_effect=RuntimeError("ollama unreachable"))
     def test_ollama_failure_falls_back_to_the_raw_prompt(self, mock_call):
