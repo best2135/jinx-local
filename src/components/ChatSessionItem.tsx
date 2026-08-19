@@ -1,6 +1,17 @@
 "use client";
 
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { Check, MoreVertical, Pencil, Pin, PinOff, Trash2, X } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
 
 export interface ChatSessionSummary {
   id: string;
@@ -40,20 +51,6 @@ function relativeTime(iso: string) {
   return relativeTimeFormatter.format(Math.round(seconds / 86400), "day");
 }
 
-function PinIcon({ filled = false }: { filled?: boolean }) {
-  return (
-    <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"}>
-      <path
-        d="m9 4 6 0-.8 5 2.8 3v1H7v-1l2.8-3L9 4Z"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinejoin="round"
-      />
-      <path d="M12 13v7" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 export function ChatSessionItem({
   session,
   active,
@@ -65,12 +62,11 @@ export function ChatSessionItem({
   onRename,
   onDelete,
 }: ChatSessionItemProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(session.title);
-  const itemRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  const preventNextAutoFocus = useRef(false);
 
   function restoreMenuTriggerFocus() {
     requestAnimationFrame(() => menuTriggerRef.current?.focus());
@@ -81,28 +77,6 @@ export function ChatSessionItem({
     setEditing(false);
     restoreMenuTriggerFocus();
   }
-
-  useEffect(() => {
-    if (!menuOpen) return;
-
-    function closeOnOutsidePointer(event: PointerEvent) {
-      if (!itemRef.current?.contains(event.target as Node)) setMenuOpen(false);
-    }
-
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setMenuOpen(false);
-        restoreMenuTriggerFocus();
-      }
-    }
-
-    document.addEventListener("pointerdown", closeOnOutsidePointer);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutsidePointer);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [menuOpen]);
 
   useEffect(() => {
     if (editing) {
@@ -126,11 +100,10 @@ export function ChatSessionItem({
 
   return (
     <div
-      ref={itemRef}
-      className={
-        "group overflow-hidden rounded-lg border transition-colors " +
-        (active ? "border-rule bg-paper-2 text-ink" : "border-transparent text-ink-2 hover:bg-paper-2/60")
-      }
+      className={cn(
+        "group overflow-hidden rounded-lg border transition-colors",
+        active ? "border-border bg-muted text-foreground" : "border-transparent text-muted-foreground hover:bg-muted/60",
+      )}
     >
       <div className="flex min-w-0 items-stretch gap-0.5">
         {editing ? (
@@ -138,7 +111,7 @@ export function ChatSessionItem({
             <label className="sr-only" htmlFor={`rename-session-${session.id}`}>
               Conversation title
             </label>
-            <input
+            <Input
               ref={inputRef}
               id={`rename-session-${session.id}`}
               value={title}
@@ -156,34 +129,31 @@ export function ChatSessionItem({
                   cancelRename();
                 }
               }}
-              className="field-control h-9 min-w-0 flex-1 px-2.5 text-sm"
+              className="h-9 min-w-0 flex-1 px-2.5 text-sm"
             />
-            <button
+            <Button
               type="submit"
+              variant="ghost"
+              size="icon-sm"
               disabled={mutating || !title.trim()}
-              className="grid min-h-11 min-w-11 place-items-center rounded-md text-ink-2 hover:bg-paper hover:text-ink disabled:opacity-40"
               aria-label="Save conversation title"
             >
-              <svg aria-hidden width="15" height="15" viewBox="0 0 24 24" fill="none">
-                <path d="m5 12 4 4L19 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-            <button
+              <Check />
+            </Button>
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-sm"
               disabled={mutating}
               onClick={cancelRename}
-              className="grid min-h-11 min-w-11 place-items-center rounded-md text-ink-2 hover:bg-paper hover:text-ink disabled:opacity-40"
               aria-label="Cancel rename"
             >
-              <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none">
-                <path d="M6 6l12 12M18 6 6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-              </svg>
-            </button>
+              <X />
+            </Button>
           </form>
         ) : (
           <>
             <button
-              ref={menuTriggerRef}
               type="button"
               aria-current={active ? "true" : undefined}
               aria-busy={loading}
@@ -193,84 +163,67 @@ export function ChatSessionItem({
             >
               <span className="flex min-w-0 items-center gap-1.5">
                 {session.pinned && (
-                  <span className="shrink-0 text-accent-ink" title="Pinned conversation">
-                    <PinIcon filled />
+                  <span className="shrink-0 text-primary" title="Pinned conversation">
+                    <Pin className="size-3.5 fill-current" />
                   </span>
                 )}
-                <span className="block truncate text-ink">{session.title}</span>
+                <span className="block truncate text-foreground">{session.title}</span>
               </span>
               {session.snippet ? (
-                <span className="mt-0.5 line-clamp-2 block text-xs leading-4 text-ink-2">{session.snippet}</span>
+                <span className="mt-0.5 line-clamp-2 block text-xs leading-4 text-muted-foreground">{session.snippet}</span>
               ) : (
-                <span className="mono-label mt-0.5 block truncate" title={session.model}>
+                <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground" title={session.model}>
                   {loading ? "loading..." : session.model || relativeTime(session.updated_at)}
                 </span>
               )}
             </button>
-            <button
-              type="button"
-              disabled={disabled || mutating}
-              aria-label={`Actions for ${session.title}`}
-              aria-expanded={menuOpen}
-              aria-controls={`session-actions-${session.id}`}
-              onClick={() => setMenuOpen((open) => !open)}
-              className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-md text-ink-2 opacity-60 transition-opacity hover:bg-paper hover:text-ink hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
-            >
-              <svg aria-hidden width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-                <circle cx="5" cy="12" r="1.6" />
-                <circle cx="12" cy="12" r="1.6" />
-                <circle cx="19" cy="12" r="1.6" />
-              </svg>
-            </button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  ref={menuTriggerRef}
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={disabled || mutating}
+                  aria-label={`Actions for ${session.title}`}
+                  className="shrink-0 self-center text-muted-foreground opacity-60 hover:opacity-100 focus-visible:opacity-100"
+                >
+                  <MoreVertical />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                onCloseAutoFocus={(event) => {
+                  if (preventNextAutoFocus.current) {
+                    event.preventDefault();
+                    preventNextAutoFocus.current = false;
+                  }
+                }}
+              >
+                <DropdownMenuItem disabled={mutating} onSelect={() => onTogglePin()}>
+                  {session.pinned ? <PinOff /> : <Pin />}
+                  {session.pinned ? "Unpin" : "Pin"}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={mutating}
+                  onSelect={() => {
+                    preventNextAutoFocus.current = true;
+                    setTitle(session.title);
+                    setEditing(true);
+                  }}
+                >
+                  <Pencil />
+                  Rename
+                </DropdownMenuItem>
+                <DropdownMenuItem variant="destructive" disabled={mutating} onSelect={() => onDelete()}>
+                  <Trash2 />
+                  Delete
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </>
         )}
       </div>
-
-      {menuOpen && !editing && (
-        <div
-          id={`session-actions-${session.id}`}
-          role="group"
-          aria-label={`Conversation actions for ${session.title}`}
-          className="grid grid-cols-3 gap-1 border-t border-rule p-1.5"
-        >
-          <button
-            type="button"
-            disabled={mutating}
-            onClick={() => {
-              setMenuOpen(false);
-              onTogglePin();
-              restoreMenuTriggerFocus();
-            }}
-            className="inline-flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium text-ink-2 hover:bg-paper hover:text-ink disabled:opacity-40"
-          >
-            <PinIcon filled={session.pinned} />
-            {session.pinned ? "Unpin" : "Pin"}
-          </button>
-          <button
-            type="button"
-            disabled={mutating}
-            onClick={() => {
-              setMenuOpen(false);
-              setTitle(session.title);
-              setEditing(true);
-            }}
-            className="inline-flex min-h-11 min-w-0 items-center justify-center rounded-md px-2 text-xs font-medium text-ink-2 hover:bg-paper hover:text-ink disabled:opacity-40"
-          >
-            Rename
-          </button>
-          <button
-            type="button"
-            disabled={mutating}
-            onClick={() => {
-              setMenuOpen(false);
-              onDelete();
-            }}
-            className="inline-flex min-h-11 min-w-0 items-center justify-center rounded-md px-2 text-xs font-medium text-accent-ink hover:bg-paper disabled:opacity-40"
-          >
-            Delete
-          </button>
-        </div>
-      )}
     </div>
   );
 }
