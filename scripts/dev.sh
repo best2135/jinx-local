@@ -12,6 +12,7 @@ COMFYUI_DIR="${COMFYUI_DIR:-$HOME/Downloads/stable/ComfyUI}"
 COMFYUI_PYTHON="${COMFYUI_PYTHON:-$COMFYUI_DIR/.venv/bin/python}"
 
 pids=()
+declare -A pid_names
 cleanup() {
   trap - INT TERM EXIT
   for pid in "${pids[@]:-}"; do
@@ -35,6 +36,7 @@ else
   echo "[ollama] starting..."
   ollama serve > >(prefix ollama) 2>&1 &
   pids+=($!)
+  pid_names[$!]="ollama"
   for _ in $(seq 1 20); do
     curl -s -o /dev/null --max-time 1 http://localhost:11434/api/tags && break
     sleep 0.5
@@ -48,6 +50,7 @@ elif [ -x "$COMFYUI_PYTHON" ]; then
   echo "[comfyui] gen will fail with a 502/504 until it's up — no cloud fallback)..."
   (cd "$COMFYUI_DIR" && "$COMFYUI_PYTHON" main.py) > >(prefix comfyui) 2>&1 &
   pids+=($!)
+  pid_names[$!]="comfyui"
 else
   echo "[comfyui] not found at $COMFYUI_DIR, skipping — image/video gen won't work"
 fi
@@ -55,9 +58,34 @@ fi
 echo "[api] starting uvicorn..."
 (cd "$WEB_DIR" && "$UVICORN" api.main:app --reload --port 8000) > >(prefix api) 2>&1 &
 pids+=($!)
+pid_names[$!]="api"
 
 echo "[web] starting next dev..."
 (cd "$WEB_DIR" && npm run dev) > >(prefix web) 2>&1 &
 pids+=($!)
+pid_names[$!]="web"
 
-wait -n "${pids[@]}"
+# Keep running until every process has exited, not just the first one — a
+# single service crashing (ComfyUI OOMing on a big model, etc.) used to take
+# the whole stack down: `wait -n` returns on the FIRST job to exit, and with
+# `set -e` that non-zero exit immediately aborted this script, which fired
+# the EXIT trap and SIGTERM'd everything else still healthy. Ctrl+C (SIGINT)
+# is still the only thing that should stop everything at once.
+remaining=("${pids[@]}")
+while [ "${#remaining[@]}" -gt 0 ]; do
+  wait -n "${remaining[@]}" || true
+  next_remaining=()
+  died=()
+  for pid in "${remaining[@]}"; do
+    if kill -0 "$pid" 2>/dev/null; then
+      next_remaining+=("$pid")
+    else
+      died+=("${pid_names[$pid]:-pid $pid}")
+    fi
+  done
+  for name in "${died[@]:-}"; do
+    [ -n "$name" ] && echo "[dev] $name exited — ${#next_remaining[@]} service(s) still running (Ctrl+C to stop everything)"
+  done
+  remaining=("${next_remaining[@]}")
+done
+echo "[dev] all services have exited"
