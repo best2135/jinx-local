@@ -6,34 +6,12 @@
  */
 @custom-variant dark (&:is([data-theme="dark"] *));
 
-/*
- * Jinx UI tokens
- *
- * This is a product surface, not a theme experiment. The palette is deliberately
- * neutral so content, model output, and conversation state carry the hierarchy.
- * The small blue-grey accent is reserved for focus, links, and status copy.
- */
 :root {
-  --color-paper: oklch(99% 0 0);
-  --color-paper-2: oklch(96.8% 0 0);
-  --color-paper-3: oklch(93.5% 0 0);
-  --color-ink: oklch(22% 0 0);
-  --color-ink-2: oklch(47% 0 0);
-  --color-rule: oklch(88% 0 0);
-  --color-accent: oklch(51% 0.08 255);
-  --color-accent-ink: oklch(43% 0.09 255);
-  --color-focus: oklch(51% 0.08 255);
-  --color-danger: oklch(49% 0.12 25);
-
   --font-display: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-body: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-label: var(--font-geist-mono), ui-monospace, monospace;
   --font-reply: var(--font-inter), var(--font-body);
 
-  --radius-card: 12px;
-  --radius-panel: 14px;
-  --radius-input: 9px;
-  --radius-pill: 999px;
   --control-min-size: 2.75rem;
   --dur-short: 140ms;
   --dur-medium: 220ms;
@@ -74,16 +52,6 @@
 }
 
 :root[data-theme="dark"] {
-  --color-paper: oklch(18% 0 0);
-  --color-paper-2: oklch(22% 0 0);
-  --color-paper-3: oklch(27% 0 0);
-  --color-ink: oklch(96% 0 0);
-  --color-ink-2: oklch(72% 0 0);
-  --color-rule: oklch(31% 0 0);
-  --color-accent: oklch(77% 0.08 255);
-  --color-accent-ink: oklch(79% 0.08 255);
-  --color-focus: oklch(77% 0.08 255);
-  --color-danger: oklch(75% 0.1 25);
   color-scheme: dark;
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
@@ -118,31 +86,7 @@
   --sidebar-ring: oklch(0.556 0 0);
 }
 
-:root[data-theme="light"] {
-  --color-paper: oklch(99% 0 0);
-  --color-paper-2: oklch(96.8% 0 0);
-  --color-paper-3: oklch(93.5% 0 0);
-  --color-ink: oklch(22% 0 0);
-  --color-ink-2: oklch(47% 0 0);
-  --color-rule: oklch(88% 0 0);
-  --color-accent: oklch(51% 0.08 255);
-  --color-accent-ink: oklch(43% 0.09 255);
-  --color-focus: oklch(51% 0.08 255);
-  --color-danger: oklch(49% 0.12 25);
-  color-scheme: light;
-}
-
 @theme inline {
-  --color-paper: var(--color-paper);
-  --color-paper-2: var(--color-paper-2);
-  --color-paper-3: var(--color-paper-3);
-  --color-ink: var(--color-ink);
-  --color-ink-2: var(--color-ink-2);
-  --color-rule: var(--color-rule);
-  --color-accent: var(--color-accent);
-  --color-accent-ink: var(--color-accent-ink);
-  --color-focus: var(--color-focus);
-  --color-danger: var(--color-danger);
   --font-sans: var(--font-body);
   --font-display: var(--font-display);
   --font-mono: var(--font-label);
@@ -166,6 +110,7 @@
   --color-border: var(--border);
   --color-destructive: var(--destructive);
   --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
   --color-muted: var(--muted);
   --color-secondary-foreground: var(--secondary-foreground);
@@ -191,7 +136,6 @@
 *::before,
 *::after {
   box-sizing: border-box;
-  border-color: var(--color-rule);
 }
 
 html,
@@ -206,8 +150,6 @@ html {
 
 body {
   min-height: 100%;
-  background: var(--color-paper);
-  color: var(--color-ink);
   font-family: var(--font-body);
   text-rendering: optimizeLegibility;
 }
@@ -223,6 +165,9 @@ body {
   touch-action: manipulation;
 }
 
+/* Design.md's "44px minimum targets" interaction rule — a deliberate
+   accessibility floor kept from the original design system, applied on
+   top of shadcn's own (visually more compact) default button sizing. */
 button,
 .action-target {
   min-width: var(--control-min-size);
@@ -237,152 +182,28 @@ button,
 }
 
 ::selection {
-  color: var(--color-paper);
-  background: var(--color-ink);
+  color: var(--background);
+  background: var(--foreground);
 }
 
 :focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
-}
-
-.eyebrow,
-.mono-label {
-  color: var(--color-ink-2);
-  font-family: var(--font-label);
-  font-size: 0.66rem;
-  line-height: 1.35;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
 }
 
 .app-shell {
   isolation: isolate;
-  background: var(--color-paper);
+  background: var(--background);
 }
 
 .app-frame {
   min-height: 0;
-  background: var(--color-paper);
+  background: var(--background);
 }
 
 .app-column,
 .app-main {
   min-width: 0;
-}
-
-.app-rail {
-  position: relative;
-  z-index: 50;
-  background: color-mix(in oklch, var(--color-paper-2) 76%, transparent);
-  backdrop-filter: blur(16px);
-}
-
-.app-rail__link[data-active="true"] {
-  color: var(--color-ink);
-  background: var(--color-paper);
-}
-
-.app-header {
-  position: relative;
-  z-index: 40;
-  background: color-mix(in oklch, var(--color-paper) 94%, transparent);
-  backdrop-filter: blur(14px);
-}
-
-.app-header__context {
-  color: var(--color-ink-2);
-  font-family: var(--font-label);
-  font-size: 0.66rem;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-}
-
-.app-header__context-mark {
-  width: 0.42rem;
-  height: 0.42rem;
-  border-radius: 999px;
-  background: var(--color-ink-2);
-}
-
-.app-header__mode {
-  color: var(--color-ink-2);
-  font-family: var(--font-label);
-  font-size: 0.65rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.app-header__mode-dot,
-.app-runtime-dot {
-  display: inline-block;
-  width: 0.4rem;
-  height: 0.4rem;
-  flex: 0 0 auto;
-  border-radius: 999px;
-  background: var(--color-ink-2);
-}
-
-.app-header__mode-dot--down {
-  background: var(--color-danger);
-}
-
-.app-wordmark {
-  transition: color var(--dur-short) var(--ease-out);
-}
-
-.app-wordmark:hover {
-  color: var(--color-accent-ink);
-}
-
-.app-wordmark__badge {
-  color: var(--color-ink);
-  background: var(--color-paper-2);
-}
-
-.app-nav {
-  border-color: var(--color-rule);
-}
-
-.app-nav__link {
-  transition: color var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out);
-}
-
-.app-nav__link:hover,
-.app-nav__link[data-active="true"] {
-  color: var(--color-ink);
-  background: var(--color-paper-2);
-}
-
-.app-nav__link[data-active="true"]::after {
-  right: 0.65rem;
-  bottom: 0.25rem;
-  left: 0.65rem;
-  height: 2px;
-  border-radius: 999px;
-  background: var(--color-ink);
-}
-
-@media (max-width: 767px) {
-  .app-nav {
-    scrollbar-width: none;
-  }
-
-  .app-nav::-webkit-scrollbar {
-    display: none;
-  }
-}
-
-.app-theme-toggle {
-  border: 1px solid var(--color-rule);
-  border-radius: 9px;
-  background: var(--color-paper);
-  transition: background-color var(--dur-short) var(--ease-out), border-color var(--dur-short) var(--ease-out);
-}
-
-.app-theme-toggle:hover {
-  border-color: var(--color-ink);
-  background: var(--color-paper-2);
 }
 
 .app-main > .app-page {
@@ -393,209 +214,6 @@ button,
   min-width: 0;
 }
 
-.btn {
-  display: inline-flex;
-  min-height: var(--control-min-size);
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  padding: 0.68rem 1rem;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  color: var(--color-paper);
-  background: var(--color-ink);
-  font-size: 0.875rem;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--dur-short) var(--ease-out), color var(--dur-short) var(--ease-out), border-color var(--dur-short) var(--ease-out), transform var(--dur-short) var(--ease-out);
-}
-
-.btn:hover {
-  background: color-mix(in oklch, var(--color-ink) 88%, var(--color-paper));
-  transform: translateY(-1px);
-}
-
-.btn:active {
-  transform: translateY(0);
-}
-
-.btn--accent {
-  color: var(--color-paper);
-  background: var(--color-ink);
-}
-
-.btn--outline {
-  color: var(--color-ink);
-  border-color: var(--color-rule);
-  background: transparent;
-}
-
-.btn--outline:hover {
-  border-color: var(--color-ink);
-  background: var(--color-paper-2);
-}
-
-.btn--sm {
-  min-height: 2.5rem;
-  padding: 0.55rem 0.8rem;
-  font-size: 0.78rem;
-}
-
-.btn--icon {
-  padding: 0;
-}
-
-.card {
-  border: 1px solid var(--color-rule);
-  border-radius: var(--radius-card);
-  background: var(--color-paper);
-  box-shadow: 0 1px 2px color-mix(in oklch, var(--color-ink) 5%, transparent);
-}
-
-.app-workbench {
-  min-height: min(720px, calc(100dvh - 9rem));
-}
-
-.app-panel {
-  overflow: hidden;
-  border-radius: var(--radius-panel);
-}
-
-.app-panel--preview > .card,
-.app-panel--controls > :first-child {
-  background: var(--color-paper);
-}
-
-.app-control-header,
-.app-stage-header {
-  min-height: 4.25rem;
-}
-
-.app-runtime-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  color: var(--color-ink-2);
-}
-
-.app-archive-card {
-  overflow: hidden;
-  border-radius: var(--radius-card);
-  box-shadow: none;
-  transition: border-color var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out), transform var(--dur-short) var(--ease-out);
-}
-
-.app-archive-card:hover {
-  border-color: var(--color-ink);
-  background: var(--color-paper-2);
-  transform: translateY(-2px);
-}
-
-.app-archive-card img,
-.app-archive-card video {
-  transition: transform var(--dur-medium) var(--ease-out);
-}
-
-.app-archive-card:hover img,
-.app-archive-card:hover video {
-  transform: scale(1.02);
-}
-
-.app-archive-dialog {
-  box-shadow: 0 18px 60px color-mix(in oklch, var(--color-ink) 18%, transparent);
-}
-
-.app-settings-nav {
-  position: sticky;
-  top: 0;
-  z-index: 8;
-  background: color-mix(in oklch, var(--color-paper) 94%, transparent);
-  backdrop-filter: blur(12px);
-}
-
-.app-settings-nav a {
-  position: relative;
-  padding-bottom: 0.45rem;
-  transition: color var(--dur-short) var(--ease-out);
-}
-
-.app-settings-nav a:hover,
-.app-settings-nav a:focus-visible {
-  color: var(--color-ink);
-}
-
-.app-settings-nav a::after {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  height: 1px;
-  content: "";
-  background: var(--color-ink);
-  transform: scaleX(0);
-  transform-origin: left;
-  transition: transform var(--dur-short) var(--ease-out);
-}
-
-.app-settings-nav a:hover::after,
-.app-settings-nav a:focus-visible::after {
-  transform: scaleX(1);
-}
-
-.app-settings-savebar {
-  border-color: var(--color-rule);
-  background: color-mix(in oklch, var(--color-paper) 96%, transparent);
-  box-shadow: 0 8px 30px color-mix(in oklch, var(--color-ink) 9%, transparent);
-  backdrop-filter: blur(12px);
-}
-
-.app-footer {
-  background: var(--color-paper);
-}
-
-.app-model-picker {
-  z-index: 10;
-}
-
-.app-model-picker__menu {
-  overflow: hidden;
-  border-color: var(--color-rule);
-  background: var(--color-paper);
-  box-shadow: 0 12px 36px color-mix(in oklch, var(--color-ink) 12%, transparent);
-  animation: menu-in var(--dur-short) var(--ease-out) both;
-}
-
-.app-model-picker__trigger {
-  border-color: var(--color-rule);
-  background: var(--color-paper-2);
-}
-
-.app-model-picker__trigger:hover {
-  border-color: var(--color-ink);
-  background: var(--color-paper);
-}
-
-.app-model-picker__trigger[aria-expanded="true"] {
-  color: var(--color-ink);
-  border-color: var(--color-ink);
-  background: var(--color-paper);
-}
-
-.app-model-picker__option[aria-selected="true"] {
-  color: var(--color-ink);
-  background: var(--color-paper-2);
-}
-
-.app-model-picker__menu {
-  animation: menu-in var(--dur-short) var(--ease-out) both;
-}
-
-.app-model-picker__trigger {
-  max-width: 100%;
-}
-
 .chat-workspace {
   min-height: min(820px, calc(100dvh - 4rem));
 }
@@ -603,22 +221,28 @@ button,
 .chat-workspace .chat-panel,
 .chat-workspace aside {
   border-radius: 1.25rem;
+  background: var(--card);
   box-shadow: none;
 }
 
 .chat-workspace .chat-panel > :first-child,
 .chat-workspace aside > :first-child {
-  background: color-mix(in oklch, var(--color-paper) 92%, var(--color-paper-2));
+  background: color-mix(in oklch, var(--card) 92%, var(--muted));
+}
+
+.chat-workspace .chat-panel > form {
+  border-color: var(--border);
+  background: var(--muted);
 }
 
 .chat-composer {
-  box-shadow: 0 8px 28px color-mix(in oklch, var(--color-ink) 7%, transparent);
+  box-shadow: 0 8px 28px color-mix(in oklch, var(--foreground) 7%, transparent);
   transition: border-color var(--dur-short) var(--ease-out), box-shadow var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out);
 }
 
 .chat-composer:focus-within {
-  border-color: color-mix(in oklch, var(--color-ink) 50%, var(--color-rule));
-  box-shadow: 0 10px 34px color-mix(in oklch, var(--color-ink) 10%, transparent);
+  border-color: color-mix(in oklch, var(--foreground) 50%, var(--border));
+  box-shadow: 0 10px 34px color-mix(in oklch, var(--foreground) 10%, transparent);
 }
 
 .chat-composer__input {
@@ -629,19 +253,9 @@ button,
   width: 0.35rem;
 }
 
-.chat-composer__chat-picker .app-model-picker__trigger,
-.chat-composer__image-picker .app-model-picker__trigger {
-  letter-spacing: -0.01em;
-}
-
 .chat-composer__send:disabled {
-  color: var(--color-ink-2);
-  background: var(--color-paper-3);
-}
-
-.chat-composer__tool:focus-visible {
-  outline: 2px solid var(--color-focus);
-  outline-offset: 2px;
+  color: var(--muted-foreground);
+  background: var(--muted);
 }
 
 .chat-markdown {
@@ -705,21 +319,21 @@ button,
 .chat-markdown blockquote {
   margin: 0.75em 0;
   padding-left: 0.9rem;
-  border-left: 2px solid var(--color-rule);
-  color: var(--color-ink-2);
+  border-left: 2px solid var(--border);
+  color: var(--muted-foreground);
 }
 
 .chat-markdown a {
-  color: var(--color-accent-ink);
+  color: var(--primary);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
 .chat-markdown code:not(pre code) {
   padding: 0.12em 0.35em;
-  border: 1px solid var(--color-rule);
+  border: 1px solid var(--border);
   border-radius: 0.35rem;
-  background: var(--color-paper-2);
+  background: var(--muted);
   font-family: var(--font-label);
   font-size: 0.88em;
 }
@@ -729,9 +343,9 @@ button,
   margin: 0.8em 0;
   overflow-x: auto;
   padding: 0.8rem;
-  border: 1px solid var(--color-rule);
+  border: 1px solid var(--border);
   border-radius: 0.7rem;
-  background: var(--color-paper-2);
+  background: var(--muted);
 }
 
 .chat-markdown pre code {
@@ -742,7 +356,7 @@ button,
 
 .chat-markdown hr {
   margin: 1rem 0;
-  border-top: 1px solid var(--color-rule);
+  border-top: 1px solid var(--border);
 }
 
 .chat-markdown table {
@@ -756,138 +370,18 @@ button,
 .chat-markdown th,
 .chat-markdown td {
   padding: 0.45rem 0.6rem;
-  border: 1px solid var(--color-rule);
+  border: 1px solid var(--border);
   text-align: left;
 }
 
 .chat-markdown th {
-  background: var(--color-paper-2);
+  background: var(--muted);
   font-weight: 650;
 }
 
 .chat-markdown input[type="checkbox"] {
   margin-right: 0.45rem;
-  accent-color: var(--color-accent);
-}
-
-.field-control {
-  display: block;
-  width: 100%;
-  min-height: var(--control-min-size);
-  padding: 0.72rem 0.85rem;
-  border: 1px solid var(--color-rule);
-  border-radius: var(--radius-input);
-  color: var(--color-ink);
-  background: var(--color-paper);
-  font: inherit;
-  line-height: 1.5;
-  transition: border-color var(--dur-short) var(--ease-out), box-shadow var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out);
-}
-
-.field-control::placeholder {
-  color: var(--color-ink-2);
-  opacity: 0.75;
-}
-
-.field-control:hover:not(:disabled) {
-  border-color: color-mix(in oklch, var(--color-ink) 55%, var(--color-rule));
-}
-
-.field-control:focus-visible {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--color-accent) 18%, transparent);
-  outline: none;
-}
-
-.field-control[aria-invalid="true"] {
-  border-color: var(--color-danger);
-}
-
-textarea.field-control {
-  min-height: 7rem;
-  resize: vertical;
-}
-
-.app-progress {
-  overflow: hidden;
-  background: var(--color-paper-3);
-}
-
-.app-progress > div {
-  background: var(--color-ink);
-}
-
-.app-home {
-  min-height: 100%;
-}
-
-.app-home__copy,
-.app-home__preview {
-  animation: page-in 220ms var(--ease-out) both;
-}
-
-.app-home__preview {
-  animation-delay: 40ms;
-}
-
-.app-home__copy h1 {
-  max-width: 12ch;
-  font-size: clamp(2.9rem, 7vw, 5.25rem);
-  line-height: 0.98;
-  letter-spacing: -0.065em;
-}
-
-.app-home-preview {
-  border-color: var(--color-rule);
-  box-shadow: none;
-}
-
-.app-home-preview:hover {
-  border-color: var(--color-ink);
-}
-
-.app-home__capability {
-  transition: background-color var(--dur-short) var(--ease-out), transform var(--dur-short) var(--ease-out);
-}
-
-.app-home__capability:hover {
-  background: var(--color-paper-2);
-  transform: translateX(2px);
-}
-
-.app-home__capability > span:nth-child(2) {
-  background: var(--color-paper-2);
-  transition: background-color var(--dur-short) var(--ease-out), transform var(--dur-short) var(--ease-out);
-}
-
-.app-home__capability:hover > span:nth-child(2) {
-  background: var(--color-paper-3);
-  transform: scale(1.03);
-}
-
-.chat-workspace .chat-panel,
-.chat-workspace aside {
-  background: var(--color-paper);
-}
-
-.chat-workspace .chat-panel > :first-child,
-.chat-workspace aside > :first-child {
-  background: var(--color-paper);
-}
-
-.chat-workspace .chat-panel > form {
-  border-color: var(--color-rule);
-  background: var(--color-paper-2);
-}
-
-@keyframes page-in {
-  from { opacity: 0; transform: translateY(5px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes menu-in {
-  from { opacity: 0; transform: translateY(3px); }
-  to { opacity: 1; transform: translateY(0); }
+  accent-color: var(--primary);
 }
 
 @keyframes fade {

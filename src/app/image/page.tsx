@@ -20,7 +20,7 @@ export default async function ImagePage() {
     }));
 
   return (
-    <div className="app-page app-route--image mx-auto flex w-full max-w-[1400px] flex-col gap-6 px-4 py-7 sm:px-7 sm:py-8">
+    <div className="app-page mx-auto flex w-full max-w-[1400px] flex-col gap-6 px-4 py-7 sm:px-7 sm:py-8">
       <ImageClient models={modelResult.models} modelLoadError={modelResult.modelLoadError} />
     </div>
   );
