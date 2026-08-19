@@ -904,11 +904,6 @@ textarea.field-control {
 }
 
 @media (max-width: 639px) {
-  .app-home__copy h1 {
-    max-width: 12ch;
-    font-size: clamp(2.8rem, 14vw, 4.4rem);
-  }
-
   .chat-workspace {
     min-height: auto;
   }
