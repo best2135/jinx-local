@@ -213,15 +213,13 @@ button,
   min-height: min(820px, calc(100dvh - 4rem));
 }
 
-.chat-workspace .chat-panel,
-.chat-workspace aside {
+.chat-workspace .chat-panel {
   border-radius: 1.25rem;
   background: var(--card);
   box-shadow: none;
 }
 
-.chat-workspace .chat-panel > :first-child,
-.chat-workspace aside > :first-child {
+.chat-workspace .chat-panel > :first-child {
   background: color-mix(in oklch, var(--card) 92%, var(--muted));
 }
 
