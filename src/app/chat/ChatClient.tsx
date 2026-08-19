@@ -4,6 +4,8 @@ import { startTransition, useEffect, useRef, useState, ViewTransition } from "re
 import { createPortal } from "react-dom";
 import { ArrowUp, Loader2, Search, Sparkles, X } from "lucide-react";
 
+import { Artifact } from "@/components/chat/Artifact";
+import { ChatHeader } from "@/components/chat/ChatHeader";
 import { ChatModelPicker } from "@/components/ChatModelPicker";
 import { ChatSessionItem, type ChatSessionSummary } from "@/components/ChatSessionItem";
 import { CharacterContextPanel } from "@/components/CharacterContextPanel";
@@ -775,13 +777,10 @@ export function ChatClient({
   // two placements is ever active at a time, so the ids here never collide.
   const sessionsPanel = (
       <div aria-labelledby="chat-sessions-heading" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div className="flex items-center justify-between border-b px-4 py-3.5">
-          <div>
-            <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Conversations</p>
-            <h2 id="chat-sessions-heading" className="mt-1 font-display text-base font-semibold tracking-[-0.02em]">
-              Your conversations
-            </h2>
-          </div>
+        <div className="flex items-center justify-between border-b px-4 py-3">
+          <h2 id="chat-sessions-heading" className="font-display text-base font-semibold tracking-[-0.02em]">
+            Conversations
+          </h2>
           <Button
             type="button"
             variant="outline"
@@ -892,9 +891,9 @@ export function ChatClient({
               );
             })}
         </div>
-        <div className="border-t px-4 py-3.5">
+        <div className="border-t px-4 py-3">
           <div className="flex items-center gap-3">
-            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[12px] border bg-muted text-foreground">
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
               <Logomark size={17} />
             </span>
             <div className="min-w-0">
@@ -918,41 +917,14 @@ export function ChatClient({
             {sessionsPanel}
           </aside>
         )}
-        <div className="chat-panel relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card text-card-foreground ring-1 ring-foreground/10">
-        <div className="flex min-w-0 items-center justify-between gap-4 border-b px-4 py-3 sm:px-5">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[14px] border bg-muted text-foreground">
-              <Logomark size={20} />
-            </span>
-            <div className="min-w-0">
-              <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">conversation</p>
-              <h2 className="truncate font-display text-lg font-semibold tracking-[-0.03em]">{safeAssistantName}</h2>
-              <p className="truncate text-xs text-muted-foreground">{backend ? `via ${backend}` : safeAssistantTagline}</p>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {backend && (
-              <span title={backend} className="hidden max-w-36 truncate rounded-full bg-muted px-2.5 py-1 font-mono text-xs text-muted-foreground sm:block">
-                via {backend}
-              </span>
-            )}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              aria-expanded={contextOpen}
-              aria-controls="character-context-panel"
-              onClick={() => openContext()}
-              className="gap-1.5"
-            >
-              <Sparkles className="size-3.5" />
-              <span>context</span>
-              {contextCount > 0 && (
-                <Badge className="h-4 min-w-4 justify-center px-1 text-[10px]">{contextCount}</Badge>
-              )}
-            </Button>
-          </div>
-        </div>
+        <div className="chat-panel relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <ChatHeader
+          assistantName={safeAssistantName}
+          backend={backend}
+          contextOpen={contextOpen}
+          contextCount={contextCount}
+          onOpenContext={() => openContext()}
+        />
 
         <div
           ref={listRef}
@@ -960,8 +932,9 @@ export function ChatClient({
           aria-label="Conversation"
           aria-live="polite"
           aria-busy={conversationLoading || pending}
-          className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6"
+          className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6"
         >
+          <div className="mx-auto w-full max-w-[56rem] space-y-5">
           {sessionsLoading && !activeSessionId && (
             <p role="status" className="flex h-full items-center justify-center text-sm text-muted-foreground">
               loading chats…
@@ -977,7 +950,7 @@ export function ChatClient({
           {messages.length === 0 && !pending && !sessionsLoading && !conversationLoading && !sessionsError && !error && (
             <div className="flex min-h-full flex-col items-center justify-center gap-5 px-6 py-8 text-center">
               <div className="relative">
-                <span className="grid h-16 w-16 place-items-center rounded-[22px] bg-primary text-primary-foreground shadow-[0_10px_30px_oklch(0%_0_0_/_0.12)]">
+                <span className="grid h-16 w-16 place-items-center rounded-3xl bg-primary text-primary-foreground shadow-[0_10px_30px_oklch(0%_0_0_/_0.12)]">
                   <Logomark size={29} />
                 </span>
                 <Badge className="absolute -top-2 -right-2 rounded-full border-2 border-background px-2 py-1 font-mono text-[9px] uppercase tracking-[0.18em]">
@@ -1013,44 +986,40 @@ export function ChatClient({
             <ViewTransition key={m.id} enter="fade-in" default="none">
               <div className={m.role === "user" ? "group flex justify-end" : "group flex items-start gap-2.5"}>
                 {m.role === "assistant" && (
-                  <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-[11px] border bg-muted text-foreground">
+                  <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
                     <Logomark size={15} />
                   </span>
                 )}
-                <div className="max-w-[88%] space-y-1.5">
+                <div className="max-w-[42rem] space-y-1.5">
                   <span className="block font-mono text-xs text-muted-foreground">
                     {m.role === "user" ? userName : safeAssistantName} · {m.time}
                   </span>
                   {m.text && (
                     <div
                       className={cn(
-                        "rounded-2xl px-4 py-3 text-[15px] leading-relaxed text-pretty break-words",
+                        "text-[15px] leading-relaxed text-pretty break-words",
                         m.role === "user"
-                          ? "rounded-tr-sm bg-primary text-primary-foreground"
-                          : "rounded-tl-sm border bg-muted font-reply",
+                          ? "rounded-2xl rounded-tr-sm bg-muted px-4 py-3 text-foreground"
+                          : "font-reply",
                       )}
                     >
                       <MarkdownMessage>{m.text}</MarkdownMessage>
                     </div>
                   )}
                   {m.attachment && (
-                    <figure className="max-w-[34rem] overflow-hidden rounded-2xl rounded-tl-sm border bg-muted">
-                      {/* eslint-disable-next-line @next/next/no-img-element -- archive files and local base64 results are already optimized assets */}
-                      <img
-                        src={
-                          m.attachment.image_base64
-                            ? `data:image/png;base64,${m.attachment.image_base64}`
-                            : `/api/archive/${encodeURIComponent(m.attachment.generation_id)}/file`
-                        }
-                        alt={m.attachment.prompt}
-                        loading="lazy"
-                        className="block max-h-[30rem] w-full object-cover"
-                      />
-                      <figcaption className="space-y-1 border-t px-3.5 py-2.5">
-                        <p className="font-mono text-xs text-muted-foreground">scene · {m.attachment.model}</p>
-                        <p className="text-xs leading-relaxed text-muted-foreground">{m.attachment.prompt}</p>
-                      </figcaption>
-                    </figure>
+                    <Artifact
+                      kind="image"
+                      src={
+                        m.attachment.image_base64
+                          ? `data:image/png;base64,${m.attachment.image_base64}`
+                          : `/api/archive/${encodeURIComponent(m.attachment.generation_id)}/file`
+                      }
+                      alt={m.attachment.prompt}
+                      model={m.attachment.model}
+                      time={m.time}
+                      prompt={m.attachment.prompt}
+                      generationId={m.attachment.generation_id}
+                    />
                   )}
                   {m.imageError && <p className="text-xs leading-relaxed text-destructive">{m.imageError}</p>}
                   <div className="flex min-h-5 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
@@ -1082,12 +1051,12 @@ export function ChatClient({
 
           {pending && (
             <div className="flex items-start gap-2.5">
-              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[11px] border bg-muted text-foreground">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
                 <Logomark size={15} />
               </span>
-              <div className="max-w-[88%] space-y-1.5">
+              <div className="max-w-[42rem] space-y-1.5">
                 <span className="block font-mono text-xs text-muted-foreground">{safeAssistantName}</span>
-                <p className="rounded-2xl rounded-tl-sm border bg-muted px-4 py-3 text-[15px] text-muted-foreground font-reply">
+                <p className="text-[15px] text-muted-foreground font-reply">
                   <span className="sr-only">{safeAssistantName} is typing</span>
                   <span aria-hidden className="inline-flex gap-1">
                     <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground [animation-delay:0ms]" />
@@ -1098,6 +1067,7 @@ export function ChatClient({
               </div>
             </div>
           )}
+          </div>
         </div>
 
         {error && (
@@ -1106,10 +1076,11 @@ export function ChatClient({
           </p>
         )}
 
+        <div className="mx-auto w-full max-w-[56rem] px-4 pb-2.5 sm:px-6 sm:pb-4">
         <form
           name="chat-composer"
           aria-label="Send a message"
-          className="chat-composer m-2.5 flex min-w-0 flex-col gap-1.5 rounded-[1.45rem] border bg-muted p-2.5 sm:m-4 sm:p-3"
+          className="chat-composer flex min-w-0 flex-col gap-1.5 rounded-2xl border bg-muted p-2.5 sm:p-3"
           onSubmit={(e) => {
             e.preventDefault();
             void send(draft);
@@ -1132,7 +1103,7 @@ export function ChatClient({
             rows={1}
             placeholder="Message Jinx…"
             autoComplete="off"
-            className="chat-composer__input min-h-20 max-h-40 w-full min-w-0 resize-y rounded-[1.05rem] border-transparent bg-transparent px-3 py-2.5 text-[15px] leading-6 shadow-none focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2"
+            className="chat-composer__input min-h-14 max-h-40 w-full min-w-0 resize-y rounded-xl border-transparent bg-transparent px-3 py-2.5 text-[15px] leading-6 shadow-none focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2"
           />
           <div className="flex min-w-0 items-center justify-between gap-2 px-1 pb-0.5">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -1164,7 +1135,7 @@ export function ChatClient({
                 <span className="sr-only">{visualsEnabled ? "Disable roleplay visuals" : "Enable roleplay visuals"}</span>
               </Button>
               {visualsEnabled && (
-                <div className="min-w-0 max-w-[13rem]">
+                <div className="min-w-0 max-w-[11rem]">
                   <ModelPicker
                     kind="image"
                     models={initialImageModels}
@@ -1180,7 +1151,7 @@ export function ChatClient({
               )}
             </div>
             <div className="flex min-w-0 items-center gap-1.5">
-              <div className="min-w-0 max-w-[15rem]">
+              <div className="min-w-0 max-w-[13rem]">
                 <ChatModelPicker
                   models={initialModels}
                   selectedKey={selectedModel}
@@ -1210,6 +1181,7 @@ export function ChatClient({
             </div>
           </div>
         </form>
+        </div>
 
         {contextOpen && (
           <div id="character-context-panel">

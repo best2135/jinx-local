@@ -213,21 +213,6 @@ button,
   min-height: min(820px, calc(100dvh - 4rem));
 }
 
-.chat-workspace .chat-panel {
-  border-radius: 1.25rem;
-  background: var(--card);
-  box-shadow: none;
-}
-
-.chat-workspace .chat-panel > :first-child {
-  background: color-mix(in oklch, var(--card) 92%, var(--muted));
-}
-
-.chat-workspace .chat-panel > form {
-  border-color: var(--border);
-  background: var(--muted);
-}
-
 .chat-composer {
   box-shadow: 0 8px 28px color-mix(in oklch, var(--foreground) 7%, transparent);
   transition: border-color var(--dur-short) var(--ease-out), box-shadow var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out);
