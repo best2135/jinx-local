@@ -329,9 +329,24 @@ class ContainerInfo(BaseModel):
     status: str
 
 
+class DiskInfo(BaseModel):
+    mount: str
+    device: str
+    sources: list[str]
+    total_gb: float
+    used_gb: float
+    used_pct: int
+    read_kb_s: float
+    write_kb_s: float
+    reads_per_sec: float
+    writes_per_sec: float
+    util_pct: float
+
+
 class SystemHealthResponse(BaseModel):
     gpu: list[GpuInfo]
     containers: list[ContainerInfo]
+    disk: list[DiskInfo]
 
 
 @app.on_event("startup")
@@ -1104,7 +1119,9 @@ async def system_health_route(x_internal_secret: str | None = Header(default=Non
     _require_internal_secret(x_internal_secret)
     snapshot = await asyncio.to_thread(system_health.get_health_snapshot)
     return SystemHealthResponse(
-        gpu=[GpuInfo(**g) for g in snapshot["gpu"]], containers=[ContainerInfo(**c) for c in snapshot["containers"]]
+        gpu=[GpuInfo(**g) for g in snapshot["gpu"]],
+        containers=[ContainerInfo(**c) for c in snapshot["containers"]],
+        disk=[DiskInfo(**d) for d in snapshot["disk"]],
     )
 
 

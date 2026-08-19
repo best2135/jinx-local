@@ -16,9 +16,24 @@ interface ContainerInfo {
   status: "healthy" | "down";
 }
 
+interface DiskInfo {
+  mount: string;
+  device: string;
+  sources: string[];
+  total_gb: number;
+  used_gb: number;
+  used_pct: number;
+  read_kb_s: number;
+  write_kb_s: number;
+  reads_per_sec: number;
+  writes_per_sec: number;
+  util_pct: number;
+}
+
 interface SystemHealth {
   gpu: GpuInfo[];
   containers: ContainerInfo[];
+  disk: DiskInfo[];
 }
 
 const POLL_INTERVAL_MS = 5000;
@@ -69,6 +84,11 @@ export function SystemHealthWidget() {
   const title = [
     ...health.gpu.map((g) => `${g.name}: ${g.utilization_pct}% · ${gbLabel(g.vram_used_mb, g.vram_total_mb)} · ${g.temp_c}°C`),
     ...health.containers.map((c) => `${c.name}: ${c.status}`),
+    ...health.disk.map(
+      (d) =>
+        `disk ${d.mount} (${d.sources.join("/")}, ${d.device}): ${d.used_gb.toFixed(0)}/${d.total_gb.toFixed(0)}GB ` +
+        `(${d.used_pct}%) · ${d.util_pct.toFixed(0)}% busy · r ${d.read_kb_s.toFixed(0)}KB/s · w ${d.write_kb_s.toFixed(0)}KB/s`,
+    ),
   ].join("\n");
 
   return (

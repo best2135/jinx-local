@@ -545,9 +545,24 @@ export interface ContainerInfo {
   status: "healthy" | "down";
 }
 
+export interface DiskInfo {
+  mount: string;
+  device: string;
+  sources: string[];
+  total_gb: number;
+  used_gb: number;
+  used_pct: number;
+  read_kb_s: number;
+  write_kb_s: number;
+  reads_per_sec: number;
+  writes_per_sec: number;
+  util_pct: number;
+}
+
 export interface SystemHealth {
   gpu: GpuInfo[];
   containers: ContainerInfo[];
+  disk: DiskInfo[];
 }
 
 export function getSystemHealth(): Promise<SystemHealth> {
