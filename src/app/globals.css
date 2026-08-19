@@ -186,11 +186,6 @@ button,
   background: var(--foreground);
 }
 
-:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
 .app-shell {
   isolation: isolate;
   background: var(--background);
@@ -425,5 +420,13 @@ button,
   }
   html {
     @apply font-sans;
+  }
+  /* Fallback focus ring for anything without its own themed focus treatment
+     (plain links, etc.) — sits in @layer so a component's own outline-hidden
+     or focus-visible:ring-* utilities (also layered) correctly win instead of
+     this being clobbered by the cascade the other way. */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
 }

@@ -680,6 +680,7 @@ export function ChatClient({
         imageError: typeof data.image_error === "string" ? data.image_error : undefined,
       };
       const responseModel = typeof data.model === "string" && data.model ? data.model : null;
+      const responseTitle = typeof data.title === "string" && data.title ? data.title : null;
       startTransition(() => {
         setMessages((prev) => [...prev, assistantMessage]);
         setBackend(typeof data.backend === "string" ? data.backend : null);
@@ -687,6 +688,11 @@ export function ChatClient({
           setSelectedModel(responseModel);
           setSessions((prev) =>
             prev.map((session) => (session.id === sessionId ? { ...session, model: responseModel } : session)),
+          );
+        }
+        if (responseTitle) {
+          setSessions((prev) =>
+            sortSessions(prev.map((session) => (session.id === sessionId ? { ...session, title: responseTitle } : session))),
           );
         }
       });

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { BookOpen, BrainCircuit, ExternalLink, GitBranch, Sparkles, User, X } from "lucide-react";
+import { BookOpen, Brain, ExternalLink, GitBranch, Sparkles, User, X } from "lucide-react";
 
 import { Logomark } from "@/components/Logomark";
 import { Button } from "@/components/ui/button";
@@ -40,7 +40,7 @@ interface CharacterContextPanelProps {
 const TABS: Array<{ key: ContextTab; label: string; Icon: typeof Sparkles }> = [
   { key: "overview", label: "overview", Icon: Sparkles },
   { key: "persona", label: "persona", Icon: User },
-  { key: "memory", label: "memory", Icon: BrainCircuit },
+  { key: "memory", label: "memory", Icon: Brain },
   { key: "lore", label: "lorebook", Icon: BookOpen },
 ];
 
@@ -198,7 +198,7 @@ export function CharacterContextPanel({
                 {memories.length === 0 && <p className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground">Nothing pinned yet. Save a useful detail from a reply.</p>}
                 {memories.map((memory) => (
                   <div key={memory} className="group flex items-start gap-3 rounded-xl border bg-muted p-3">
-                    <span className="mt-0.5 text-primary"><BrainCircuit className="size-4" /></span>
+                    <span className="mt-0.5 text-primary"><Brain className="size-4" /></span>
                     <p className="min-w-0 flex-1 text-sm leading-relaxed">{memory}</p>
                     <button type="button" onClick={() => onRemoveMemory(memory)} aria-label={`remove memory ${memory}`} className="shrink-0 text-muted-foreground opacity-60 transition-opacity hover:text-destructive hover:opacity-100">
                       <X className="size-4" />

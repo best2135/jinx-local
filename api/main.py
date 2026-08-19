@@ -36,7 +36,7 @@ from api import (
 )
 from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
 from api.image_models import MODEL_CHOICES
-from api.llm import _call_local, stream_local
+from api.llm import _call_local, generate_title, stream_local
 from api.providers import comfyui
 
 PAIRING_CODE_TTL_SECONDS = 300
@@ -91,6 +91,7 @@ class ChatResponse(BaseModel):
     model: str
     image: ChatImageResponse | None = None
     image_error: str | None = None
+    title: str | None = None
 
 
 class ImageRequest(BaseModel):
@@ -707,14 +708,23 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
     visible_reply = visible_reply or "I rendered the moment."
 
     backend = f"local:{chat_model}"
+    is_first_turn = not history
     await chat_store.append_turn(req.session_id, "USER", message)
     await chat_store.append_turn(req.session_id, "CHATBOT", visible_reply, image_attachment.model_dump() if image_attachment else None)
+
+    title = None
+    if is_first_turn:
+        title = await asyncio.to_thread(generate_title, message, visible_reply, chat_model)
+        if title:
+            await chat_store.update_session_metadata(req.session_id, req.user_id, title=title)
+
     return ChatResponse(
         reply=visible_reply,
         backend=backend,
         model=chat_model,
         image=image_response,
         image_error=image_error,
+        title=title,
     )
 
 
@@ -801,6 +811,7 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
 
         reply = reply or "I rendered the moment."
 
+        is_first_turn = not history
         await chat_store.append_turn(req.session_id, "USER", message)
         await chat_store.append_turn(
             req.session_id,
@@ -808,11 +819,20 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
             reply,
             image_attachment.model_dump() if image_attachment else None,
         )
+
+        title = None
+        if is_first_turn:
+            title = await asyncio.to_thread(generate_title, message, reply, chat_model)
+            if title:
+                await chat_store.update_session_metadata(req.session_id, req.user_id, title=title)
+
         done_payload = {"done": True, "reply": reply, "model": chat_model}
         if image_response is not None:
             done_payload["image"] = image_response.model_dump()
         if image_error:
             done_payload["image_error"] = image_error
+        if title:
+            done_payload["title"] = title
         yield f"data: {json.dumps(done_payload)}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

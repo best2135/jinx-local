@@ -183,6 +183,24 @@ not yet expose its own selector. Until that follow-up lands, mobile's model
 label should be treated as the Settings default, not authoritative provenance
 for the active conversation.
 
+On desktop, the session list (new/search/history) lives inside `AppRail`
+itself rather than as a separate column inside `/chat` — `AppRail.tsx` widens
+from icon-only to a full rail only while on `/chat`, and `ChatClient.tsx`
+portals its (unchanged) session-list JSX into a slot AppRail exposes via
+`ChatRailSlot.tsx`. Below `md`, `ChatClient` renders that same JSX inline
+instead, chosen by an actual `matchMedia` check rather than CSS hiding, so
+only one placement is ever mounted at a time. See `design.md`'s `/chat` page
+rule for the full mechanism.
+
+A new conversation's title is chosen by the local model, not the literal
+first message: after the first exchange, `api/llm.py`'s `generate_title`
+asks the same chat model for a short title from the opening exchange, and
+`/chat`/`/chat/stream` include it in the response (`ChatReply.title`) so
+`ChatClient.tsx` can apply it to the session list immediately rather than
+waiting on a background refresh. `db.py`'s original behavior — truncating
+the first user message to 40 chars — still runs first and stays as the
+fallback if title generation fails or the local LLM is unreachable.
+
 When the Chat composer has an installed image model, its optional `visuals`
 mode lets the local chat model render a roleplay scene through a private
 `<image_prompt>...</image_prompt>` directive. FastAPI strips that directive

@@ -172,8 +172,8 @@ export function ChatSessionItem({
               {session.snippet ? (
                 <span className="mt-0.5 line-clamp-2 block text-xs leading-4 text-muted-foreground">{session.snippet}</span>
               ) : (
-                <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground" title={session.model}>
-                  {loading ? "loading..." : session.model || relativeTime(session.updated_at)}
+                <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground">
+                  {loading ? "loading..." : relativeTime(session.updated_at)}
                 </span>
               )}
             </button>
