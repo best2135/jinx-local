@@ -133,13 +133,14 @@ export function AppRail() {
       </button>
 
       <ViewTransition default="none" enter="fade-in" exit="fade-out">
-        {isChatRoute ? (
+        {expanded && isChatRoute ? (
+          // The horizontal icon strip is sized for the widened (19rem) rail
+          // only — never render it collapsed, or four 40px icons overflow a
+          // 4.25rem rail. Collapsed-on-/chat instead falls through to the
+          // same vertical icon-only nav every other route uses below.
           <div key="chat" className="flex min-h-0 flex-1 flex-col">
             <nav
-              className={cn(
-                "flex shrink-0 items-center gap-1.5 border-b border-sidebar-border px-2 py-2.5",
-                expanded ? "justify-start" : "justify-center",
-              )}
+              className="flex shrink-0 items-center justify-start gap-1.5 border-b border-sidebar-border px-2 py-2.5"
               aria-label="Primary"
             >
               {NAV_ITEMS.map(({ href, label, Icon }) => (
@@ -153,8 +154,8 @@ export function AppRail() {
                 />
               ))}
             </nav>
-            {/* ChatClient portals its session list (new/search/history) in here on desktop, only while expanded. */}
-            {expanded && <div ref={(element) => setSlot(element)} className="flex min-h-0 flex-1 flex-col" />}
+            {/* ChatClient portals its session list (new/search/history) in here on desktop. */}
+            <div ref={(element) => setSlot(element)} className="flex min-h-0 flex-1 flex-col" />
           </div>
         ) : (
           <nav
