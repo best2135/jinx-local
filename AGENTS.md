@@ -251,12 +251,15 @@ convention to remember.
 ## Design system
 
 This project is not managed by Hallmark and must not use Hallmark instructions,
-`.hallmark` state, or a Coral theme. `design.md` and `src/app/globals.css` are
-the current UI contract.
+`.hallmark` state, or a Coral theme. `design.md`, `components.json`, and
+`src/app/globals.css` are the current UI contract. The interface is built on
+shadcn/ui (`radix-nova` style, neutral base color, lucide-react icons) —
+every interactive primitive lives in `src/components/ui/*`; don't hand-roll a
+new button/dialog/menu/etc. when a shadcn component already covers it.
 
 The interface follows a neutral, content-first local-workspace direction. Use
-white/grey surfaces in light mode, charcoal surfaces in dark mode, and a small
-blue-grey accent only for focus, links, and status copy. Do not add gradients,
+white/grey surfaces in light mode, charcoal surfaces in dark mode — shadcn's
+neutral OKLCH tokens throughout, no blue-grey accent. Do not add gradients,
 texture, colored full-bleed backgrounds, decorative offset shadows, oversized
 marketing headers inside workbenches, or page-specific CSS override stacks.
 
@@ -273,17 +276,25 @@ menus. It is a reference implementation only. Do not import its Svelte app or
 backend; Jinx stays a Next.js presentation wrapper over the local Ollama,
 ComfyUI, SQLite, archive, and pairing logic already in this repository.
 
-`src/app/globals.css` owns semantic tokens and the shared `.btn`, `.card`,
-`.field-control`, and model-picker primitives. Keep it compact. Existing API,
-chat/session, generation, archive, model-management, pairing, and local-only
-behavior are business logic and must remain unchanged during visual work.
+`src/app/globals.css` owns shadcn's semantic tokens (`--background`,
+`--foreground`, `--card`, `--primary`, `--muted`, `--border`, `--ring`, etc.,
+light in `:root` / dark in `:root[data-theme="dark"]`) plus a small set of
+bespoke layout classes with no shadcn equivalent (`.chat-workspace`,
+`.chat-panel`, `.chat-composer*`, `.chat-markdown`, `.app-shell`/`.app-frame`/
+etc.). Keep it compact — retarget new rules onto these tokens rather than
+introducing another one-off color. Existing API, chat/session, generation,
+archive, model-management, pairing, and local-only behavior are business
+logic and must remain unchanged during visual work.
 
 The shared shell keeps a compact desktop rail, a small fixed header, and the
 scrolling main region; the previous global footer is intentionally omitted so
-chat keeps its working height. `ThemeToggle.tsx` persists `data-theme` before
-first paint using the inline script in `layout.tsx`; retain
-`suppressHydrationWarning` when changing that flow. Motion is limited to short
-opacity/position transitions and must respect `prefers-reduced-motion`.
+chat keeps its working height. Dark mode is driven by a `data-theme` attribute
+on `<html>` (not shadcn's usual `next-themes` + `.dark` class convention —
+see `globals.css`'s `@custom-variant dark` line). `ThemeToggle.tsx` persists
+`data-theme` before first paint using the inline script in `layout.tsx`;
+retain `suppressHydrationWarning` when changing that flow. Motion is limited
+to short opacity/position transitions and must respect
+`prefers-reduced-motion`.
 
 Visual QA should use the cached Playwright/Chromium setup described below. Scope
 interactive selectors tightly and check keyboard focus, loading, empty, error,
