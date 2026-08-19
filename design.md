@@ -1,9 +1,10 @@
 # Jinx UI contract
 
 This repository is not managed by Hallmark and does not use a Hallmark theme.
-The visual source of truth is the token layer in `src/app/globals.css` and the
-interaction rules below. Do not reintroduce Coral, decorative theme systems, or
-one-off page styling.
+The visual source of truth is shadcn/ui (`components.json`, `src/components/ui/*`)
+plus the token layer in `src/app/globals.css` and the interaction rules below.
+Do not reintroduce Coral, decorative theme systems, hand-rolled `.btn`/`.card`/
+`.field-control`-style utility classes, or one-off page styling.
 
 ## Product direction
 
@@ -18,54 +19,178 @@ clear, make rich media expandable, preserve user edits, and provide accessible
 states for loading, error, and selection. These are principles, not a copy of
 OpenAI branding or layout.
 
-The shared shell now takes interaction cues from the current
+The shared shell takes interaction cues from the current
 [Open WebUI](https://github.com/open-webui/open-webui) project: a compact
 workspace rail, route-level content, a quiet top bar, and a joined composer.
 Open WebUI is a visual/interaction reference only; Jinx remains a Next.js
 wrapper over its own local Ollama, ComfyUI, SQLite, archive, and pairing APIs.
 
+## Component system
+
+Every interactive primitive (buttons, inputs, dialogs, menus, tabs, etc.)
+comes from shadcn/ui, generated into `src/components/ui/` and never hand-
+edited beyond what a task specifically requires. This project uses shadcn's
+`radix-nova` style with a `neutral` base color and `lucide-react` icons
+(`components.json` is the source of truth for these choices — do not run
+`shadcn init` again or change its style/baseColor without updating this file).
+Radix primitives (via the unified `radix-ui` package) sit underneath: Popover
+for the model picker, AlertDialog for confirmations, Dialog for the archive
+preview, DropdownMenu for session actions, Tabs for the character context
+panel and Accordion for settings' collapsible sections, RadioGroup for the
+pairing network choice, Command (`cmdk`) for the model picker's search list.
+
+Icons are lucide-react exclusively — no hand-drawn inline SVGs. `Logomark.tsx`
+is the one deliberate exception (the app's own mark, not a generic icon).
+
+**One documented exception**: `CharacterContextPanel.tsx`'s outer slide-in
+panel does **not** use shadcn's `Sheet`. Sheet wraps Radix Dialog, which is
+portal-rendered to `document.body`, viewport-fixed, and modal by default
+(traps focus, blocks the rest of the page). This panel is mounted inside
+`ChatClient.tsx`'s `relative` chat-panel card and is deliberately non-modal on
+desktop — `absolute inset-y-0 right-0` scoped to that card, with a dimming
+backdrop-to-close button appearing only at `lg:hidden` so the rest of the chat
+stays usable beside it on larger screens. Its internals (tabs, forms) are
+still built from shadcn primitives (`Tabs`, `Input`, `Textarea`, `Button`).
+Don't "fix" this to use Sheet — that would turn it into a full viewport-edge
+modal drawer and break the non-modal desktop behavior.
+
+**Button sizing**: a global `button, .action-target { min-width/min-height:
+2.75rem }` rule (44px) in `globals.css` sits on top of shadcn's own button
+sizes, which are natively more compact (28–36px depending on `size`). This is
+deliberate — a stated accessibility floor, not a bug — every button in the
+app renders at least 44×44px regardless of its shadcn `size` prop. Confirmed
+by measuring actual rendered button heights across the app; keep this rule
+unless a future decision explicitly changes the tap-target policy.
+
 ## Visual system
 
-- **Palette:** neutral white/grey in light mode and charcoal in dark mode. A
-  restrained blue-grey token is used only for focus rings, links, and status
-  copy. No coral, amber, neon, gradients, texture, or colored full-bleed cards.
-- **Typography:** Geist Sans for the interface, Geist Mono for compact labels,
-  and the existing narrow reply-prose exception. Use sentence case for
-  functional headings and labels.
-- **Surfaces:** one-pixel rules, 9–14px corners, and very soft elevation only
-  where a surface is actually layered. Avoid cards inside cards and decorative
-  offset shadows.
-- **Controls:** 44px minimum targets, explicit labels, clear focus, and one
-  primary action per task. Model selectors are one joined control with a
-  searchable installed-only menu; menus are portal-positioned against the
-  viewport so they cannot be clipped by a workbench card. Chat chooses an
-  automatic side while image and video prefer dropping below their trigger.
+- **Palette:** shadcn's neutral OKLCH tokens (`--background`, `--foreground`,
+  `--card`, `--popover`, `--primary`, `--secondary`, `--muted`, `--accent`,
+  `--destructive`, `--border`, `--input`, `--ring`, plus the `--sidebar-*`
+  set) — light values in `:root`, dark values in `:root[data-theme="dark"]`.
+  Use Tailwind's generated utilities (`bg-background`, `text-muted-foreground`,
+  `border-border`, `text-destructive`, etc.), never a raw `var(--...)` unless
+  writing plain CSS. No coral, amber, neon, gradients, texture, or colored
+  full-bleed cards.
+- **Dark mode:** driven by a `data-theme="light"|"dark"` attribute on
+  `<html>`, **not** shadcn's usual `next-themes` + `.dark` class convention —
+  this repo does not depend on `next-themes`. `layout.tsx`'s inline pre-paint
+  script sets the attribute before first paint (reading `localStorage`, then
+  `prefers-color-scheme`) to avoid a flash of the wrong theme;
+  `ThemeToggle.tsx` mirrors that logic at runtime. `globals.css`'s
+  `@custom-variant dark (&:is([data-theme="dark"] *));` retargets Tailwind's
+  `dark:` variant to match this attribute instead of a `.dark` class — if you
+  ever add a component whose `dark:` utilities aren't taking effect, this is
+  the line to check first.
+- **Typography:** Geist Sans for the interface, Geist Mono for compact labels
+  (`font-mono text-xs uppercase tracking-wide` is the standard "eyebrow"/
+  status-label pattern, replacing the old `.eyebrow`/`.mono-label` classes),
+  and the existing narrow reply-prose exception (`font-reply`, Inter, chat
+  markdown output only). Use sentence case for functional headings and labels.
+- **Surfaces:** shadcn's `Card` for boxed content; 12px–14px corners by
+  default (`rounded-xl`/`rounded-lg`), very soft elevation
+  (`ring-1 ring-foreground/10`) only where a surface is actually layered.
+  Avoid cards inside cards and decorative offset shadows.
+- **Controls:** 44px minimum targets (see "Button sizing" above), explicit
+  labels, clear focus, and one primary action per task. The model selector
+  (`InstalledModelPicker.tsx`) is a Popover+Command combobox — Radix handles
+  viewport collision/flip and portal rendering, so it can never be clipped by
+  a workbench card; `menuPlacement` ("above"/"below"/"auto") maps to Radix's
+  `side` prop with `avoidCollisions` left on.
 - **Motion:** short opacity/position transitions only. Every animation must
   respect `prefers-reduced-motion` and must never delay a task.
 
 ## Page rules
 
-- `/chat` is a conversation workspace: sessions on the left, messages in the
-  center, composer anchored at the bottom. The composer is a single surface;
-  model and visual controls stay inside it.
-- `/image` and `/video` use the same two-column workbench: prompt/model
-  controls on the left, a large output stage on the right. Do not add an
-  explanatory hero above the controls.
-- `/archive` is a simple media library with a responsive grid, readable
-  metadata, preview dialog, download, and delete actions.
-- `/settings` is a labeled form with anchored sections for the assistant,
-  model management, and paired devices. Keep save state visible without
-  covering the work.
-- The shared shell uses a compact desktop rail for route navigation and keeps
-  the existing horizontal links as a small-screen fallback. Do not re-add a
-  persistent footer that reduces the chat work area.
-- The homepage may explain the product briefly, but it must send users into a
-  task quickly and must not invent decorative illustrations.
+- `/chat` is a conversation workspace: on desktop (`md` and up) the session
+  list (new/search/history) lives inside the widened `AppRail`, not as a
+  column inside the page itself — matching the merged nav+history rail seen
+  in Manus/Grok/ChatGPT. `AppRail.tsx` widens from `w-[4.25rem]` (icon-only)
+  to `w-[19rem]` only while on `/chat`, showing the route icons as a compact
+  top strip and rendering `ChatClient.tsx`'s session list below them. That
+  session list is owned entirely by `ChatClient.tsx` (all its state/handlers
+  stay there); it reaches the rail via `ChatRailSlot.tsx`, a small context
+  that hands `AppRail` a DOM node to register and `ChatClient` a node to
+  `createPortal` its session-list JSX into — AppRail never owns chat-session
+  state. Below `md`, the rail is hidden entirely (as it always was) and
+  `ChatClient` renders the same session-list JSX inline instead, above the
+  chat panel, via `useMediaQuery("(min-width: 768px)")`
+  (`src/lib/use-media-query.ts`) choosing one placement or the other — never
+  both at once, which is what keeps `#chat-sessions-heading`/
+  `#conversation-search` from colliding. Messages stay in the center, composer
+  anchored at the bottom; the composer is a single surface with model and
+  visual controls inside it. The message thread keeps a custom `role="log"`
+  scroll-anchored container (no shadcn equivalent) and React's
+  `ViewTransition` for message enter animation — don't replace either.
+- `/image` is a control-panel-plus-canvas workbench, not two floating cards:
+  a narrow (~380px) borderless controls column on the left (prompt is the
+  visually dominant field; model/resolution and future generation settings —
+  seed, steps, sampler, guidance, aspect ratio — sit in a small-label
+  `grid-cols-2` cluster below it so new fields tile in without redesigning
+  the panel) separated from the canvas only by a `border-r` (desktop) or
+  `border-b` (stacked mobile), never a `Card`. The output side is a `flex-1`
+  canvas — a soft `bg-muted/40` surface with no border, no card chrome —
+  that fills the remaining width and stretches to the page's available
+  height (via `.app-page`'s existing `min-height: 100%` plus `flex-1` down
+  the tree) so it doesn't end in an empty region on tall viewports. Canvas
+  states (idle / queued / generating / error / cancelled / ready) share one
+  consistently-sized frame so switching between them doesn't jolt the
+  layout; a quiet `font-mono` "Output" label plus a small dot+text status
+  (queued/generating/ready/error) sits above the frame, sourced from
+  `useGeneration().image`'s real job status, not a synthetic label. A
+  rendered image gets an artifact-style metadata line (model · resolution ·
+  completion time) and an action row (Open / Save / Regenerate / Animate)
+  below it, all built on functionality that already existed (the same
+  data-URI download, and `generate()`/`video.setSourceImage` calls the page
+  already made) — don't wire an action that has no real handler behind it.
+  Do not add an explanatory hero above the controls. `/video` still uses the
+  prior two-`Card` workbench layout — this pattern hasn't been extended
+  there yet.
+- `/archive` is a simple media library with a responsive grid of `Card`s, a
+  `Dialog`-based preview, download, and delete actions.
+- `/settings` is a labeled form with anchored `Card` sections for the
+  assistant, model management, and paired devices. Collapsible subsections
+  (advanced behavior, image/video models, revoked devices) are each an
+  independent single-item `Accordion`, not a shared mutually-exclusive group.
+  Keep save state visible without covering the work.
+- The shared shell uses a compact desktop rail (`AppRail.tsx`) for route
+  navigation and keeps the existing horizontal `HeaderNav.tsx` links as a
+  small-screen fallback. Do not re-add a persistent footer that reduces the
+  chat work area.
+- `/` is the browser-facing marketing front door, not a workspace page — it is
+  the one route `AppChrome.tsx` renders outside the `AppRail`/`Header`
+  workspace shell entirely, under its own minimal `LandingHeader.tsx` (logo,
+  a few route links, theme toggle, one primary "Open Jinx" CTA). It may
+  explain the product briefly, but it must send users into a task quickly
+  (one strong primary CTA, not a row of equally-weighted buttons).
+  **`/` is also the one documented exception to "no gradients/full-bleed
+  color/decorative illustration"**: its hero band (`LandingHeader.tsx` +
+  `page.tsx`'s hero `<section>`) is deliberately a fixed dark band
+  (`bg-neutral-950`, literal white text/border utilities, not semantic
+  tokens) regardless of the app's own light/dark toggle, carrying
+  `ParticleField.tsx` — a small canvas pointer-reactive particle field —
+  as its background, referencing the marketing pages of LM Studio/Gemini the
+  product direction was explicitly modeled on. Below the hero, a framed
+  "window chrome" preview of the real chat UI (`AppPreviewFrame` in
+  `page.tsx`, hand-built from the same tokens/components as the real app —
+  not a screenshot, so it never risks leaking real conversation data) mirrors
+  LM Studio's screenshot-under-the-fold pattern, then the page reverts to
+  normal theme-aware surfaces for the capability list. This exception is
+  scoped to `/` only — never reuse `bg-neutral-950`/literal white utilities
+  or `ParticleField` inside any workspace page. `ParticleField` skips its
+  animation loop and renders one static frame under
+  `prefers-reduced-motion: reduce`, per the motion rule below.
 
 ## Engineering constraints
 
 The redesign is presentation-only. Preserve API routes, local-only behavior,
 model persistence, chat/session state, generation polling, archive storage,
-and pairing flows. Prefer shared tokens and existing primitives over adding a
-new UI dependency. Keep the stylesheet small and avoid page-specific override
+and pairing flows. Prefer shadcn/Radix primitives (`src/components/ui/*`)
+over hand-rolling a new interactive component — that's the whole point of
+this system now. Keep bespoke layout classes only where there's genuinely no
+shadcn equivalent (`.chat-workspace`, `.chat-panel`, `.chat-composer*`,
+`.chat-markdown`, `.app-shell`/`.app-frame`/`.app-column`/`.app-main`/
+`.app-page`) — all retargeted onto the new tokens; don't reintroduce the old
+`--color-paper`/`--color-ink`/`--color-rule`/etc. token names, which were
+fully removed. Keep the stylesheet small and avoid page-specific override
 stacks.

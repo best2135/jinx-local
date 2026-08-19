@@ -11,11 +11,25 @@ backend (`api/`) wrapping multiple local AI models behind one interface:
 chat, image generation, and video generation, plus an archive of past
 generations and a settings page for the assistant's name/system prompt.
 Fully standalone — no dependency on any sibling repo — and fully local: chat
-only ever calls a local Ollama server, image/video generation only ever
-calls a local ComfyUI instance. No cloud LLM/image APIs are called anywhere;
-there's no config path that sends a prompt off this machine. The whole stack
-(`web`, `api`, `ollama`, `comfyui`) ships as one Docker Compose bundle — see
-`compose.yaml` and "Deploy topology" below.
+only ever calls a local Ollama server, and image/video generation renders
+through a local ComfyUI instance. No cloud LLM/image APIs are called
+anywhere; there's no config path that sends a prompt off this machine. The
+whole stack (`web`, `api`, `ollama`, `comfyui`) ships as one Docker Compose
+bundle — see `compose.yaml` and "Deploy topology" below.
+
+Every image/video prompt is rewritten by the local Ollama model before it
+reaches ComfyUI — `api/prompt_enhancer.py`, called unconditionally from
+`image_models.py`/`video_models.py`'s job workers (plain `/image`, `/video`,
+`/video/chain`, the upscale re-prompt, and chat visuals' auto-written scene
+prompt all go through it). There is no setting to turn this off. It calls the
+same local Ollama server chat uses, but a pinned model (`qwen3.5:9b`,
+hardcoded as `prompt_enhancer._ENHANCER_MODEL`) rather than whatever chat
+model the user has selected — deliberately, so it doesn't drift if that
+selection changes — so the fully-local guarantee above still holds.
+`prompt_enhancer._MODEL_OVERRIDES` swaps that pinned model per *image*
+model_key for cases where the aligned default would refuse/sanitize instead
+of rewrite — currently just `wai_nsfw_illustrious`, routed to a locally
+pulled uncensored Qwen3.5 finetune instead.
 
 Which image/video *models* are available is data, not code: `api/models/image.json`
 and `api/models/video.json` (loaded by `api/model_registry.py`) list every
@@ -183,6 +197,52 @@ not yet expose its own selector. Until that follow-up lands, mobile's model
 label should be treated as the Settings default, not authoritative provenance
 for the active conversation.
 
+On desktop, the session list (new/search/history) lives inside `AppRail`
+itself rather than as a separate column inside `/chat` — `AppRail.tsx` widens
+from icon-only to a full rail only while on `/chat`, and `ChatClient.tsx`
+portals its (unchanged) session-list JSX into a slot AppRail exposes via
+`ChatRailSlot.tsx`. Below `md`, `ChatClient` renders that same JSX inline
+instead, chosen by an actual `matchMedia` check rather than CSS hiding, so
+only one placement is ever mounted at a time. See `design.md`'s `/chat` page
+rule for the full mechanism.
+
+The browser root (`/`) is a marketing landing page, not the app itself — Jinx
+is meant to feel like an app you open (chat/image/video/archive/settings),
+not a website you browse. `AppChrome.tsx` (mounted once in `layout.tsx`)
+branches on `pathname === "/"`: everywhere else renders the usual
+`AppRail`/`Header` workspace shell, but `/` instead renders under
+`LandingHeader.tsx`, a minimal marketing top bar (logo, a few route links,
+theme toggle, one primary "Open Jinx" CTA into `/chat`) with no rail, no
+`SystemHealthWidget`, no workspace chrome at all. Modeled directly on
+reference screenshots of LM Studio's and Gemini's marketing pages: the hero
+(`LandingHeader.tsx` + `page.tsx`'s hero section) is a fixed dark band
+(hardcoded `bg-neutral-950`/white text, not the app's semantic tokens, so it
+looks the same regardless of the light/dark toggle) with `ParticleField.tsx`
+— a small canvas particle field that springs away from the pointer, the
+"draggable" effect referenced from Gemini's page — as its background, and a
+hand-built "window chrome" preview of the real chat UI below the fold
+(`AppPreviewFrame` in `page.tsx`) mirrors LM Studio's product-screenshot
+placement. That preview is hand-built from the same components/tokens as the
+real app, deliberately not an actual screenshot — screenshotting the live
+dev instance would risk baking real conversation history into a public-facing
+asset. `ParticleField` reads `prefers-reduced-motion` itself and renders one
+static frame instead of animating; when changing it, note that setting
+`canvas.width`/`.height` clears the pixel buffer, and `ResizeObserver.observe()`
+fires an async initial callback that does exactly that — the reduced-motion
+path must redraw from inside `resize()` itself, not just once up front, or
+that async clear leaves the canvas permanently blank. See `design.md`'s
+homepage page rule for the full exception this carves out of the no-gradients/
+no-decorative-illustration rule (scoped to `/` only).
+
+A new conversation's title is chosen by the local model, not the literal
+first message: after the first exchange, `api/llm.py`'s `generate_title`
+asks the same chat model for a short title from the opening exchange, and
+`/chat`/`/chat/stream` include it in the response (`ChatReply.title`) so
+`ChatClient.tsx` can apply it to the session list immediately rather than
+waiting on a background refresh. `db.py`'s original behavior — truncating
+the first user message to 40 chars — still runs first and stays as the
+fallback if title generation fails or the local LLM is unreachable.
+
 When the Chat composer has an installed image model, its optional `visuals`
 mode lets the local chat model render a roleplay scene through a private
 `<image_prompt>...</image_prompt>` directive. FastAPI strips that directive
@@ -251,12 +311,15 @@ convention to remember.
 ## Design system
 
 This project is not managed by Hallmark and must not use Hallmark instructions,
-`.hallmark` state, or a Coral theme. `design.md` and `src/app/globals.css` are
-the current UI contract.
+`.hallmark` state, or a Coral theme. `design.md`, `components.json`, and
+`src/app/globals.css` are the current UI contract. The interface is built on
+shadcn/ui (`radix-nova` style, neutral base color, lucide-react icons) —
+every interactive primitive lives in `src/components/ui/*`; don't hand-roll a
+new button/dialog/menu/etc. when a shadcn component already covers it.
 
 The interface follows a neutral, content-first local-workspace direction. Use
-white/grey surfaces in light mode, charcoal surfaces in dark mode, and a small
-blue-grey accent only for focus, links, and status copy. Do not add gradients,
+white/grey surfaces in light mode, charcoal surfaces in dark mode — shadcn's
+neutral OKLCH tokens throughout, no blue-grey accent. Do not add gradients,
 texture, colored full-bleed backgrounds, decorative offset shadows, oversized
 marketing headers inside workbenches, or page-specific CSS override stacks.
 
@@ -273,17 +336,25 @@ menus. It is a reference implementation only. Do not import its Svelte app or
 backend; Jinx stays a Next.js presentation wrapper over the local Ollama,
 ComfyUI, SQLite, archive, and pairing logic already in this repository.
 
-`src/app/globals.css` owns semantic tokens and the shared `.btn`, `.card`,
-`.field-control`, and model-picker primitives. Keep it compact. Existing API,
-chat/session, generation, archive, model-management, pairing, and local-only
-behavior are business logic and must remain unchanged during visual work.
+`src/app/globals.css` owns shadcn's semantic tokens (`--background`,
+`--foreground`, `--card`, `--primary`, `--muted`, `--border`, `--ring`, etc.,
+light in `:root` / dark in `:root[data-theme="dark"]`) plus a small set of
+bespoke layout classes with no shadcn equivalent (`.chat-workspace`,
+`.chat-panel`, `.chat-composer*`, `.chat-markdown`, `.app-shell`/`.app-frame`/
+etc.). Keep it compact — retarget new rules onto these tokens rather than
+introducing another one-off color. Existing API, chat/session, generation,
+archive, model-management, pairing, and local-only behavior are business
+logic and must remain unchanged during visual work.
 
 The shared shell keeps a compact desktop rail, a small fixed header, and the
 scrolling main region; the previous global footer is intentionally omitted so
-chat keeps its working height. `ThemeToggle.tsx` persists `data-theme` before
-first paint using the inline script in `layout.tsx`; retain
-`suppressHydrationWarning` when changing that flow. Motion is limited to short
-opacity/position transitions and must respect `prefers-reduced-motion`.
+chat keeps its working height. Dark mode is driven by a `data-theme` attribute
+on `<html>` (not shadcn's usual `next-themes` + `.dark` class convention —
+see `globals.css`'s `@custom-variant dark` line). `ThemeToggle.tsx` persists
+`data-theme` before first paint using the inline script in `layout.tsx`;
+retain `suppressHydrationWarning` when changing that flow. Motion is limited
+to short opacity/position transitions and must respect
+`prefers-reduced-motion`.
 
 Visual QA should use the cached Playwright/Chromium setup described below. Scope
 interactive selectors tightly and check keyboard focus, loading, empty, error,

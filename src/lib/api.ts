@@ -72,6 +72,7 @@ export interface ChatReply {
   model?: string;
   image?: ChatImageResult | null;
   image_error?: string | null;
+  title?: string | null;
 }
 
 export interface ChatImageResult {

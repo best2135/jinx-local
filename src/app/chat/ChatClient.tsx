@@ -1,7 +1,11 @@
 "use client";
 
 import { startTransition, useEffect, useRef, useState, ViewTransition } from "react";
+import { createPortal } from "react-dom";
+import { ArrowUp, Loader2, Search, Sparkles, X } from "lucide-react";
 
+import { Artifact } from "@/components/chat/Artifact";
+import { ChatHeader } from "@/components/chat/ChatHeader";
 import { ChatModelPicker } from "@/components/ChatModelPicker";
 import { ChatSessionItem, type ChatSessionSummary } from "@/components/ChatSessionItem";
 import { CharacterContextPanel } from "@/components/CharacterContextPanel";
@@ -9,9 +13,16 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ModelPicker } from "@/components/ModelPicker";
 import { Logomark } from "@/components/Logomark";
 import { MarkdownMessage } from "@/components/MarkdownMessage";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+import { useMediaQuery } from "@/lib/use-media-query";
 import type { ChatAttachment, ModelInfo } from "@/lib/api";
 import { loadVisualPreference, saveVisualPreference } from "@/lib/chat-storage";
 import { useChatContext } from "@/app/chat/useChatContext";
+import { useChatRailSlot } from "@/components/ChatRailSlot";
 
 type InlineImageAttachment = ChatAttachment & { image_base64?: string };
 
@@ -179,6 +190,8 @@ export function ChatClient({
   const sessionSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionSearchRef = useRef("");
   const modelUpdateInFlightRef = useRef(false);
+  const { slot: railSlot } = useChatRailSlot();
+  const isDesktopRail = useMediaQuery("(min-width: 768px)");
 
   const hasInstalledImageModel = initialImageModels.some((model) => model.installed);
 
@@ -669,6 +682,7 @@ export function ChatClient({
         imageError: typeof data.image_error === "string" ? data.image_error : undefined,
       };
       const responseModel = typeof data.model === "string" && data.model ? data.model : null;
+      const responseTitle = typeof data.title === "string" && data.title ? data.title : null;
       startTransition(() => {
         setMessages((prev) => [...prev, assistantMessage]);
         setBackend(typeof data.backend === "string" ? data.backend : null);
@@ -676,6 +690,11 @@ export function ChatClient({
           setSelectedModel(responseModel);
           setSessions((prev) =>
             prev.map((session) => (session.id === sessionId ? { ...session, model: responseModel } : session)),
+          );
+        }
+        if (responseTitle) {
+          setSessions((prev) =>
+            sortSessions(prev.map((session) => (session.id === sessionId ? { ...session, title: responseTitle } : session))),
           );
         }
       });
@@ -730,7 +749,7 @@ export function ChatClient({
         prev.map((session) => (session.id === sessionId ? { ...session, model: previousModel } : session)),
       );
       const reason = updateError instanceof Error ? updateError.message : "the local API could not save it";
-      setModelError(`Couldn\u2019t change this chat\u2019s model: ${reason}. The previous model was restored.`);
+      setModelError(`Couldn’t change this chat’s model: ${reason}. The previous model was restored.`);
     } finally {
       modelUpdateInFlightRef.current = false;
       setModelUpdatePending(false);
@@ -753,363 +772,35 @@ export function ChatClient({
   const safeAssistantTagline =
     (typeof assistantTagline === "string" ? assistantTagline.trim() : "") || "a local mind with a sharp edge.";
 
-  return (
-    <div className="app-page app-route--chat chat-workspace mx-auto flex min-h-0 w-full max-w-[96rem] flex-1 flex-col gap-3 px-3 py-3 sm:px-5 sm:py-4">
-      <div className="flex min-h-0 flex-1 flex-col gap-3 lg:grid lg:grid-cols-[17rem_minmax(0,1fr)]">
-        <div className="card chat-panel relative order-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:order-none lg:col-start-2 lg:row-start-1">
-        <div className="flex min-w-0 items-center justify-between gap-4 border-b border-rule px-4 py-3 sm:px-5">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[14px] border border-accent-ink/30 bg-paper-2 text-ink">
-              <Logomark size={20} />
-            </span>
-            <div className="min-w-0">
-              <p className="eyebrow">conversation</p>
-              <h2 className="truncate font-display text-lg font-semibold tracking-[-0.03em]">{safeAssistantName}</h2>
-              <p className="truncate text-xs text-ink-2">{backend ? `via ${backend}` : safeAssistantTagline}</p>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {backend && (
-              <span title={backend} className="mono-label hidden max-w-36 truncate rounded-full bg-paper-2 px-2.5 py-1 sm:block">
-                via {backend}
-              </span>
-            )}
-            <button
-              type="button"
-              aria-expanded={contextOpen}
-              aria-controls="character-context-panel"
-              onClick={() => openContext()}
-              className="btn btn--outline btn--sm inline-flex items-center gap-1.5"
-            >
-              <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                <path d="m12 3 1.4 5.6L19 10l-5.6 1.4L12 17l-1.4-5.6L5 10l5.6-1.4L12 3Z" />
-                <path d="m19 16 .6 2.4L22 19l-2.4.6L19 22l-.6-2.4L16 19l2.4-.6L19 16Z" />
-              </svg>
-              <span>context</span>
-              {contextCount > 0 && <span className="rounded-full bg-ink px-1.5 text-[10px] text-paper">{contextCount}</span>}
-            </button>
-          </div>
-        </div>
-
-        <div
-          ref={listRef}
-          role="log"
-          aria-label="Conversation"
-          aria-live="polite"
-          aria-busy={conversationLoading || pending}
-          className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6"
-        >
-          {sessionsLoading && !activeSessionId && (
-            <p role="status" className="flex h-full items-center justify-center text-sm text-ink-2">
-              loading chats…
-            </p>
-          )}
-
-          {conversationLoading && (
-            <p role="status" className="flex h-full items-center justify-center text-sm text-ink-2">
-              loading conversation…
-            </p>
-          )}
-
-          {messages.length === 0 && !pending && !sessionsLoading && !conversationLoading && !sessionsError && !error && (
-            <div className="flex min-h-full flex-col items-center justify-center gap-5 px-6 py-8 text-center">
-              <div className="relative">
-                <span className="grid h-16 w-16 place-items-center rounded-[22px] bg-ink text-paper shadow-[0_10px_30px_oklch(0%_0_0_/_0.12)]">
-                  <Logomark size={29} />
-                </span>
-                <span className="absolute -right-2 -top-2 rounded-full border-2 border-paper bg-accent-ink px-2 py-1 font-mono text-[9px] uppercase tracking-[0.18em] text-paper">
-                  local
-                </span>
-              </div>
-              <div className="max-w-md space-y-2">
-                <p className="eyebrow">{safeAssistantName} · local conversation</p>
-                <h3 className="font-display text-2xl font-semibold tracking-[-0.045em] sm:text-3xl">Start a conversation.</h3>
-                <p className="text-sm leading-relaxed text-ink-2">
-                  {safeAssistantTagline} Give the room a question, a half-formed thought, or something you want sharpened.
-                </p>
-              </div>
-              <div className="flex max-w-2xl flex-wrap justify-center gap-2 pt-1">
-                {SUGGESTIONS.map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    disabled={sessionControlsPending || conversationLoading || !modelReady}
-                    onClick={() => void send(s)}
-                    className="btn btn--outline btn--sm"
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-              <p className="mono-label">{contextCount ? `${contextCount} context notes ready` : "nothing leaves this machine"}</p>
-            </div>
-          )}
-
-          {messages.map((m, index) => (
-            <ViewTransition key={m.id} enter="fade-in" default="none">
-              <div className={m.role === "user" ? "group flex justify-end" : "group flex items-start gap-2.5"}>
-                {m.role === "assistant" && (
-                  <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-[11px] border border-rule bg-paper-2 text-ink">
-                    <Logomark size={15} />
-                  </span>
-                )}
-                <div className="max-w-[88%] space-y-1.5">
-                  <span className="mono-label block">
-                    {m.role === "user" ? userName : safeAssistantName} · {m.time}
-                  </span>
-                  {m.text && (
-                    <div
-                      className={
-                        m.role === "user"
-                          ? "rounded-2xl rounded-tr-sm bg-ink px-4 py-3 text-[15px] leading-relaxed text-paper text-pretty break-words"
-                          : "rounded-2xl rounded-tl-sm border border-rule bg-paper-2 px-4 py-3 text-[15px] leading-relaxed text-pretty break-words font-reply"
-                      }
-                    >
-                      <MarkdownMessage>{m.text}</MarkdownMessage>
-                    </div>
-                  )}
-                  {m.attachment && (
-                    <figure className="max-w-[34rem] overflow-hidden rounded-2xl rounded-tl-sm border border-rule bg-paper-2">
-                      {/* eslint-disable-next-line @next/next/no-img-element -- archive files and local base64 results are already optimized assets */}
-                      <img
-                        src={
-                          m.attachment.image_base64
-                            ? `data:image/png;base64,${m.attachment.image_base64}`
-                            : `/api/archive/${encodeURIComponent(m.attachment.generation_id)}/file`
-                        }
-                        alt={m.attachment.prompt}
-                        loading="lazy"
-                        className="block max-h-[30rem] w-full object-cover"
-                      />
-                      <figcaption className="space-y-1 border-t border-rule px-3.5 py-2.5">
-                        <p className="mono-label">scene · {m.attachment.model}</p>
-                        <p className="text-xs leading-relaxed text-ink-2">{m.attachment.prompt}</p>
-                      </figcaption>
-                    </figure>
-                  )}
-                  {m.imageError && <p className="text-xs leading-relaxed text-accent-ink">{m.imageError}</p>}
-                  <div className="flex min-h-5 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                    {m.role === "assistant" && m.text && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          addMemory(m.text);
-                          openContext("memory");
-                        }}
-                        className="mono-label rounded px-1.5 py-1 text-ink-2 hover:bg-paper-2 hover:text-ink"
-                      >
-                        remember
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={sessionControlsPending || !activeSessionId}
-                      onClick={() => void branchFromMessage(index)}
-                      className="mono-label rounded px-1.5 py-1 text-ink-2 hover:bg-paper-2 hover:text-ink disabled:opacity-40"
-                    >
-                      {branchingMessageIndex === index ? "branching..." : "branch here"}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </ViewTransition>
-          ))}
-
-          {pending && (
-            <div className="flex items-start gap-2.5">
-              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[11px] border border-rule bg-paper-2 text-ink">
-                <Logomark size={15} />
-              </span>
-              <div className="max-w-[88%] space-y-1.5">
-                <span className="mono-label block">{safeAssistantName}</span>
-                <p className="rounded-2xl rounded-tl-sm border border-rule bg-paper-2 px-4 py-3 text-[15px] text-ink-2 font-reply">
-                  <span className="sr-only">{safeAssistantName} is typing</span>
-                  <span aria-hidden className="inline-flex gap-1">
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-2 [animation-delay:0ms]" />
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-2 [animation-delay:150ms]" />
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-2 [animation-delay:300ms]" />
-                  </span>
-                </p>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {error && (
-          <p role="alert" className="border-t border-rule px-5 py-2.5 text-sm text-accent-ink">
-            {error}
-          </p>
-        )}
-
-        <form
-          name="chat-composer"
-          aria-label="Send a message"
-          className="chat-composer m-2.5 flex min-w-0 flex-col gap-1.5 rounded-[1.45rem] border border-rule bg-paper-2 p-2.5 sm:m-4 sm:p-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void send(draft);
-          }}
-        >
-          <label htmlFor="chat-input" className="sr-only">
-            Message
-          </label>
-          <textarea
-            id="chat-input"
-            name="message"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void send(draft);
-              }
-            }}
-            rows={1}
-            placeholder="Message Jinx…"
-            autoComplete="off"
-            className="chat-composer__input min-h-20 max-h-40 w-full min-w-0 resize-y rounded-[1.05rem] border border-transparent bg-transparent px-3 py-2.5 text-[15px] leading-6 text-ink outline-none placeholder:text-ink-2 focus-visible:border-transparent focus-visible:outline-2 focus-visible:outline-accent-ink focus-visible:outline-offset-2"
-          />
-          <div className="chat-composer__toolbar flex min-w-0 items-center justify-between gap-2 px-1 pb-0.5">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <button
-                type="button"
-                aria-pressed={visualsEnabled}
-                disabled={
-                  !hasInstalledImageModel ||
-                  Boolean(imageModelsError) ||
-                  pending ||
-                  conversationLoading ||
-                  creatingSession ||
-                  deletingSessionId !== null ||
-                  branchingMessageIndex !== null
-                }
-                title={
-                  imageModelsError
-                    ? imageModelsError
-                    : hasInstalledImageModel
-                      ? "Let Jinx render a scene from the current roleplay when it helps."
-                      : "Install an image model in Settings to render scenes."
-                }
-                onClick={() => setVisualsEnabled((current) => !current)}
-                className="chat-composer__tool grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-2 transition-colors hover:bg-paper hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 aria-pressed:bg-paper aria-pressed:text-ink"
-              >
-                <svg aria-hidden width="16" height="16" viewBox="0 0 24 24" fill="none">
-                  <path d="m12 3 1.4 5.6L19 10l-5.6 1.4L12 17l-1.4-5.6L5 10l5.6-1.4L12 3Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
-                  <path d="m19 16 .6 2.4L22 19l-2.4.6L19 22l-.6-2.4L16 19l2.4-.6L19 16Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-                </svg>
-                <span className="sr-only">{visualsEnabled ? "Disable roleplay visuals" : "Enable roleplay visuals"}</span>
-              </button>
-              {visualsEnabled && (
-                <div className="chat-composer__image-picker min-w-0 max-w-[13rem]">
-                  <ModelPicker
-                    kind="image"
-                    models={initialImageModels}
-                    selectedKey={imageModel}
-                    onSelectionChange={setImageModel}
-                    loadError={imageModelsError}
-                    compact
-                  />
-                </div>
-              )}
-              {!hasInstalledImageModel && !imageModelsError && (
-                <span className="mono-label hidden max-w-40 truncate sm:inline">install an image model in Settings</span>
-              )}
-            </div>
-            <div className="flex min-w-0 items-center gap-1.5">
-              <div className="chat-composer__chat-picker min-w-0 max-w-[15rem]">
-                <ChatModelPicker
-                  models={initialModels}
-                  selectedKey={selectedModel}
-                  onSelectionChange={(model) => void changeSelectedModel(model)}
-                  helperText={
-                    activeSessionId
-                      ? "Saved with this conversation."
-                      : "Used when the first message creates this conversation."
-                  }
-                  loadError={modelsError}
-                  selectionError={modelError}
-                  updating={modelUpdatePending}
-                  compact
-                  disabled={pending || conversationLoading || creatingSession || deletingSessionId !== null || branchingMessageIndex !== null}
-                />
-              </div>
-              <button
-                type="submit"
-                aria-label={pending ? "sending" : "send"}
-                disabled={pending || composerUnavailable || !draft.trim() || !modelReady}
-                className="btn chat-composer__send h-9 w-9 shrink-0 rounded-full p-0"
-              >
-                <svg aria-hidden width="17" height="17" viewBox="0 0 24 24" fill="none">
-                  <path d="M12 18V6m0 0L7.5 10.5M12 6l4.5 4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                <span className="sr-only">{pending ? "sending…" : "send"}</span>
-              </button>
-            </div>
-          </div>
-        </form>
-
-        {contextOpen && (
-          <div id="character-context-panel">
-            <CharacterContextPanel
-              assistantName={safeAssistantName}
-              assistantTagline={safeAssistantTagline}
-              modelLabel={selectedModel}
-              activeTab={contextTab}
-              persona={persona}
-              memories={memories}
-              lore={lore}
-              branchDisabled={sessionControlsPending || conversationLoading || !activeSessionId}
-              onTabChange={setContextTab}
-              onPersonaChange={(value) => setPersona(value.slice(0, 1600))}
-              onAddMemory={addMemory}
-              onRemoveMemory={removeMemory}
-              onAddLore={addLore}
-              onRemoveLore={removeLore}
-              onBranch={() => void branchFromMessage()}
-              onClose={() => setContextOpen(false)}
-            />
-          </div>
-        )}
-        </div>
-
-        <aside
-          aria-labelledby="chat-sessions-heading"
-          className="card order-1 flex min-h-[12rem] max-h-[30vh] min-w-0 flex-col overflow-hidden lg:order-none lg:col-start-1 lg:row-start-1 lg:min-h-0 lg:max-h-none"
-        >
-        <div className="flex items-center justify-between border-b border-rule px-4 py-3.5">
-          <div>
-            <p className="eyebrow">Conversations</p>
-            <h2 id="chat-sessions-heading" className="mt-1 font-display text-base font-semibold tracking-[-0.02em]">
-              Your conversations
-            </h2>
-          </div>
-          <button
+  // Rendered inline on mobile (no desktop rail) and portaled into AppRail's
+  // chat-route slot on desktop — see the mount call below. Only one of those
+  // two placements is ever active at a time, so the ids here never collide.
+  const sessionsPanel = (
+      <div aria-labelledby="chat-sessions-heading" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="flex items-center justify-between border-b px-4 py-3">
+          <h2 id="chat-sessions-heading" className="font-display text-base font-semibold tracking-[-0.02em]">
+            Conversations
+          </h2>
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             disabled={sessionControlsPending || !canCreateDefaultSession}
             onClick={() => void newSession()}
             title={!canCreateDefaultSession ? "Install the saved default chat model in Settings first." : undefined}
-            className="btn btn--outline btn--sm"
           >
             {creatingSession ? "creating…" : "+ new"}
-          </button>
+          </Button>
         </div>
-        <div className="border-b border-rule p-2.5">
-          <div className="relative">
-            <svg
-              aria-hidden
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-2"
-            >
-              <circle cx="11" cy="11" r="6.5" stroke="currentColor" strokeWidth="1.7" />
-              <path d="m16 16 4 4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-            </svg>
-            <label htmlFor="conversation-search" className="sr-only">
-              Search conversations
-            </label>
-            <input
+        <div className="border-b p-2.5">
+          <label htmlFor="conversation-search" className="sr-only">
+            Search conversations
+          </label>
+          <InputGroup>
+            <InputGroupAddon>
+              <Search className="size-4" />
+            </InputGroupAddon>
+            <InputGroupInput
               id="conversation-search"
               type="search"
               value={sessionSearch}
@@ -1119,27 +810,23 @@ export function ChatClient({
               aria-busy={sessionsSearching}
               placeholder="Search conversations"
               onChange={(event) => changeSessionSearch(event.target.value)}
-              className="field-control h-11 w-full px-9 pr-20 text-sm [&::-webkit-search-cancel-button]:appearance-none"
+              className="h-11 [&::-webkit-search-cancel-button]:appearance-none"
             />
-            {sessionsSearching && (
-              <span
-                aria-hidden
-                className="absolute right-12 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin rounded-full border border-rule border-t-ink-2"
-              />
+            {(sessionsSearching || sessionSearch) && (
+              <InputGroupAddon align="inline-end">
+                {sessionsSearching && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
+                {sessionSearch && (
+                  <InputGroupButton
+                    size="icon-sm"
+                    onClick={() => changeSessionSearch("")}
+                    aria-label="Clear conversation search"
+                  >
+                    <X />
+                  </InputGroupButton>
+                )}
+              </InputGroupAddon>
             )}
-            {sessionSearch && (
-              <button
-                type="button"
-                onClick={() => changeSessionSearch("")}
-                className="absolute right-0 top-1/2 grid min-h-11 min-w-11 -translate-y-1/2 place-items-center rounded-md text-ink-2 hover:bg-paper-2 hover:text-ink"
-                aria-label="Clear conversation search"
-              >
-                <svg aria-hidden width="13" height="13" viewBox="0 0 24 24" fill="none">
-                  <path d="M6 6l12 12M18 6 6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                </svg>
-              </button>
-            )}
-          </div>
+          </InputGroup>
           <span className="sr-only" role="status" aria-live="polite">
             {sessionsSearching
               ? "Searching conversations"
@@ -1148,36 +835,37 @@ export function ChatClient({
                 : ""}
           </span>
           {sessionActionError && (
-            <p role="alert" className="mt-2 px-1 text-xs leading-5 text-accent-ink">
+            <p role="alert" className="mt-2 px-1 text-xs leading-5 text-destructive">
               {sessionActionError}
             </p>
           )}
         </div>
         <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
           {sessionsLoading && (
-            <p role="status" className="px-3 py-4 text-sm text-ink-2">
+            <p role="status" className="px-3 py-4 text-sm text-muted-foreground">
               loading chats…
             </p>
           )}
 
           {sessionsError && (
             <div className="flex flex-col items-start gap-3 px-3 py-4">
-              <p role="alert" className="text-sm text-accent-ink">
+              <p role="alert" className="text-sm text-destructive">
                 {sessionsError}
               </p>
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 disabled={sessionsLoading}
                 onClick={() => void refreshSessions({ showLoading: true })}
-                className="btn btn--outline btn--sm"
               >
                 try again
-              </button>
+              </Button>
             </div>
           )}
 
           {!sessionsLoading && !sessionsError && !sessionsSearching && sessions.length === 0 && (
-            <p className="px-3 py-4 text-sm text-ink-2">
+            <p className="px-3 py-4 text-sm text-muted-foreground">
               {sessionSearch.trim() ? "No conversations match that search." : "No conversations yet. Start one above."}
             </p>
           )}
@@ -1203,20 +891,325 @@ export function ChatClient({
               );
             })}
         </div>
-        <div className="border-t border-rule px-4 py-3.5">
+        <div className="border-t px-4 py-3">
           <div className="flex items-center gap-3">
-            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[12px] border border-rule bg-paper-2 text-ink">
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
               <Logomark size={17} />
             </span>
             <div className="min-w-0">
-              <p className="eyebrow">Local assistant</p>
+              <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Local assistant</p>
               <p className="truncate text-sm font-medium">{safeAssistantName}</p>
-              <p className="truncate text-xs text-ink-2">{safeAssistantTagline}</p>
+              <p className="truncate text-xs text-muted-foreground">{safeAssistantTagline}</p>
             </div>
           </div>
         </div>
-        </aside>
       </div>
+  );
+
+  return (
+    <div className="chat-workspace mx-auto flex min-h-0 w-full max-w-[96rem] flex-1 flex-col gap-3 px-3 py-3 sm:px-5 sm:py-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-3">
+        {!isDesktopRail && (
+          <aside
+            aria-labelledby="chat-sessions-heading"
+            className="flex min-h-[12rem] max-h-[30vh] min-w-0 flex-col overflow-hidden rounded-xl border bg-card text-card-foreground ring-1 ring-foreground/10"
+          >
+            {sessionsPanel}
+          </aside>
+        )}
+        <div className="chat-panel relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <ChatHeader
+          assistantName={safeAssistantName}
+          backend={backend}
+          contextOpen={contextOpen}
+          contextCount={contextCount}
+          onOpenContext={() => openContext()}
+        />
+
+        <div
+          ref={listRef}
+          role="log"
+          aria-label="Conversation"
+          aria-live="polite"
+          aria-busy={conversationLoading || pending}
+          className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6"
+        >
+          <div className="mx-auto w-full max-w-[56rem] space-y-5">
+          {sessionsLoading && !activeSessionId && (
+            <p role="status" className="flex h-full items-center justify-center text-sm text-muted-foreground">
+              loading chats…
+            </p>
+          )}
+
+          {conversationLoading && (
+            <p role="status" className="flex h-full items-center justify-center text-sm text-muted-foreground">
+              loading conversation…
+            </p>
+          )}
+
+          {messages.length === 0 && !pending && !sessionsLoading && !conversationLoading && !sessionsError && !error && (
+            <div className="flex min-h-full flex-col items-center justify-center gap-5 px-6 py-8 text-center">
+              <div className="relative">
+                <span className="grid h-16 w-16 place-items-center rounded-3xl bg-primary text-primary-foreground shadow-[0_10px_30px_oklch(0%_0_0_/_0.12)]">
+                  <Logomark size={29} />
+                </span>
+                <Badge className="absolute -top-2 -right-2 rounded-full border-2 border-background px-2 py-1 font-mono text-[9px] uppercase tracking-[0.18em]">
+                  local
+                </Badge>
+              </div>
+              <div className="max-w-md space-y-2">
+                <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">{safeAssistantName} · local conversation</p>
+                <h3 className="font-display text-2xl font-semibold tracking-[-0.045em] sm:text-3xl">Start a conversation.</h3>
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  {safeAssistantTagline} Give the room a question, a half-formed thought, or something you want sharpened.
+                </p>
+              </div>
+              <div className="flex max-w-2xl flex-wrap justify-center gap-2 pt-1">
+                {SUGGESTIONS.map((s) => (
+                  <Button
+                    key={s}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={sessionControlsPending || conversationLoading || !modelReady}
+                    onClick={() => void send(s)}
+                  >
+                    {s}
+                  </Button>
+                ))}
+              </div>
+              <p className="font-mono text-xs text-muted-foreground">{contextCount ? `${contextCount} context notes ready` : "nothing leaves this machine"}</p>
+            </div>
+          )}
+
+          {messages.map((m, index) => (
+            <ViewTransition key={m.id} enter="fade-in" default="none">
+              <div className={m.role === "user" ? "group flex justify-end" : "group flex items-start gap-2.5"}>
+                {m.role === "assistant" && (
+                  <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
+                    <Logomark size={15} />
+                  </span>
+                )}
+                <div className="max-w-[42rem] space-y-1.5">
+                  <span className="block font-mono text-xs text-muted-foreground">
+                    {m.role === "user" ? userName : safeAssistantName} · {m.time}
+                  </span>
+                  {m.text && (
+                    <div
+                      className={cn(
+                        "text-[15px] leading-relaxed text-pretty break-words",
+                        m.role === "user"
+                          ? "rounded-2xl rounded-tr-sm bg-muted px-4 py-3 text-foreground"
+                          : "font-reply",
+                      )}
+                    >
+                      <MarkdownMessage>{m.text}</MarkdownMessage>
+                    </div>
+                  )}
+                  {m.attachment && (
+                    <Artifact
+                      kind="image"
+                      src={
+                        m.attachment.image_base64
+                          ? `data:image/png;base64,${m.attachment.image_base64}`
+                          : `/api/archive/${encodeURIComponent(m.attachment.generation_id)}/file`
+                      }
+                      alt={m.attachment.prompt}
+                      model={m.attachment.model}
+                      time={m.time}
+                      prompt={m.attachment.prompt}
+                      generationId={m.attachment.generation_id}
+                    />
+                  )}
+                  {m.imageError && <p className="text-xs leading-relaxed text-destructive">{m.imageError}</p>}
+                  <div className="flex min-h-5 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                    {m.role === "assistant" && m.text && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          addMemory(m.text);
+                          openContext("memory");
+                        }}
+                        className="rounded px-1.5 py-1 font-mono text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                      >
+                        remember
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={sessionControlsPending || !activeSessionId}
+                      onClick={() => void branchFromMessage(index)}
+                      className="rounded px-1.5 py-1 font-mono text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                    >
+                      {branchingMessageIndex === index ? "branching..." : "branch here"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </ViewTransition>
+          ))}
+
+          {pending && (
+            <div className="flex items-start gap-2.5">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
+                <Logomark size={15} />
+              </span>
+              <div className="max-w-[42rem] space-y-1.5">
+                <span className="block font-mono text-xs text-muted-foreground">{safeAssistantName}</span>
+                <p className="text-[15px] text-muted-foreground font-reply">
+                  <span className="sr-only">{safeAssistantName} is typing</span>
+                  <span aria-hidden className="inline-flex gap-1">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground [animation-delay:0ms]" />
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground [animation-delay:150ms]" />
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground [animation-delay:300ms]" />
+                  </span>
+                </p>
+              </div>
+            </div>
+          )}
+          </div>
+        </div>
+
+        {error && (
+          <p role="alert" className="border-t px-5 py-2.5 text-sm text-destructive">
+            {error}
+          </p>
+        )}
+
+        <div className="mx-auto w-full max-w-[56rem] px-4 pb-2.5 sm:px-6 sm:pb-4">
+        <form
+          name="chat-composer"
+          aria-label="Send a message"
+          className="chat-composer flex min-w-0 flex-col gap-1.5 rounded-2xl border bg-muted p-2.5 sm:p-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void send(draft);
+          }}
+        >
+          <label htmlFor="chat-input" className="sr-only">
+            Message
+          </label>
+          <Textarea
+            id="chat-input"
+            name="message"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void send(draft);
+              }
+            }}
+            rows={1}
+            placeholder="Message Jinx…"
+            autoComplete="off"
+            className="chat-composer__input min-h-14 max-h-40 w-full min-w-0 resize-y rounded-xl border-transparent bg-transparent px-3 py-2.5 text-[15px] leading-6 shadow-none focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2"
+          />
+          <div className="flex min-w-0 items-center justify-between gap-2 px-1 pb-0.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-pressed={visualsEnabled}
+                disabled={
+                  !hasInstalledImageModel ||
+                  Boolean(imageModelsError) ||
+                  pending ||
+                  conversationLoading ||
+                  creatingSession ||
+                  deletingSessionId !== null ||
+                  branchingMessageIndex !== null
+                }
+                title={
+                  imageModelsError
+                    ? imageModelsError
+                    : hasInstalledImageModel
+                      ? "Let Jinx render a scene from the current roleplay when it helps."
+                      : "Install an image model in Settings to render scenes."
+                }
+                onClick={() => setVisualsEnabled((current) => !current)}
+                className={cn("shrink-0 rounded-lg text-muted-foreground", visualsEnabled && "bg-muted text-foreground")}
+              >
+                <Sparkles />
+                <span className="sr-only">{visualsEnabled ? "Disable roleplay visuals" : "Enable roleplay visuals"}</span>
+              </Button>
+              {visualsEnabled && (
+                <div className="min-w-0 max-w-[11rem]">
+                  <ModelPicker
+                    kind="image"
+                    models={initialImageModels}
+                    selectedKey={imageModel}
+                    onSelectionChange={setImageModel}
+                    loadError={imageModelsError}
+                    compact
+                  />
+                </div>
+              )}
+              {!hasInstalledImageModel && !imageModelsError && (
+                <span className="hidden max-w-40 truncate font-mono text-xs text-muted-foreground sm:inline">install an image model in Settings</span>
+              )}
+            </div>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <div className="min-w-0 max-w-[13rem]">
+                <ChatModelPicker
+                  models={initialModels}
+                  selectedKey={selectedModel}
+                  onSelectionChange={(model) => void changeSelectedModel(model)}
+                  helperText={
+                    activeSessionId
+                      ? "Saved with this conversation."
+                      : "Used when the first message creates this conversation."
+                  }
+                  loadError={modelsError}
+                  selectionError={modelError}
+                  updating={modelUpdatePending}
+                  compact
+                  disabled={pending || conversationLoading || creatingSession || deletingSessionId !== null || branchingMessageIndex !== null}
+                />
+              </div>
+              <Button
+                type="submit"
+                size="icon"
+                aria-label={pending ? "sending" : "send"}
+                disabled={pending || composerUnavailable || !draft.trim() || !modelReady}
+                className="chat-composer__send h-9 w-9 shrink-0 rounded-full"
+              >
+                <ArrowUp />
+                <span className="sr-only">{pending ? "sending…" : "send"}</span>
+              </Button>
+            </div>
+          </div>
+        </form>
+        </div>
+
+        {contextOpen && (
+          <div id="character-context-panel">
+            <CharacterContextPanel
+              assistantName={safeAssistantName}
+              assistantTagline={safeAssistantTagline}
+              modelLabel={selectedModel}
+              activeTab={contextTab}
+              persona={persona}
+              memories={memories}
+              lore={lore}
+              branchDisabled={sessionControlsPending || conversationLoading || !activeSessionId}
+              onTabChange={setContextTab}
+              onPersonaChange={(value) => setPersona(value.slice(0, 1600))}
+              onAddMemory={addMemory}
+              onRemoveMemory={removeMemory}
+              onAddLore={addLore}
+              onRemoveLore={removeLore}
+              onBranch={() => void branchFromMessage()}
+              onClose={() => setContextOpen(false)}
+            />
+          </div>
+        )}
+        </div>
+
+      </div>
+
+      {isDesktopRail && railSlot ? createPortal(sessionsPanel, railSlot) : null}
 
       <ConfirmDialog
         open={sessionToDelete !== null}

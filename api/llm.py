@@ -87,6 +87,48 @@ def _call_local(history_turns, latest_message, system_prompt, model):
     return text
 
 
+def generate_title(user_message: str, assistant_reply: str, model: str) -> str | None:
+    """Ask the local model for a short conversation title from its opening
+    exchange. Blocking — wrap in asyncio.to_thread. Returns None on any
+    failure so callers can keep whatever title already exists (db.py's
+    truncated-first-message fallback) instead of surfacing this to the user.
+    """
+    prompt = (
+        "Write a short title (3-6 words, no quotes, no trailing punctuation) "
+        "for a conversation that starts like this. Reply with only the title "
+        "and nothing else.\n\n"
+        f"User: {user_message[:500]}\n"
+        f"Assistant: {assistant_reply[:500]}"
+    )
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": False,
+        "options": {"temperature": 0.4, "num_predict": 24},
+    }
+
+    try:
+        if _supports_think(model):
+            try:
+                body = _post_local({**payload, "think": False})
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")
+                if e.code != 400 or "think" not in detail.lower():
+                    raise
+                _mark_think_unsupported(model)
+                body = _post_local(payload)
+        else:
+            body = _post_local(payload)
+    except Exception as e:
+        print(f"[llm.generate_title] local llm failed: {e}")
+        return None
+
+    text = _THINK_RE.sub("", (body.get("message") or {}).get("content") or "").strip()
+    text = text.splitlines()[0].strip() if text else ""
+    text = text.strip("\"'“”‘’ ")[:60].strip()
+    return text or None
+
+
 def stream_local(history_turns, latest_message, system_prompt, model):
     """Same call as _call_local, but yields text chunks as Ollama produces them
     instead of blocking for the full reply. Blocking generator — consume it off

@@ -1,0 +1,20 @@
+"use client";
+
+import { useEffect, useState } from "react";
+
+export function useMediaQuery(query: string) {
+  const [matches, setMatches] = useState(false);
+
+  useEffect(() => {
+    const mql = window.matchMedia(query);
+    const frame = requestAnimationFrame(() => setMatches(mql.matches));
+    const handler = (event: MediaQueryListEvent) => setMatches(event.matches);
+    mql.addEventListener("change", handler);
+    return () => {
+      cancelAnimationFrame(frame);
+      mql.removeEventListener("change", handler);
+    };
+  }, [query]);
+
+  return matches;
+}
