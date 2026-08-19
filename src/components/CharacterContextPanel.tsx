@@ -111,7 +111,7 @@ export function CharacterContextPanel({
         </div>
 
         <Tabs value={activeTab} onValueChange={(value) => onTabChange(value as ContextTab)} className="min-h-0 flex-1 gap-0">
-          <TabsList className="grid h-auto! grid-cols-4 gap-1.5 rounded-none border-b bg-transparent px-5 py-2.5">
+          <TabsList className="grid h-auto! w-full grid-cols-4 gap-1.5 rounded-none border-b bg-transparent px-5 py-2.5">
             {TABS.map(({ key, label, Icon }) => (
               <TabsTrigger
                 key={key}
