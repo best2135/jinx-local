@@ -18,7 +18,15 @@ class ImageJobTests(unittest.TestCase):
         self.original_image_dir = image_models.IMAGE_DIR
         image_models.IMAGE_DIR = Path(self.temp_dir.name) / "images"
 
+        # start_job/start_upscale_job now always run every prompt through
+        # api.prompt_enhancer.enhance_prompt (local Ollama) before ComfyUI —
+        # stub it to an identity pass-through so these job tests don't need
+        # a real Ollama server and keep asserting on the literal prompt text.
+        self._enhance_patcher = patch("api.prompt_enhancer.enhance_prompt", side_effect=lambda prompt, kind: prompt)
+        self._enhance_patcher.start()
+
     def tearDown(self):
+        self._enhance_patcher.stop()
         db._DB_FILE = self.original_db_file
         image_models.IMAGE_DIR = self.original_image_dir
         self.temp_dir.cleanup()

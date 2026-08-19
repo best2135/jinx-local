@@ -1,0 +1,38 @@
+import unittest
+from unittest.mock import patch
+
+from api import prompt_enhancer
+
+
+class EnhancePromptTests(unittest.TestCase):
+    def test_blank_prompt_is_returned_unchanged_without_calling_ollama(self):
+        with patch("api.prompt_enhancer._call_local") as mock_call:
+            self.assertEqual(prompt_enhancer.enhance_prompt("   ", "image"), "")
+            mock_call.assert_not_called()
+
+    @patch("api.prompt_enhancer._call_local", return_value="a fluffy orange cat, soft studio lighting, 85mm")
+    def test_successful_call_returns_the_rewritten_prompt(self, mock_call):
+        result = prompt_enhancer.enhance_prompt("a cat", "image")
+
+        self.assertEqual(result, "a fluffy orange cat, soft studio lighting, 85mm")
+        args, _ = mock_call.call_args
+        history, latest_message, system_prompt, model = args
+        self.assertEqual(history, [])
+        self.assertEqual(latest_message, "a cat")
+        self.assertIn("image", system_prompt)
+
+    @patch("api.prompt_enhancer._call_local", side_effect=RuntimeError("ollama unreachable"))
+    def test_ollama_failure_falls_back_to_the_raw_prompt(self, mock_call):
+        self.assertEqual(prompt_enhancer.enhance_prompt("a cat", "video"), "a cat")
+
+    @patch("api.prompt_enhancer._call_local", return_value="   ")
+    def test_blank_reply_falls_back_to_the_raw_prompt(self, mock_call):
+        self.assertEqual(prompt_enhancer.enhance_prompt("a cat", "image"), "a cat")
+
+    def test_both_kinds_have_a_system_prompt(self):
+        self.assertIn("image", prompt_enhancer._SYSTEM_PROMPTS)
+        self.assertIn("video", prompt_enhancer._SYSTEM_PROMPTS)
+
+
+if __name__ == "__main__":
+    unittest.main()

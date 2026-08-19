@@ -10,12 +10,16 @@ generation was the one synchronous request/response path left in the app,
 the asymmetry ORCHESTRATION_PLAN.md's Phase 3 calls out. There's no cloud
 fallback here either — a failure surfaces as a failed job, not a silent
 degradation.
+
+Every prompt is rewritten by the local Ollama model via api/prompt_enhancer.py
+before it reaches ComfyUI — unconditional, no opt-out. Still fully local:
+the enhancer call stays on the same on-machine Ollama server chat uses.
 """
 import json
 import random
 from pathlib import Path
 
-from api import db, job_runner, job_states
+from api import db, job_runner, job_states, prompt_enhancer
 from api.config import COMFYUI_CKPT, COMFYUI_TIMEOUT
 from api.model_registry import load_registry
 from api.providers.comfyui import ComfyUIProvider
@@ -216,12 +220,14 @@ def _run_job(
     width: int | None = None, height: int | None = None, gen_id: str | None = None, session_id: str | None = None,
 ):
     def work():
-        data, params = _comfy_generate(prompt, model_key, width, height, job_id=job_id)
+        db.update_job(job_id, status_text="enhancing prompt…")
+        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "image")[:_MAX_PROMPT_LEN]
+        data, params = _comfy_generate(enhanced_prompt, model_key, width, height, job_id=job_id)
         IMAGE_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.png"
         (IMAGE_DIR / file_name).write_bytes(data)
         db.record_generation(
-            user_id, "image", model_key, prompt, file_name, gen_id=gen_id,
+            user_id, "image", model_key, enhanced_prompt, file_name, gen_id=gen_id,
             job_id=job_id, params_json=json.dumps(params, separators=(",", ":")), session_id=session_id,
         )
         return {"result_file": file_name}
@@ -289,12 +295,14 @@ def start_upscale_job(
     job_id = db.create_job(user_id, "image", model_key)
 
     def work():
-        data, params = _upscale_comfy_generate(image_bytes, prompt, model_key, job_id=job_id)
+        db.update_job(job_id, status_text="enhancing prompt…")
+        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "image")[:_MAX_PROMPT_LEN]
+        data, params = _upscale_comfy_generate(image_bytes, enhanced_prompt, model_key, job_id=job_id)
         IMAGE_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.png"
         (IMAGE_DIR / file_name).write_bytes(data)
         db.record_generation(
-            user_id, "image", model_key, prompt or "(upscale)", file_name,
+            user_id, "image", model_key, enhanced_prompt or "(upscale)", file_name,
             job_id=job_id, parent_id=parent_id, operation="upscale_image",
             params_json=json.dumps(params, separators=(",", ":")),
         )

@@ -20,6 +20,10 @@ Model definitions are hot-swappable — see api/models/README.md and
 api/model_registry.py. Ships with one entry (standard Wan 2.2 14B, official
 Comfy-Org repackaged weights) — deliberately not a community
 "uncensored"/NSFW fine-tune.
+
+Every prompt is rewritten by the local Ollama model via api/prompt_enhancer.py
+before it reaches ComfyUI — unconditional, no opt-out. Still fully local:
+the enhancer call stays on the same on-machine Ollama server chat uses.
 """
 import json
 import math
@@ -28,7 +32,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from api import db, job_runner, job_states
+from api import db, job_runner, job_states, prompt_enhancer
 from api.model_registry import load_registry
 from api.providers.comfyui import ComfyUIProvider
 
@@ -292,12 +296,14 @@ def _run_job(
     parent_id: str | None = None, operation: str | None = None,
 ):
     def work():
-        data, params = _comfy_generate_video(prompt, model_key, start_image_bytes, job_id=job_id)
+        db.update_job(job_id, status_text="enhancing prompt…")
+        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "video")[:_MAX_PROMPT_LEN]
+        data, params = _comfy_generate_video(enhanced_prompt, model_key, start_image_bytes, job_id=job_id)
         VIDEO_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.mp4"
         (VIDEO_DIR / file_name).write_bytes(data)
         db.record_generation(
-            user_id, "video", model_key, prompt, file_name,
+            user_id, "video", model_key, enhanced_prompt, file_name,
             job_id=job_id, params_json=json.dumps(params, separators=(",", ":")),
             parent_id=parent_id, operation=operation,
         )
@@ -389,6 +395,8 @@ def _run_chain_job(
     start_image_bytes: bytes | None, t2v_key: str | None, i2v_key: str,
 ):
     def work():
+        db.update_job(job_id, status_text="enhancing prompt…", progress=0.0)
+        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "video")[:_MAX_PROMPT_LEN]
         db.update_job(job_id, status_text=f"clip 1/{num_clips}", progress=0.0)
         clips: list[bytes] = []
         clip_params: dict = {}
@@ -400,7 +408,7 @@ def _run_chain_job(
             # every clip after that (and clip 1 if a source image was given)
             # continues from a real frame via the i2v model.
             model_key = i2v_key if current_start_image is not None else t2v_key
-            data, clip_params = _comfy_generate_video(prompt, model_key, current_start_image, job_id=job_id)
+            data, clip_params = _comfy_generate_video(enhanced_prompt, model_key, current_start_image, job_id=job_id)
             clips.append(data)
             db.update_job(job_id, status_text=f"clip {min(i + 2, num_clips)}/{num_clips}", progress=(i + 1) / (num_clips + 1))
             if i < num_clips - 1:
@@ -416,7 +424,7 @@ def _run_chain_job(
         # chain job has no single "the" seed/params the way one clip does.
         params = {**clip_params, "num_clips": num_clips}
         db.record_generation(
-            user_id, "video", i2v_key, prompt, file_name,
+            user_id, "video", i2v_key, enhanced_prompt, file_name,
             job_id=job_id, params_json=json.dumps(params, separators=(",", ":")),
         )
         return {"result_file": file_name, "progress": 1.0}
