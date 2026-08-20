@@ -108,13 +108,24 @@ export function AppRail() {
       )}
       aria-label="Workspace navigation"
     >
-      <div className="flex h-14 shrink-0 items-center justify-center border-b border-sidebar-border">
+      <div
+        className={cn(
+          "flex h-14 shrink-0 items-center border-b border-sidebar-border",
+          expanded ? "justify-start px-3" : "justify-center",
+        )}
+      >
         <Link
           href="/"
           aria-label="Jinx AI home"
-          className="grid h-9 w-9 place-items-center rounded-lg text-sidebar-foreground transition-colors hover:bg-sidebar-accent"
+          className={cn(
+            "flex min-h-10 items-center rounded-lg text-sidebar-foreground transition-colors hover:bg-sidebar-accent",
+            expanded ? "gap-2 px-2" : "h-9 w-9 justify-center",
+          )}
         >
-          <Logomark size={19} />
+          <span className="grid size-8 shrink-0 place-items-center">
+            <Logomark size={expanded ? 16 : 19} />
+          </span>
+          {expanded && <span className="font-display text-[16px] font-semibold tracking-[-0.02em]">jinx ai</span>}
         </Link>
       </div>
 
