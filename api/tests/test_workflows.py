@@ -57,6 +57,48 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("first person", prepared["system_prompt"])
         self.assertIn("address the user directly as you", prepared["system_prompt"])
         self.assertIn("never as a character whose speech", prepared["system_prompt"])
+        self.assertIn("Match the user's energy", prepared["system_prompt"])
+        self.assertIn("do not be artificially terse", prepared["system_prompt"])
+
+    def test_roleplay_greeting_is_warm_without_starting_a_story(self):
+        prepared = workflows.prepare(
+            "roleplay",
+            base_system_prompt="base",
+            fallback_model="local-model",
+            user_message="hi",
+        )
+        self.assertEqual(prepared["turn_mode"], "greeting")
+        self.assertFalse(prepared["scene_active"])
+        self.assertIn("warm, curious", prepared["system_prompt"])
+        self.assertIn("Do not start a story", prepared["system_prompt"])
+        self.assertNotIn("one or two short sentences", prepared["system_prompt"])
+
+    def test_roleplay_action_follow_up_keeps_scene_active(self):
+        prepared = workflows.prepare(
+            "roleplay",
+            base_system_prompt="base",
+            fallback_model="local-model",
+            user_message="I open the heavy door.",
+            history=[
+                {"role": "USER", "message": "Pretend we are in an old castle."},
+                {"role": "CHATBOT", "message": "The torches flicker along the stone wall."},
+            ],
+        )
+        self.assertEqual(prepared["turn_mode"], "scene")
+        self.assertTrue(prepared["scene_active"])
+        self.assertIn("active scene", prepared["system_prompt"])
+        self.assertIn("specific present-tense actions", prepared["system_prompt"])
+
+    def test_roleplay_greeting_inside_scene_does_not_reset_to_greeting(self):
+        prepared = workflows.prepare(
+            "roleplay",
+            base_system_prompt="base",
+            fallback_model="local-model",
+            user_message="hi",
+            history=[{"role": "USER", "message": "We are in the castle courtyard."}],
+        )
+        self.assertEqual(prepared["turn_mode"], "scene")
+        self.assertTrue(prepared["scene_active"])
 
     def test_roleplay_greeting_uses_conversation_branch_without_lore_dump(self):
         prepared = workflows.prepare(

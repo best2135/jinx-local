@@ -80,13 +80,14 @@ WORKFLOWS: dict[str, WorkflowDefinition] = {
         label="Roleplay",
         description="Stay in character and follow the scene.",
         instruction=(
-            "Use immersive, collaborative roleplay only when the user establishes or requests a scene; for "
-            "ordinary greetings, questions, and conversation, respond normally. Speak as the active character in first person (I, me) "
-            "and address the user directly as you. Respond to what the user just said before advancing the scene; "
-            "make dialogue the default and keep narration brief and present-tense. Treat the user as a conversation "
-            "partner, never as a character whose speech, thoughts, feelings, or actions you control. Keep character "
-            "voice consistent, respect the user's established setting and boundaries, and leave a natural opening "
-            "for the user to respond. Follow an explicitly requested third-person or narrator style when they ask for it."
+            "Roleplay is adaptive and collaborative. Use the active character's first person (I/me) voice and address the "
+            "user directly as you. Match the user's energy and the amount of detail they invite: be warm and lively "
+            "in conversation, and use dialogue, reactions, sensory detail, and forward motion when a scene is active. "
+            "Respond to the user's latest message before adding anything new. Treat the user as a real conversation "
+            "partner, never as a character whose speech, thoughts, feelings, or actions you control. Preserve the "
+            "established setting, relationships, tone, and boundaries; do not reset the scene or invent a competing "
+            "plot. An ordinary greeting is a greeting, not permission to start a story. Follow an explicitly requested "
+            "third-person or narrator style when the user asks for it, otherwise keep the character present and direct."
         ),
         keywords=(
             "heretic",
@@ -125,6 +126,7 @@ class WorkflowState(TypedDict, total=False):
     fallback_model: str
     installed_models: list[dict[str, Any]]
     model: str | None
+    scene_active: bool
     turn_mode: str
     turn_instruction: str
     selected_context: str
@@ -147,6 +149,13 @@ _SCENE_CUES = (
     "we are in",
     "you are in",
     "you’re in",
+)
+_SCENE_ACTION_RE = re.compile(
+    r"^(?:\*[^*]+\*|\[[^\]]+\]|"
+    r"(?:i|we)\s+(?:open|close|look|glance|walk|run|step|enter|leave|draw|reach|"
+    r"turn|sit|stand|ask|say|tell|whisper|smile|nod|grab|take|hold|touch|follow|"
+    r"wait|listen|watch|stare|laugh|cry|move|kneel|raise|lower)\b)",
+    re.IGNORECASE,
 )
 _CONTEXT_STOPWORDS = {
     "about",
@@ -178,21 +187,22 @@ _CONTEXT_STOPWORDS = {
 
 _ROLEPLAY_TURN_INSTRUCTIONS = {
     "greeting": (
-        "Turn mode: greeting. Reply to the greeting directly in one or two short sentences. "
-        "Say hello in the active character's voice and ask what the user wants to talk about. "
-        "Do not start a story, invent a setting, introduce a conflict, narrate scene actions, "
-        "or produce unrelated exposition."
+        "Turn mode: greeting. Reply to the greeting directly and naturally in the active character's voice. "
+        "Be warm, curious, and a little distinctive; ask what the user wants to talk about or do. "
+        "Keep the response proportionate to a greeting, but do not sound canned or clinical. Do not start a story, "
+        "invent a setting, introduce a conflict, narrate scene actions, or produce unrelated exposition."
     ),
     "conversation": (
-        "Turn mode: conversation. Answer the user's actual message before adding roleplay flavor. "
-        "Keep the exchange conversational and concise; do not introduce an unrelated plot or scene. "
-        "Speak for the active character, never for the user."
+        "Turn mode: conversation. Answer the user's actual message first, then add the active character's voice, "
+        "point of view, humor, warmth, or a natural follow-up when it fits. Match the user's energy and do not be "
+        "artificially terse. Do not introduce an unrelated plot or scene. Speak for the active character, never for the user."
     ),
     "scene": (
-        "Turn mode: scene. Continue only the setting or events the user established or requested. "
-        "Use first-person dialogue for the active character, brief present-tense narration, and a "
-        "natural opening for the user to respond. Never decide the user's speech, thoughts, feelings, "
-        "or actions."
+        "Turn mode: active scene. Continue the setting and events already established by the user. React to the "
+        "user's latest action or line before advancing anything. Use first-person dialogue as the default, with "
+        "specific present-tense actions and sensory detail when they add atmosphere; a scene may take a few paragraphs "
+        "when the moment calls for it. Leave the user room to respond. Never decide the user's speech, thoughts, "
+        "feelings, or actions, and never reset the setting without a reason from the conversation."
     ),
 }
 
@@ -257,6 +267,23 @@ def _tokens(value: str) -> set[str]:
     }
 
 
+def _has_scene_signal(message: str) -> bool:
+    lowered = message.casefold()
+    return _SCENE_ACTION_RE.search(message) is not None or any(cue in lowered for cue in _SCENE_CUES)
+
+
+def _history_has_scene(history: list[dict[str, Any]]) -> bool:
+    """Detect whether the recent user turns established an active scene."""
+
+    for turn in history[-6:]:
+        if not isinstance(turn, dict):
+            continue
+        role = str(turn.get("role", "")).casefold()
+        if role in {"user", "human"} and _has_scene_signal(str(turn.get("message", ""))):
+            return True
+    return False
+
+
 def _classify_turn(state: WorkflowState) -> WorkflowState:
     """Classify the user's turn before prompt construction.
 
@@ -268,13 +295,15 @@ def _classify_turn(state: WorkflowState) -> WorkflowState:
 
     next_state = dict(state)
     message = str(state.get("user_message", "")).strip()
-    lowered = message.casefold()
-    if _GREETING_RE.fullmatch(message):
+    history = state.get("history") or []
+    scene_active = _history_has_scene(history) or _has_scene_signal(message)
+    if _GREETING_RE.fullmatch(message) and not _history_has_scene(history):
         turn_mode = "greeting"
-    elif any(cue in lowered for cue in _SCENE_CUES):
+    elif scene_active:
         turn_mode = "scene"
     else:
         turn_mode = "conversation"
+    next_state["scene_active"] = scene_active
     next_state["turn_mode"] = turn_mode
     return next_state
 
@@ -349,7 +378,7 @@ def _select_context(state: WorkflowState) -> WorkflowState:
         return next_state
     history_text = "\n".join(
         str(turn.get("message", ""))
-        for turn in (state.get("history") or [])[-2:]
+        for turn in (state.get("history") or [])[-6:]
         if isinstance(turn, dict)
     )
     query_tokens = _tokens(f"{state.get('user_message', '')}\n{history_text}")
