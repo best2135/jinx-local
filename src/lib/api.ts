@@ -145,6 +145,7 @@ export interface ChatSession {
   title: string;
   updated_at: string;
   model: string;
+  workflow: string;
   pinned: boolean;
   snippet?: string | null;
 }
@@ -155,10 +156,15 @@ export function listChatSessions(userId: string, query?: string): Promise<{ sess
   return callBackendGet<{ sessions: ChatSession[] }>(`/chat/sessions?${params.toString()}`);
 }
 
-export function createChatSession(userId: string, model?: string): Promise<{ session_id: string; model: string }> {
-  return callBackend<{ session_id: string; model: string }>("/chat/sessions", {
+export function createChatSession(
+  userId: string,
+  model?: string,
+  workflow?: string,
+): Promise<{ session_id: string; model: string; workflow: string }> {
+  return callBackend<{ session_id: string; model: string; workflow: string }>("/chat/sessions", {
     user_id: userId,
     ...(model ? { model } : {}),
+    ...(workflow ? { workflow } : {}),
   });
 }
 
@@ -172,8 +178,8 @@ export interface ChatMessage {
 export function getSessionMessages(
   sessionId: string,
   userId: string,
-): Promise<{ messages: ChatMessage[]; model: string }> {
-  return callBackendGet<{ messages: ChatMessage[]; model: string }>(
+): Promise<{ messages: ChatMessage[]; model: string; workflow?: string }> {
+  return callBackendGet<{ messages: ChatMessage[]; model: string; workflow?: string }>(
     `/chat/sessions/${sessionId}/messages?user_id=${encodeURIComponent(userId)}`,
   );
 }
@@ -182,6 +188,7 @@ export interface ChatSessionUpdate {
   model?: string;
   title?: string;
   pinned?: boolean;
+  workflow?: string;
 }
 
 export function updateChatSession(

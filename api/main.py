@@ -35,6 +35,7 @@ from api import (
     settings_store,
     system_health,
     video_models,
+    workflows,
 )
 from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
 from api.image_models import MODEL_CHOICES
@@ -205,11 +206,13 @@ class VideoChainRequest(BaseModel):
 class SessionCreateRequest(BaseModel):
     user_id: str
     model: str | None = None
+    workflow: str | None = "general"
 
 
 class SessionCreateResponse(BaseModel):
     session_id: str
     model: str
+    workflow: str = "general"
 
 
 class SessionInfo(BaseModel):
@@ -217,6 +220,7 @@ class SessionInfo(BaseModel):
     title: str
     updated_at: str
     model: str
+    workflow: str = "general"
     pinned: bool = False
     snippet: str | None = None
 
@@ -226,6 +230,7 @@ class SessionUpdateRequest(BaseModel):
     model: str | None = None
     title: str | None = None
     pinned: bool | None = None
+    workflow: str | None = None
 
 
 class SessionBranchRequest(BaseModel):
@@ -247,6 +252,7 @@ class MessageInfo(BaseModel):
 class MessagesResponse(BaseModel):
     messages: list[MessageInfo]
     model: str
+    workflow: str = "general"
 
 
 class GenerationInfo(BaseModel):
@@ -364,6 +370,55 @@ async def _resolve_installed_chat_model(tag: str) -> str:
     if canonical is None:
         raise HTTPException(status_code=400, detail=f"chat model '{candidate}' is not installed")
     return canonical
+
+
+async def _route_workflow_model(workflow: str, fallback_model: str) -> str | None:
+    """Choose a mode-specific installed tag when Ollama is reachable.
+
+    A workflow should never make a new chat impossible just because the model
+    registry is temporarily unavailable. Returning ``None`` preserves the
+    existing settings fallback and lets the normal chat error explain the
+    service problem if the model itself is not available.
+    """
+
+    if workflow == "general":
+        return None
+    try:
+        installed = await asyncio.to_thread(models_download.list_chat_models)
+    except Exception as exc:
+        print(f"[api/chat] workflow model routing skipped: {exc}")
+        return None
+    return workflows.choose_model(workflow, installed, fallback_model)
+
+
+async def _prepare_workflow_prompt(
+    session: dict,
+    settings: dict,
+    message: str,
+    context: str = "",
+) -> tuple[str, str]:
+    workflow = workflows.normalize_workflow(session.get("workflow"))
+    installed: list[dict] = []
+    if not session.get("model") and workflow != "general":
+        try:
+            installed = await asyncio.to_thread(models_download.list_chat_models)
+        except Exception as exc:
+            print(f"[api/chat] workflow model lookup skipped: {exc}")
+
+    base_prompt = settings_store.render_system_prompt(
+        settings["name"], settings["system_prompt"], context
+    )
+    prepared = await asyncio.to_thread(
+        workflows.prepare,
+        workflow,
+        base_system_prompt=base_prompt,
+        fallback_model=settings["chat_model"],
+        installed_models=installed,
+        user_message=message,
+    )
+    return str(prepared.get("system_prompt") or base_prompt), str(
+        session.get("model") or prepared.get("model") or settings["chat_model"]
+    )
 
 
 async def _select_installed_image_model(candidate: str | None) -> str | None:
@@ -519,10 +574,17 @@ async def chat_model_status(tag: str, x_internal_secret: str | None = Header(def
 @app.post("/chat/sessions", response_model=SessionCreateResponse)
 async def create_chat_session(req: SessionCreateRequest, x_internal_secret: str | None = Header(default=None)):
     _require_internal_secret(x_internal_secret)
+    try:
+        workflow = workflows.normalize_workflow(req.workflow)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    default_model = await settings_store.get_chat_model()
     model = await _resolve_installed_chat_model(req.model) if req.model is not None else None
-    session_id = await chat_store.create_session(req.user_id, model)
-    effective_model = model or await settings_store.get_chat_model()
-    return SessionCreateResponse(session_id=session_id, model=effective_model)
+    if model is None and req.model is None:
+        model = await _route_workflow_model(workflow, default_model)
+    session_id = await chat_store.create_session(req.user_id, model, workflow)
+    effective_model = model or default_model
+    return SessionCreateResponse(session_id=session_id, model=effective_model, workflow=workflow)
 
 
 @app.get("/chat/sessions", response_model=SessionListResponse)
@@ -552,7 +614,11 @@ async def get_chat_session_messages(
     messages = await chat_store.get_messages(session_id, user_id)
     if messages is None:
         raise HTTPException(status_code=404, detail="unknown session")
-    return MessagesResponse(messages=[MessageInfo(**m) for m in messages], model=session["model"])
+    return MessagesResponse(
+        messages=[MessageInfo(**m) for m in messages],
+        model=session["model"],
+        workflow=session.get("workflow") or "general",
+    )
 
 
 @app.patch("/chat/sessions/{session_id}", response_model=SessionInfo)
@@ -567,8 +633,15 @@ async def update_chat_session(
     if session is None:
         raise HTTPException(status_code=404, detail="unknown session")
 
-    if req.model is None and req.title is None and req.pinned is None:
+    if req.model is None and req.title is None and req.pinned is None and req.workflow is None:
         raise HTTPException(status_code=400, detail="at least one session field is required")
+
+    workflow = None
+    if req.workflow is not None:
+        try:
+            workflow = workflows.normalize_workflow(req.workflow)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     title = None
     if req.title is not None:
@@ -586,12 +659,13 @@ async def update_chat_session(
         if not await chat_store.update_session_model(session_id, req.user_id, model):
             raise HTTPException(status_code=404, detail="unknown session")
 
-    if title is not None or req.pinned is not None:
+    if title is not None or req.pinned is not None or workflow is not None:
         updated = await chat_store.update_session_metadata(
             session_id,
             req.user_id,
             title=title,
             pinned=req.pinned,
+            workflow=workflow,
         )
         if not updated:
             raise HTTPException(status_code=404, detail="unknown session")
@@ -688,12 +762,12 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
         chat_store.recent_turns(req.session_id),
         settings_store.get_assistant_settings(),
     )
-    system_prompt = settings_store.render_system_prompt(
-        settings["name"], settings["system_prompt"], req.context or ""
+    system_prompt, workflow_model = await _prepare_workflow_prompt(
+        session, settings, message, req.context or ""
     )
     if req.allow_image_generation:
         system_prompt = add_image_tool_instructions(system_prompt)
-    chat_model = session["model"] or settings["chat_model"]
+    chat_model = workflow_model
 
     try:
         reply = (await asyncio.to_thread(_call_local, history, message, system_prompt, chat_model)).strip()
@@ -767,12 +841,12 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
         chat_store.recent_turns(req.session_id),
         settings_store.get_assistant_settings(),
     )
-    system_prompt = settings_store.render_system_prompt(
-        settings["name"], settings["system_prompt"], req.context or ""
+    system_prompt, workflow_model = await _prepare_workflow_prompt(
+        session, settings, message, req.context or ""
     )
     if req.allow_image_generation:
         system_prompt = add_image_tool_instructions(system_prompt)
-    chat_model = session["model"] or settings["chat_model"]
+    chat_model = workflow_model
 
     async def event_stream():
         # stream_local blocks on network reads, so it runs in its own thread

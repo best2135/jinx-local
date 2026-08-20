@@ -18,6 +18,7 @@ export interface ChatSessionSummary {
   title: string;
   updated_at: string;
   model: string;
+  workflow?: string;
   pinned: boolean;
   snippet?: string | null;
 }

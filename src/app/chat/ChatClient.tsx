@@ -2,7 +2,7 @@
 
 import { startTransition, useEffect, useRef, useState, ViewTransition } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUp, Loader2, Search, Sparkles, X } from "lucide-react";
+import { ArrowUp, BookOpen, Code2, GraduationCap, Loader2, Search, Sparkles, X } from "lucide-react";
 
 import { Artifact } from "@/components/chat/Artifact";
 import { ChatHeader } from "@/components/chat/ChatHeader";
@@ -23,6 +23,11 @@ import type { ChatAttachment, ModelInfo } from "@/lib/api";
 import { loadVisualPreference, saveVisualPreference } from "@/lib/chat-storage";
 import { useChatContext } from "@/app/chat/useChatContext";
 import { useChatRailSlot } from "@/components/ChatRailSlot";
+import {
+  CHAT_WORKFLOW_PRESETS,
+  isChatWorkflowId,
+  type ChatWorkflowId,
+} from "@/lib/workflows";
 
 type InlineImageAttachment = ChatAttachment & { image_base64?: string };
 
@@ -42,11 +47,11 @@ interface SessionMessage {
   attachment?: unknown;
 }
 
-const SUGGESTIONS = [
-  "give me a blunt read on this idea",
-  "turn this into a sharper plan",
-  "stay with me while i untangle this",
-];
+const WORKFLOW_ICONS = {
+  coding: Code2,
+  roleplay: BookOpen,
+  education: GraduationCap,
+} as const;
 
 function timestamp(iso?: string) {
   return new Date(iso ?? Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -104,6 +109,7 @@ function parseSessionSummary(value: unknown): ChatSessionSummary | null {
     title: candidate.title,
     updated_at: candidate.updated_at,
     model: candidate.model,
+    workflow: isChatWorkflowId(candidate.workflow) ? candidate.workflow : "general",
     pinned: candidate.pinned === true,
     snippet: typeof candidate.snippet === "string" && candidate.snippet ? candidate.snippet : null,
   };
@@ -157,6 +163,7 @@ export function ChatClient({
   const [error, setError] = useState<string | null>(null);
   const [backend, setBackend] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState(defaultModel);
+  const [workflow, setWorkflow] = useState<ChatWorkflowId>("general");
   const [imageModel, setImageModel] = useState(defaultImageModel);
   const [visualsEnabled, setVisualsEnabled] = useState(false);
   const [visualsHydrated, setVisualsHydrated] = useState(false);
@@ -338,10 +345,14 @@ export function ChatClient({
 
       const sessionMessages = Array.isArray(data.messages) ? (data.messages as unknown as SessionMessage[]) : [];
       const detailModel = typeof data.model === "string" && data.model ? data.model : summaryModel || defaultModel;
+      const detailWorkflow = isChatWorkflowId(data.workflow) ? data.workflow : "general";
       startTransition(() => {
         setSelectedModel(detailModel);
+        setWorkflow(detailWorkflow);
         setSessions((prev) =>
-          prev.map((session) => (session.id === id ? { ...session, model: detailModel } : session)),
+          prev.map((session) =>
+            session.id === id ? { ...session, model: detailModel, workflow: detailWorkflow } : session,
+          ),
         );
         setMessages(
           sessionMessages.map((message) => ({
@@ -415,6 +426,7 @@ export function ChatClient({
       cancelConversationRequest();
       selectSession(data.session_id);
       setSelectedModel(sessionModel);
+      setWorkflow("general");
       setMessages([]);
       scrollToStart();
       setConversationLoading(false);
@@ -428,6 +440,7 @@ export function ChatClient({
             title: "New chat",
             updated_at: new Date().toISOString(),
             model: sessionModel,
+            workflow: "general",
             pinned: false,
           },
           ...prev,
@@ -435,6 +448,64 @@ export function ChatClient({
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "couldn't start a new chat");
+    } finally {
+      setCreatingSession(false);
+    }
+  }
+
+  async function selectWorkflow(nextWorkflow: Exclude<ChatWorkflowId, "general">) {
+    if (
+      pending ||
+      creatingSession ||
+      deletingSessionId !== null ||
+      modelUpdateInFlightRef.current ||
+      branchingMessageIndex !== null ||
+      !defaultModel ||
+      modelsError
+    )
+      return;
+
+    setCreatingSession(true);
+    setError(null);
+    setModelError(null);
+    try {
+      const res = await fetch("/api/chat/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workflow: nextWorkflow }),
+      });
+      const data = await readJson(res);
+      if (!res.ok) throw new Error(responseError(data, "couldn't start that workflow"));
+      if (typeof data.session_id !== "string" || !data.session_id) {
+        throw new Error("couldn't start that workflow");
+      }
+
+      const sessionModel = typeof data.model === "string" && data.model ? data.model : defaultModel;
+      cancelConversationRequest();
+      selectSession(data.session_id);
+      setSelectedModel(sessionModel);
+      setWorkflow(nextWorkflow);
+      setMessages([]);
+      scrollToStart();
+      setConversationLoading(false);
+      setBackend(null);
+      setSessionsError(null);
+      changeSessionSearch("");
+      setSessions((prev) =>
+        sortSessions([
+          {
+            id: data.session_id as string,
+            title: "New chat",
+            updated_at: new Date().toISOString(),
+            model: sessionModel,
+            workflow: nextWorkflow,
+            pinned: false,
+          },
+          ...prev,
+        ]),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "couldn't start that workflow");
     } finally {
       setCreatingSession(false);
     }
@@ -579,6 +650,7 @@ export function ChatClient({
         title: typeof data.title === "string" && data.title ? data.title : "Branched chat",
         updated_at: typeof data.updated_at === "string" ? data.updated_at : new Date().toISOString(),
         model: typeof data.model === "string" && data.model ? data.model : selectedModel,
+        workflow: isChatWorkflowId(data.workflow) ? data.workflow : workflow,
         pinned: data.pinned === true,
       };
       changeSessionSearch("");
@@ -617,7 +689,7 @@ export function ChatClient({
         const sessionRes = await fetch("/api/chat/sessions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ model: selectedModel }),
+          body: JSON.stringify({ model: selectedModel, workflow }),
         });
         const sessionData = await readJson(sessionRes);
         if (!sessionRes.ok) throw new Error(responseError(sessionData, "couldn't start a new chat"));
@@ -628,8 +700,10 @@ export function ChatClient({
         sessionId = sessionData.session_id;
         const sessionModel =
           typeof sessionData.model === "string" && sessionData.model ? sessionData.model : selectedModel;
+        const sessionWorkflow = isChatWorkflowId(sessionData.workflow) ? sessionData.workflow : workflow;
         selectSession(sessionId);
         setSelectedModel(sessionModel);
+        setWorkflow(sessionWorkflow);
         setSessionsError(null);
         changeSessionSearch("");
         setSessions((prev) =>
@@ -639,6 +713,7 @@ export function ChatClient({
               title: "New chat",
               updated_at: new Date().toISOString(),
               model: sessionModel,
+              workflow: sessionWorkflow,
               pinned: false,
             },
             ...prev,
@@ -771,6 +846,8 @@ export function ChatClient({
   const safeAssistantName = (typeof assistantName === "string" ? assistantName.trim() : "") || "Jinx";
   const safeAssistantTagline =
     (typeof assistantTagline === "string" ? assistantTagline.trim() : "") || "a local mind with a sharp edge.";
+  const activeWorkflowPreset =
+    workflow === "general" ? null : CHAT_WORKFLOW_PRESETS.find((preset) => preset.id === workflow) ?? null;
 
   // Rendered inline on mobile (no desktop rail) and portaled into AppRail's
   // chat-route slot on desktop — see the mount call below. Only one of those
@@ -947,26 +1024,47 @@ export function ChatClient({
               </div>
               <div className="max-w-md space-y-2">
                 <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">{safeAssistantName} · local conversation</p>
-                <h3 className="font-display text-2xl font-semibold tracking-[-0.045em] sm:text-3xl">Start a conversation.</h3>
+                <h3 className="font-display text-2xl font-semibold tracking-[-0.045em] sm:text-3xl">Choose a starting mode.</h3>
                 <p className="text-sm leading-relaxed text-muted-foreground">
-                  {safeAssistantTagline} Give the room a question, a half-formed thought, or something you want sharpened.
+                  {safeAssistantTagline} Pick a local workflow and Jinx will tune its guidance for the conversation.
                 </p>
+                {activeWorkflowPreset && (
+                  <Badge variant="secondary" className="mt-2">
+                    {activeWorkflowPreset.label} workflow active
+                  </Badge>
+                )}
               </div>
-              <div className="flex max-w-2xl flex-wrap justify-center gap-2 pt-1">
-                {SUGGESTIONS.map((s) => (
-                  <Button
-                    key={s}
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={sessionControlsPending || conversationLoading || !modelReady}
-                    onClick={() => void send(s)}
-                  >
-                    {s}
-                  </Button>
-                ))}
+              <div className="grid w-full max-w-3xl gap-2 pt-1 sm:grid-cols-3">
+                {CHAT_WORKFLOW_PRESETS.map((preset) => {
+                  const Icon = WORKFLOW_ICONS[preset.id];
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={workflow === preset.id}
+                      disabled={sessionControlsPending || conversationLoading || !defaultModel || Boolean(modelsError)}
+                      onClick={() => void selectWorkflow(preset.id)}
+                      className={cn(
+                        "group flex min-h-32 flex-col items-start justify-between rounded-xl border border-border bg-card p-4 text-left transition-colors",
+                        "hover:border-foreground/30 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                        workflow === preset.id && "border-primary bg-accent",
+                        "disabled:pointer-events-none disabled:opacity-50",
+                      )}
+                    >
+                      <span className="grid size-9 place-items-center rounded-lg bg-muted text-foreground transition-colors group-hover:bg-background">
+                        <Icon className="size-4" aria-hidden="true" />
+                      </span>
+                      <span className="mt-4 space-y-1">
+                        <span className="block text-sm font-semibold text-foreground">{preset.label}</span>
+                        <span className="block text-xs leading-5 text-muted-foreground">{preset.description}</span>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-              <p className="font-mono text-xs text-muted-foreground">{contextCount ? `${contextCount} context notes ready` : "nothing leaves this machine"}</p>
+              <p className="font-mono text-xs text-muted-foreground">
+                {contextCount ? `${contextCount} context notes ready` : "nothing leaves this machine"}
+              </p>
             </div>
           )}
 
