@@ -155,6 +155,7 @@ export function ChatClient({
   const [sessionSearch, setSessionSearch] = useState("");
   const [conversationLoading, setConversationLoading] = useState(false);
   const [creatingSession, setCreatingSession] = useState(false);
+  const [workflowUpdating, setWorkflowUpdating] = useState(false);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
   const [mutatingSessionId, setMutatingSessionId] = useState<string | null>(null);
   const [sessionToDelete, setSessionToDelete] = useState<ChatSessionSummary | null>(null);
@@ -197,6 +198,7 @@ export function ChatClient({
   const sessionSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionSearchRef = useRef("");
   const modelUpdateInFlightRef = useRef(false);
+  const modelOverrideRef = useRef(false);
   const { slot: railSlot } = useChatRailSlot();
   const isDesktopRail = useMediaQuery("(min-width: 768px)");
 
@@ -329,6 +331,7 @@ export function ChatClient({
     conversationAbortRef.current = controller;
 
     selectSession(id);
+    modelOverrideRef.current = false;
     setError(null);
     setModelError(null);
     setSelectedModel(summaryModel || defaultModel);
@@ -400,6 +403,7 @@ export function ChatClient({
     if (
       pending ||
       creatingSession ||
+      workflowUpdating ||
       deletingSessionId !== null ||
       modelUpdateInFlightRef.current ||
       branchingMessageIndex !== null ||
@@ -425,6 +429,7 @@ export function ChatClient({
       const sessionModel = typeof data.model === "string" && data.model ? data.model : defaultModel;
       cancelConversationRequest();
       selectSession(data.session_id);
+      modelOverrideRef.current = false;
       setSelectedModel(sessionModel);
       setWorkflow("general");
       setMessages([]);
@@ -457,57 +462,50 @@ export function ChatClient({
     if (
       pending ||
       creatingSession ||
+      workflowUpdating ||
       deletingSessionId !== null ||
       modelUpdateInFlightRef.current ||
       branchingMessageIndex !== null ||
+      conversationLoading ||
       !defaultModel ||
       modelsError
     )
       return;
 
-    setCreatingSession(true);
+    const previousWorkflow = workflow;
+    const sessionId = activeSessionRef.current;
+    setWorkflow(nextWorkflow);
     setError(null);
     setModelError(null);
+    // An unsaved chat only needs local state. Its first message will persist
+    // the workflow and let the backend route the model exactly once.
+    if (!sessionId || messages.length > 0) return;
+
+    setWorkflowUpdating(true);
     try {
-      const res = await fetch("/api/chat/sessions", {
-        method: "POST",
+      const res = await fetch(`/api/chat/sessions/${sessionId}`, {
+        method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflow: nextWorkflow }),
+        body: JSON.stringify({
+          ...(modelOverrideRef.current ? { model: selectedModel } : {}),
+          workflow: nextWorkflow,
+        }),
       });
       const data = await readJson(res);
-      if (!res.ok) throw new Error(responseError(data, "couldn't start that workflow"));
-      if (typeof data.session_id !== "string" || !data.session_id) {
-        throw new Error("couldn't start that workflow");
-      }
+      if (!res.ok) throw new Error(responseError(data, "couldn't configure that workflow"));
+      const updated = parseSessionSummary(data);
+      if (!updated) throw new Error("the configured conversation was incomplete");
 
-      const sessionModel = typeof data.model === "string" && data.model ? data.model : defaultModel;
-      cancelConversationRequest();
-      selectSession(data.session_id);
-      setSelectedModel(sessionModel);
-      setWorkflow(nextWorkflow);
-      setMessages([]);
-      scrollToStart();
-      setConversationLoading(false);
-      setBackend(null);
-      setSessionsError(null);
-      changeSessionSearch("");
-      setSessions((prev) =>
-        sortSessions([
-          {
-            id: data.session_id as string,
-            title: "New chat",
-            updated_at: new Date().toISOString(),
-            model: sessionModel,
-            workflow: nextWorkflow,
-            pinned: false,
-          },
-          ...prev,
-        ]),
+      setSelectedModel(updated.model);
+      setWorkflow(isChatWorkflowId(updated.workflow) ? updated.workflow : nextWorkflow);
+      setSessions((current) =>
+        sortSessions(current.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))),
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "couldn't start that workflow");
+      setWorkflow(previousWorkflow);
+      setError(err instanceof Error ? err.message : "couldn't configure that workflow");
     } finally {
-      setCreatingSession(false);
+      setWorkflowUpdating(false);
     }
   }
 
@@ -588,6 +586,7 @@ export function ChatClient({
       !session ||
       pending ||
       creatingSession ||
+      workflowUpdating ||
       deletingSessionId !== null ||
       branchingMessageIndex !== null ||
       modelUpdateInFlightRef.current
@@ -668,12 +667,17 @@ export function ChatClient({
     const selectedModelInstalled = initialModels.some(
       (model) => model.installed && model.key === selectedModel,
     );
+    const canRouteWorkflow =
+      workflow !== "general" &&
+      activeSessionRef.current === null &&
+      initialModels.some((model) => model.installed);
     if (
       !trimmed ||
       !selectedModel ||
-      (!modelsError && !selectedModelInstalled) ||
+      (!modelsError && !selectedModelInstalled && !canRouteWorkflow) ||
       pending ||
       creatingSession ||
+      workflowUpdating ||
       deletingSessionId !== null ||
       conversationLoading ||
       modelUpdateInFlightRef.current
@@ -689,7 +693,10 @@ export function ChatClient({
         const sessionRes = await fetch("/api/chat/sessions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ model: selectedModel, workflow }),
+          body: JSON.stringify({
+            ...(workflow === "general" || modelOverrideRef.current ? { model: selectedModel } : {}),
+            workflow,
+          }),
         });
         const sessionData = await readJson(sessionRes);
         if (!sessionRes.ok) throw new Error(responseError(sessionData, "couldn't start a new chat"));
@@ -702,6 +709,7 @@ export function ChatClient({
           typeof sessionData.model === "string" && sessionData.model ? sessionData.model : selectedModel;
         const sessionWorkflow = isChatWorkflowId(sessionData.workflow) ? sessionData.workflow : workflow;
         selectSession(sessionId);
+        modelOverrideRef.current = false;
         setSelectedModel(sessionModel);
         setWorkflow(sessionWorkflow);
         setSessionsError(null);
@@ -796,6 +804,7 @@ export function ChatClient({
     setModelError(null);
     setSelectedModel(nextModel);
 
+    modelOverrideRef.current = true;
     if (!sessionId) return;
 
     modelUpdateInFlightRef.current = true;
@@ -838,10 +847,14 @@ export function ChatClient({
     (model) => model.installed && model.key === defaultModel,
   );
   const sessionControlsPending =
-    pending || creatingSession || deletingSessionId !== null || modelUpdatePending || branchingMessageIndex !== null;
+    pending || creatingSession || workflowUpdating || deletingSessionId !== null || modelUpdatePending || branchingMessageIndex !== null;
   const composerUnavailable =
-    conversationLoading || creatingSession || deletingSessionId !== null || modelUpdatePending || branchingMessageIndex !== null;
-  const modelReady = Boolean(selectedModel) && (modelsError ? activeSessionId !== null : selectedModelInstalled);
+    conversationLoading || creatingSession || workflowUpdating || deletingSessionId !== null || modelUpdatePending || branchingMessageIndex !== null;
+  const canRouteWorkflow =
+    workflow !== "general" &&
+    activeSessionId === null &&
+    initialModels.some((model) => model.installed);
+  const modelReady = Boolean(selectedModel) && (modelsError ? activeSessionId !== null : selectedModelInstalled || canRouteWorkflow);
   const canCreateDefaultSession = Boolean(defaultModel) && !modelsError && defaultModelInstalled;
   const safeAssistantName = (typeof assistantName === "string" ? assistantName.trim() : "") || "Jinx";
   const safeAssistantTagline =
@@ -1204,6 +1217,7 @@ export function ChatClient({
                   pending ||
                   conversationLoading ||
                   creatingSession ||
+                  workflowUpdating ||
                   deletingSessionId !== null ||
                   branchingMessageIndex !== null
                 }
@@ -1251,7 +1265,7 @@ export function ChatClient({
                   selectionError={modelError}
                   updating={modelUpdatePending}
                   compact
-                  disabled={pending || conversationLoading || creatingSession || deletingSessionId !== null || branchingMessageIndex !== null}
+                  disabled={pending || conversationLoading || creatingSession || workflowUpdating || deletingSessionId !== null || branchingMessageIndex !== null}
                 />
               </div>
               <Button

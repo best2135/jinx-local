@@ -659,6 +659,19 @@ async def update_chat_session(
         if not await chat_store.update_session_model(session_id, req.user_id, model):
             raise HTTPException(status_code=404, detail="unknown session")
 
+    # Workflow cards configure an already-created blank session in place. If
+    # that session has no user turns and the caller did not explicitly choose
+    # a model, apply the same installed-model routing used at session create
+    # time. Once a conversation has started, changing its workflow must never
+    # silently replace its pinned model.
+    if workflow is not None and req.model is None:
+        messages = await chat_store.get_messages(session_id, req.user_id)
+        if messages == []:
+            routed_model = await _route_workflow_model(workflow, default_model)
+            if routed_model and routed_model != session.get("model"):
+                if not await chat_store.update_session_model(session_id, req.user_id, routed_model):
+                    raise HTTPException(status_code=404, detail="unknown session")
+
     if title is not None or req.pinned is not None or workflow is not None:
         updated = await chat_store.update_session_metadata(
             session_id,
