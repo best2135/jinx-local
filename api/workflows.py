@@ -24,6 +24,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, TypedDict
 
+from api.chat_capabilities import WORKFLOW_PREFERRED_CAPABILITIES
+
 try:  # Optional until the backend environment installs the workflow extras.
     from langchain_core.prompts import ChatPromptTemplate
 except ImportError:  # pragma: no cover - exercised only before dependency install
@@ -45,6 +47,7 @@ class WorkflowDefinition:
     description: str
     instruction: str
     keywords: tuple[str, ...]
+    preferred_capabilities: tuple[str, ...] = ()
 
 
 WORKFLOWS: dict[str, WorkflowDefinition] = {
@@ -68,16 +71,33 @@ WORKFLOWS: dict[str, WorkflowDefinition] = {
             "and ask for missing requirements only when they block a safe answer."
         ),
         keywords=("coder", "code", "codestral", "deepseek", "starcoder", "qwen2.5-coder", "qwen3-coder"),
+        preferred_capabilities=WORKFLOW_PREFERRED_CAPABILITIES["coding"],
     ),
     "roleplay": WorkflowDefinition(
         id="roleplay",
         label="Roleplay",
         description="Stay in character and follow the scene.",
         instruction=(
-            "Run an immersive, collaborative roleplay. Keep character voice consistent, respect the "
-            "user's established setting and boundaries, move the scene forward, and never narrate the user's choices."
+            "Run an immersive, collaborative roleplay. Speak as the active character in first person (I, me) "
+            "and address the user directly as you. Respond to what the user just said before advancing the scene; "
+            "make dialogue the default and keep narration brief and present-tense. Treat the user as a conversation "
+            "partner, never as a character whose speech, thoughts, feelings, or actions you control. Keep character "
+            "voice consistent, respect the user's established setting and boundaries, and leave a natural opening "
+            "for the user to respond. Follow an explicitly requested third-person or narrator style when they ask for it."
         ),
-        keywords=("roleplay", "mythomax", "dolphin", "nous", "hermes", "llama", "mistral"),
+        keywords=(
+            "heretic",
+            "uncensored",
+            "abliterated",
+            "roleplay",
+            "mythomax",
+            "dolphin",
+            "nous",
+            "hermes",
+            "llama",
+            "mistral",
+        ),
+        preferred_capabilities=WORKFLOW_PREFERRED_CAPABILITIES["roleplay"],
     ),
     "education": WorkflowDefinition(
         id="education",
@@ -88,6 +108,7 @@ WORKFLOWS: dict[str, WorkflowDefinition] = {
             "use a concrete example, and offer a short check or next exercise when it helps."
         ),
         keywords=("instruct", "qwen", "llama", "gemma", "mistral", "phi", "deepseek"),
+        preferred_capabilities=WORKFLOW_PREFERRED_CAPABILITIES["education"],
     ),
 }
 
@@ -113,15 +134,34 @@ def choose_model(workflow: str, installed_models: list[dict[str, Any]], fallback
     """Pick an installed model for a mode without overriding an explicit tag."""
 
     definition = WORKFLOWS[normalize_workflow(workflow)]
-    candidates = [
-        str(entry.get("key", "")).strip()
+    entries = [
+        (str(entry.get("key", "")).strip(), entry)
         for entry in installed_models
         if isinstance(entry, dict) and entry.get("installed") and str(entry.get("key", "")).strip()
     ]
+    candidates = [key for key, _entry in entries]
     if not candidates:
         return None
     if not definition.keywords:
         return fallback_model if fallback_model in candidates else candidates[0]
+
+    # Prefer explicit capability metadata when discovery supplied it. This
+    # makes a Heretic/open-roleplay tag win over a generic llama fallback while
+    # retaining the keyword path for older callers and test fixtures.
+    if definition.preferred_capabilities:
+        capability_ranked: list[tuple[int, str]] = []
+        for key, entry in entries:
+            raw_capabilities = entry.get("capabilities")
+            if not isinstance(raw_capabilities, (list, tuple, set)):
+                continue
+            capabilities = {str(value).casefold() for value in raw_capabilities}
+            for priority, capability in enumerate(definition.preferred_capabilities):
+                if capability.casefold() in capabilities:
+                    capability_ranked.append((len(definition.preferred_capabilities) - priority, key))
+                    break
+        if capability_ranked:
+            capability_ranked.sort(key=lambda item: (-item[0], item[1].casefold()))
+            return capability_ranked[0][1]
 
     ranked: list[tuple[int, str]] = []
     for candidate in candidates:

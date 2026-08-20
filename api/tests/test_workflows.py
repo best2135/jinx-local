@@ -31,6 +31,33 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(prepared["model"], "general-model")
         self.assertEqual(prepared["system_prompt"], "base")
 
+    def test_roleplay_prefers_open_roleplay_capability(self):
+        prepared = workflows.prepare(
+            "roleplay",
+            base_system_prompt="base",
+            fallback_model="llama3.2:1b",
+            installed_models=[
+                {"key": "llama3.2:1b", "installed": True, "capabilities": ["chat", "education"]},
+                {
+                    "key": "gemma-3-1b-it-heretic:latest",
+                    "installed": True,
+                    "capabilities": ["chat", "roleplay", "open-roleplay"],
+                },
+            ],
+        )
+        self.assertEqual(prepared["model"], "gemma-3-1b-it-heretic:latest")
+
+    def test_roleplay_prompt_uses_direct_first_person_conversation(self):
+        prepared = workflows.prepare(
+            "roleplay",
+            base_system_prompt="You are Rowan.",
+            fallback_model="local-model",
+            installed_models=[{"key": "local-model", "installed": True}],
+        )
+        self.assertIn("first person", prepared["system_prompt"])
+        self.assertIn("address the user directly as you", prepared["system_prompt"])
+        self.assertIn("never as a character whose speech", prepared["system_prompt"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,10 +8,10 @@ image/video models are Jinx-owned and static — a `"capabilities"` array on
 each api/models/image.json / video.json entry, read via model_registry.py
 (a generic JSON reader, no loader change needed). Chat models are
 Ollama-owned and discovered live via models_download.list_chat_models();
-every installed Ollama tag is implicitly CHAT-capable, since Ollama doesn't
-expose finer-grained per-model task capabilities this app uses. This module
-is the one place those two sources combine — everywhere else keeps reading
-its own source of truth.
+every installed Ollama tag is implicitly CHAT-capable. Jinx also derives
+advisory workflow labels from the tag for local routing, but those labels are
+not treated as hard provider guarantees. This module is the one place those
+two sources combine — everywhere else keeps reading its own source of truth.
 """
 from enum import StrEnum
 
