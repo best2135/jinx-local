@@ -395,6 +395,7 @@ async def _prepare_workflow_prompt(
     session: dict,
     settings: dict,
     message: str,
+    history: list[dict] | None = None,
     context: str = "",
 ) -> tuple[str, str]:
     workflow = workflows.normalize_workflow(session.get("workflow"))
@@ -405,9 +406,10 @@ async def _prepare_workflow_prompt(
         except Exception as exc:
             print(f"[api/chat] workflow model lookup skipped: {exc}")
 
-    base_prompt = settings_store.render_system_prompt(
-        settings["name"], settings["system_prompt"], context
-    )
+    # Keep context structured inside the workflow graph. Previously this was
+    # flattened into the base prompt before LangGraph saw it, which made
+    # relevance selection impossible.
+    base_prompt = settings_store.render_system_prompt(settings["name"], settings["system_prompt"])
     prepared = await asyncio.to_thread(
         workflows.prepare,
         workflow,
@@ -415,6 +417,8 @@ async def _prepare_workflow_prompt(
         fallback_model=settings["chat_model"],
         installed_models=installed,
         user_message=message,
+        history=history or [],
+        context=context,
     )
     return str(prepared.get("system_prompt") or base_prompt), str(
         session.get("model") or prepared.get("model") or settings["chat_model"]
@@ -776,7 +780,7 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
         settings_store.get_assistant_settings(),
     )
     system_prompt, workflow_model = await _prepare_workflow_prompt(
-        session, settings, message, req.context or ""
+        session, settings, message, history, req.context or ""
     )
     if req.allow_image_generation:
         system_prompt = add_image_tool_instructions(system_prompt)
@@ -855,7 +859,7 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
         settings_store.get_assistant_settings(),
     )
     system_prompt, workflow_model = await _prepare_workflow_prompt(
-        session, settings, message, req.context or ""
+        session, settings, message, history, req.context or ""
     )
     if req.allow_image_generation:
         system_prompt = add_image_tool_instructions(system_prompt)

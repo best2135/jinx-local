@@ -58,6 +58,41 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("address the user directly as you", prepared["system_prompt"])
         self.assertIn("never as a character whose speech", prepared["system_prompt"])
 
+    def test_roleplay_greeting_uses_conversation_branch_without_lore_dump(self):
+        prepared = workflows.prepare(
+            "roleplay",
+            base_system_prompt="base",
+            fallback_model="local-model",
+            user_message="hi",
+            context=(
+                "Persona\nYou are Rowan.\n\n"
+                "Lorebook\n"
+                "- Castle [castle]: ancient stone keep\n"
+                "- Space station [space]: orbital station"
+            ),
+        )
+        self.assertEqual(prepared["turn_mode"], "greeting")
+        self.assertIn("Do not start a story", prepared["system_prompt"])
+        self.assertIn("You are Rowan.", prepared["selected_context"])
+        self.assertNotIn("ancient stone keep", prepared["selected_context"])
+
+    def test_context_selection_retrieves_matching_lore(self):
+        prepared = workflows.prepare(
+            "roleplay",
+            base_system_prompt="base",
+            fallback_model="local-model",
+            user_message="Tell me about the castle.",
+            context=(
+                "Persona\nYou are Rowan.\n\n"
+                "Lorebook\n"
+                "- Castle [castle]: ancient stone keep\n"
+                "- Space station [space]: orbital station"
+            ),
+        )
+        self.assertEqual(prepared["turn_mode"], "conversation")
+        self.assertIn("ancient stone keep", prepared["selected_context"])
+        self.assertNotIn("orbital station", prepared["selected_context"])
+
 
 if __name__ == "__main__":
     unittest.main()
