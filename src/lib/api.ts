@@ -455,6 +455,8 @@ export interface AssistantSettings {
   system_prompt: string;
   hf_token: string;
   chat_model: string;
+  image_model: string;
+  video_model: string;
 }
 
 export function getAssistantSettings(): Promise<AssistantSettings> {
@@ -467,6 +469,8 @@ export async function updateAssistantSettings(
   systemPrompt: string,
   hfToken: string,
   chatModel: string,
+  imageModel = "",
+  videoModel = "",
 ): Promise<AssistantSettings> {
   const res = await fetch(`${FASTAPI_URL}/settings`, {
     method: "PUT",
@@ -480,6 +484,8 @@ export async function updateAssistantSettings(
       system_prompt: systemPrompt,
       hf_token: hfToken,
       chat_model: chatModel,
+      image_model: imageModel,
+      video_model: videoModel,
     }),
   });
   return handleResponse<AssistantSettings>(res);

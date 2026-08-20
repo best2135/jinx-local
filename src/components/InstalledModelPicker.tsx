@@ -41,7 +41,7 @@ interface InstalledModelPickerProps {
 function ManageModelsLink({ compact = false }: { compact?: boolean }) {
   return (
     <Link
-      href="/settings#models"
+      href="/settings?section=models"
       className={cn(
         "shrink-0 font-medium whitespace-nowrap underline-offset-4 hover:underline",
         compact ? "text-xs text-muted-foreground hover:text-foreground" : "text-sm text-primary",

@@ -270,6 +270,8 @@ class SettingsResponse(BaseModel):
     system_prompt: str
     hf_token: str
     chat_model: str
+    image_model: str
+    video_model: str
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -278,6 +280,8 @@ class SettingsUpdateRequest(BaseModel):
     system_prompt: str
     hf_token: str = ""
     chat_model: str = ""
+    image_model: str = ""
+    video_model: str = ""
 
 
 class PairingStartResponse(BaseModel):
@@ -646,11 +650,23 @@ async def update_settings(req: SettingsUpdateRequest, x_internal_secret: str | N
         raise HTTPException(status_code=400, detail="name can't be empty")
 
     tagline = req.tagline.strip() or settings_store.DEFAULT_TAGLINE
+    image_model = req.image_model.strip()
+    if image_model and image_model not in image_models.MODEL_CHOICES:
+        raise HTTPException(status_code=400, detail="unknown image model")
+    video_model = req.video_model.strip()
+    if video_model and video_model not in video_models.MODEL_CHOICES:
+        raise HTTPException(status_code=400, detail="unknown video model")
+
     await settings_store.set_assistant_settings(name, system_prompt, tagline)
     await settings_store.set_hf_token(req.hf_token.strip())
     chat_model = req.chat_model.strip()
     if chat_model:
         await settings_store.set_chat_model(chat_model)
+
+    await settings_store.set_generation_models(
+        image_model=image_model or None,
+        video_model=video_model or None,
+    )
 
     settings = await settings_store.get_assistant_settings()
     return SettingsResponse(**settings)

@@ -6,7 +6,9 @@ import QRCode from "qrcode";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useGeneration } from "@/components/GenerationProvider";
+import { InstalledModelPicker } from "@/components/InstalledModelPicker";
 import { ProgressBar } from "@/components/ProgressBar";
+import { SettingsSystemPanel } from "@/components/SettingsSystemPanel";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -160,16 +162,16 @@ function PairedDevicesSection() {
                 <RadioGroup
                   value={pairingNetwork}
                   onValueChange={(value) => setPairingNetwork(value as "lan" | "tailscale")}
-                  className="flex w-auto flex-row flex-wrap gap-4"
+                  className="flex w-full max-w-xl flex-col gap-2 sm:flex-row"
                   aria-label="Connection route"
                 >
-                  <label className="flex items-center gap-2 text-sm font-medium">
-                    <RadioGroupItem value="lan" />
-                    home Wi-Fi
+                  <label className="flex min-h-11 flex-1 items-center gap-2 rounded-lg border px-3 text-sm font-medium transition-colors hover:bg-muted">
+                    <RadioGroupItem value="lan" className="size-4 min-h-0 min-w-0" />
+                    <span>Home Wi-Fi</span>
                   </label>
-                  <label className="flex items-center gap-2 text-sm font-medium">
-                    <RadioGroupItem value="tailscale" />
-                    remote (Tailscale)
+                  <label className="flex min-h-11 flex-1 items-center gap-2 rounded-lg border px-3 text-sm font-medium transition-colors hover:bg-muted">
+                    <RadioGroupItem value="tailscale" className="size-4 min-h-0 min-w-0" />
+                    <span>Remote (Tailscale)</span>
                   </label>
                 </RadioGroup>
               </fieldset>
@@ -430,7 +432,7 @@ function ModelCard({
               onClick={() => void models.start(kind, model.key)}
               className="self-start"
             >
-              download
+              Download model
             </Button>
           )}
           {!canAutoDownload && model.license === "gated-hf" && (
@@ -471,139 +473,114 @@ function ChatModelSection({
 }) {
   const { models } = useGeneration();
   const [tag, setTag] = useState(chatModel);
+  const [pullOpen, setPullOpen] = useState(false);
   const isActiveJob = models.kind === "chat" && models.key === tag;
   const pulling = isActiveJob && (models.status === "queued" || models.status === "running");
   const anotherDownloadRunning =
     !isActiveJob && (models.status === "queued" || models.status === "running");
   const justPulled = isActiveJob && models.status === "done";
-  const savedModelInstalled =
-    initialInstalled ||
-    (models.kind === "chat" && models.key === savedChatModel && models.status === "done");
+  const savedModelInstalled = initialInstalled || installedChatModels.some((model) => model.key === savedChatModel);
+  const selectedModelInstalled = installedChatModels.some((model) => model.key === chatModel) || justPulled;
 
   return (
     <div className="flex flex-col gap-3">
-      <p className="min-w-0 break-words text-sm text-muted-foreground">
-        New chats will use:{" "}
-        <span className="font-medium text-foreground" title={savedChatModel || undefined}>
-          {savedChatModel ? shortChatModelLabel(savedChatModel) : "none set"}
-        </span>{" "}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium">Default for new chats</p>
+          <p className="mt-1 text-sm text-muted-foreground">Only installed Ollama models appear in this menu.</p>
+        </div>
         <Badge variant="secondary" className="rounded-full font-mono text-xs">
-          {savedModelInstalled ? "installed" : "not installed"}
+          {selectedModelInstalled ? "installed" : savedModelInstalled ? "download needed" : "not set"}
         </Badge>
-      </p>
+      </div>
+
+      <InstalledModelPicker
+        kind="chat"
+        models={installedChatModels}
+        selectedKey={chatModel}
+        onSelectionChange={setChatModel}
+        helperText="This model is used when you start a new conversation."
+        loadError={null}
+        emptyMessage="No chat models are installed yet. Add one below."
+        disabled={disabled}
+        menuPlacement="below"
+      />
 
       {chatModel !== savedChatModel && (
         <p role="status" className="break-words text-sm text-muted-foreground">
-          default after save: <span className="font-medium text-foreground" title={chatModel}>{shortChatModelLabel(chatModel)}</span>
+          default after save: <span className="font-medium text-foreground" title={chatModel}>{shortChatModelLabel(chatModel) || "none"}</span>
         </p>
       )}
 
-      {installedChatModels.length > 0 && (
+      <Accordion type="single" collapsible value={pullOpen ? "pull" : ""} onValueChange={(value) => setPullOpen(value === "pull")} className="border-t pt-3">
+        <AccordionItem value="pull" className="border-b-0">
+          <AccordionTrigger className="py-2 text-sm hover:no-underline">Add another chat model</AccordionTrigger>
+          <AccordionContent>
+            <div className="flex flex-col gap-3 pt-2">
+              <div>
+                <Label htmlFor="chat-model-tag" className="font-display text-sm font-semibold">Ollama model tag</Label>
+                <p id="chat-model-tag-help" className="mt-1 text-sm text-muted-foreground">Pull a model by its Ollama tag. Downloads stay on this computer.</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input id="chat-model-tag" name="chat_model_tag" type="text" value={tag} onChange={(e) => setTag(e.target.value)} placeholder="e.g. llama3.1:8b" autoComplete="off" spellCheck={false} disabled={disabled} aria-describedby="chat-model-tag-help" className="min-w-0 flex-1 text-[15px]" />
+                <Button type="button" size="sm" disabled={disabled || pulling || anotherDownloadRunning || !tag.trim()} onClick={() => void models.start("chat", tag.trim())}>
+                  {pulling ? "pulling…" : "Pull model"}
+                </Button>
+              </div>
+              {anotherDownloadRunning && <p className="text-sm text-muted-foreground">another model download is already in progress.</p>}
+              <div className="flex flex-wrap gap-2">
+                {CHAT_MODEL_SUGGESTIONS.map((suggestion) => (
+                  <Button key={suggestion} type="button" variant="outline" size="sm" title={suggestion} disabled={disabled} onClick={() => setTag(suggestion)} className="block max-w-[240px] truncate text-left font-normal">
+                    {shortChatModelLabel(suggestion)}
+                  </Button>
+                ))}
+              </div>
+              {pulling && <div className="flex flex-col gap-1.5"><ProgressBar progress={models.progress} label={`Pulling ${tag}`} /><span role="status" aria-live="polite" className="break-words font-mono text-xs text-muted-foreground">{models.statusText ?? (models.status === "queued" ? "queued…" : "pulling…")}</span></div>}
+              {isActiveJob && models.status === "error" && <p role="alert" className="text-sm text-destructive">{models.error}</p>}
+              {justPulled && <div role="status" aria-live="polite" className="flex flex-wrap items-center gap-2"><p className="text-sm text-muted-foreground">Download complete.</p>{chatModel !== tag && <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => setChatModel(tag)}>Use as default</Button>}</div>}
+            </div>
+          </AccordionContent>
+        </AccordionItem>
+      </Accordion>
+    </div>
+  );
+}
+
+function SettingsModelSelector({
+  kind,
+  models,
+  selectedKey,
+  onSelectionChange,
+  available,
+  disabled,
+}: {
+  kind: "image" | "video";
+  models: ModelInfo[];
+  selectedKey: string;
+  onSelectionChange: (key: string) => void;
+  available: boolean;
+  disabled: boolean;
+}) {
+  return (
+    <div className="min-w-0">
+      <div className="mb-2 flex items-center justify-between gap-3">
         <div>
-          <p className="font-display text-sm font-semibold">Installed on this machine</p>
-          <p className="mt-1 text-sm text-muted-foreground">Pick one to make it the default — no download needed.</p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            {installedChatModels.map((m) => (
-              <Button
-                key={m.key}
-                type="button"
-                variant="outline"
-                size="sm"
-                title={m.key}
-                disabled={disabled}
-                aria-pressed={chatModel === m.key}
-                onClick={() => {
-                  setTag(m.key);
-                  setChatModel(m.key);
-                }}
-                className={cn("block max-w-[240px] truncate text-left font-normal", chatModel === m.key && "border-ring text-foreground")}
-              >
-                {shortChatModelLabel(m.key)}
-                {m.hint && <span className="text-muted-foreground"> · {m.hint}</span>}
-              </Button>
-            ))}
-          </div>
+          <p className="text-sm font-medium">Default {kind} model</p>
+          <p className="mt-1 text-sm text-muted-foreground">Used when you open the {kind} workspace.</p>
         </div>
-      )}
-
-      <div>
-        <Label htmlFor="chat-model-tag" className="font-display text-sm font-semibold">
-          Ollama model tag
-        </Label>
-        <p id="chat-model-tag-help" className="mt-1 text-sm text-muted-foreground">
-          Pull a model by its Ollama tag, or choose a suggested starting point below.
-        </p>
+        <Badge variant="secondary" className="font-mono text-xs">{models.filter((model) => model.installed).length} installed</Badge>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Input
-          id="chat-model-tag"
-          name="chat_model_tag"
-          type="text"
-          value={tag}
-          onChange={(e) => setTag(e.target.value)}
-          placeholder="e.g. llama3.1:8b"
-          autoComplete="off"
-          spellCheck={false}
-          disabled={disabled}
-          aria-describedby="chat-model-tag-help"
-          className="min-w-0 flex-1 text-[15px]"
-        />
-        <Button
-          type="button"
-          size="sm"
-          disabled={disabled || pulling || anotherDownloadRunning || !tag.trim()}
-          onClick={() => void models.start("chat", tag.trim())}
-        >
-          {pulling ? "pulling…" : "pull"}
-        </Button>
-      </div>
-
-      {anotherDownloadRunning && (
-        <p className="text-sm text-muted-foreground">another model download is already in progress.</p>
-      )}
-
-      <div className="flex flex-wrap gap-2">
-        {CHAT_MODEL_SUGGESTIONS.map((s) => (
-          <Button
-            key={s}
-            type="button"
-            variant="outline"
-            size="sm"
-            title={s}
-            disabled={disabled}
-            onClick={() => setTag(s)}
-            className="block max-w-[240px] truncate text-left font-normal"
-          >
-            {shortChatModelLabel(s)}
-          </Button>
-        ))}
-      </div>
-
-      {pulling && (
-        <div className="flex flex-col gap-1.5">
-          <ProgressBar progress={models.progress} label={`Pulling ${tag}`} />
-          <span role="status" aria-live="polite" className="break-words font-mono text-xs text-muted-foreground">
-            {models.statusText ?? (models.status === "queued" ? "queued…" : "pulling…")}
-          </span>
-        </div>
-      )}
-
-      {isActiveJob && models.status === "error" && (
-        <p role="alert" className="text-sm text-destructive">
-          {models.error}
-        </p>
-      )}
-
-      {justPulled && (
-        <div role="status" aria-live="polite" className="flex flex-wrap items-center gap-2">
-          <p className="text-sm text-muted-foreground">download complete.</p>
-          {chatModel !== tag && (
-            <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => setChatModel(tag)}>
-              use as default
-            </Button>
-          )}
-        </div>
-      )}
+      <InstalledModelPicker
+        kind={kind}
+        models={models}
+        selectedKey={selectedKey}
+        onSelectionChange={onSelectionChange}
+        helperText={`Choose an installed ${kind} model. Download others below.`}
+        loadError={available ? null : `The local ${kind} model registry is unavailable.`}
+        emptyMessage={`No ${kind} models are installed yet. Download one below.`}
+        disabled={disabled}
+        menuPlacement="below"
+      />
     </div>
   );
 }
@@ -611,7 +588,7 @@ function ChatModelSection({
 type SettingsSection = "assistant" | "models" | "devices";
 
 const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string; description: string }> = [
-  { id: "assistant", label: "Assistant", description: "Name, voice, and behavior" },
+  { id: "assistant", label: "Behavior", description: "Prompt and context" },
   { id: "models", label: "Models", description: "Local chat and media models" },
   { id: "devices", label: "Devices", description: "Phone pairing and access" },
 ];
@@ -626,6 +603,8 @@ export function SettingsClient({
   initialSystemPrompt,
   initialHfToken,
   initialChatModel,
+  initialImageModel,
+  initialVideoModel,
   initialChatModelInstalled,
   installedChatModels,
   settingsAvailable,
@@ -639,6 +618,8 @@ export function SettingsClient({
   initialSystemPrompt: string;
   initialHfToken: string;
   initialChatModel: string;
+  initialImageModel: string;
+  initialVideoModel: string;
   initialChatModelInstalled: boolean;
   installedChatModels: ModelInfo[];
   settingsAvailable: boolean;
@@ -652,6 +633,8 @@ export function SettingsClient({
   const [systemPrompt, setSystemPrompt] = useState(initialSystemPrompt);
   const [hfToken, setHfToken] = useState(initialHfToken);
   const [chatModel, setChatModel] = useState(initialChatModel);
+  const [imageModel, setImageModel] = useState(initialImageModel);
+  const [videoModel, setVideoModel] = useState(initialVideoModel);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -661,6 +644,8 @@ export function SettingsClient({
     systemPrompt: initialSystemPrompt,
     hfToken: initialHfToken,
     chatModel: initialChatModel,
+    imageModel: initialImageModel,
+    videoModel: initialVideoModel,
   });
 
   const isDirty = useMemo(
@@ -669,8 +654,10 @@ export function SettingsClient({
       tagline !== persisted.tagline ||
       systemPrompt !== persisted.systemPrompt ||
       hfToken !== persisted.hfToken ||
-      chatModel !== persisted.chatModel,
-    [chatModel, hfToken, name, persisted, systemPrompt, tagline],
+      chatModel !== persisted.chatModel ||
+      imageModel !== persisted.imageModel ||
+      videoModel !== persisted.videoModel,
+    [chatModel, hfToken, imageModel, name, persisted, systemPrompt, tagline, videoModel],
   );
 
   const searchParams = useSearchParams();
@@ -688,9 +675,13 @@ export function SettingsClient({
   });
 
   const cardRefs = useRef(new Map<string, HTMLDivElement>());
-  const [advancedOpen, setAdvancedOpen] = useState(Boolean(initialSystemPrompt.trim() || initialHfToken.trim()));
-  const [imageModelsOpen, setImageModelsOpen] = useState(downloadKind === "image");
-  const [videoModelsOpen, setVideoModelsOpen] = useState(downloadKind === "video");
+  const [identityOpen, setIdentityOpen] = useState(false);
+  const [imageModelsOpen, setImageModelsOpen] = useState(
+    downloadKind === "image" || (imageModelsAvailable && imageModels.length > 0 && !imageModels.some((model) => model.installed)),
+  );
+  const [videoModelsOpen, setVideoModelsOpen] = useState(
+    downloadKind === "video" || (videoModelsAvailable && videoModels.length > 0 && !videoModels.some((model) => model.installed)),
+  );
 
   useEffect(() => {
     function syncSectionFromUrl() {
@@ -752,6 +743,8 @@ export function SettingsClient({
           system_prompt: systemPrompt,
           hf_token: hfToken,
           chat_model: chatModel,
+          image_model: imageModel,
+          video_model: videoModel,
         }),
       });
       const data = await res.json();
@@ -761,12 +754,16 @@ export function SettingsClient({
       setSystemPrompt(data.system_prompt);
       setHfToken(data.hf_token);
       setChatModel(data.chat_model);
+      setImageModel(data.image_model ?? imageModel);
+      setVideoModel(data.video_model ?? videoModel);
       setPersisted({
         name: data.name,
         tagline: data.tagline,
         systemPrompt: data.system_prompt,
         hfToken: data.hf_token,
         chatModel: data.chat_model,
+        imageModel: data.image_model ?? imageModel,
+        videoModel: data.video_model ?? videoModel,
       });
       setSaved(true);
     } catch (err) {
@@ -801,12 +798,12 @@ export function SettingsClient({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-[900px] flex-col gap-6 px-4 py-7 sm:px-7 sm:py-10">
+    <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6 px-4 py-7 sm:px-7 sm:py-10">
       <header className="flex flex-wrap items-end justify-between gap-4 border-b pb-5">
         <div className="max-w-2xl">
           <h1 className="font-display text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">Settings</h1>
           <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted-foreground sm:text-base">
-            Shape how Jinx behaves, choose local models, and connect devices.
+            Configure the local behavior, model defaults, and devices that can reach this computer.
           </p>
         </div>
         <p className="text-sm text-muted-foreground">Saved on this computer</p>
@@ -842,15 +839,17 @@ export function SettingsClient({
         })}
       </nav>
 
-      <form
-        name="assistant-settings"
-        className="min-w-0"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setSaved(false);
-          void save();
-        }}
-      >
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <div className="min-w-0">
+          <form
+            name="assistant-settings"
+            className="min-w-0"
+            onSubmit={(event) => {
+              event.preventDefault();
+              setSaved(false);
+              void save();
+            }}
+          >
         <section
           id="assistant"
           role="tabpanel"
@@ -860,9 +859,9 @@ export function SettingsClient({
         >
           <Card className="gap-0 overflow-hidden py-0">
             <div className="border-b px-5 py-5 sm:px-6">
-              <h2 className="font-display text-xl font-semibold tracking-[-0.02em]">Assistant</h2>
+              <h2 className="font-display text-xl font-semibold tracking-[-0.02em]">Behavior</h2>
               <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-                Give your assistant a name and a short introduction. Add behavior instructions only when you need them.
+                Set the instructions and context that shape every new conversation. Identity details stay tucked away until you need them.
               </p>
             </div>
 
@@ -873,95 +872,58 @@ export function SettingsClient({
               </p>
             )}
 
-            <fieldset disabled={!settingsAvailable} className="flex flex-col gap-5 p-5 disabled:opacity-60 sm:p-6">
-              <div className="grid gap-5 sm:grid-cols-2">
-                <div>
-                  <Label htmlFor="assistant-name" className="mb-2 font-display text-sm font-semibold">
-                    Assistant name
-                  </Label>
-                  <p id="assistant-name-help" className="mb-2 text-sm text-muted-foreground">
-                    Used where the system prompt references <code>{"{{name}}"}</code>.
-                  </p>
-                  <Input
-                    id="assistant-name"
-                    name="assistant_name"
-                    type="text"
-                    value={name}
-                    required
-                    aria-describedby="assistant-name-help"
-                    onChange={(event) => {
-                      setName(event.target.value);
-                      setSaved(false);
-                    }}
-                    autoComplete="off"
-                    className="text-[15px]"
-                  />
+            <fieldset disabled={!settingsAvailable} className="flex flex-col gap-6 p-5 disabled:opacity-60 sm:p-6">
+              <div>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <Label htmlFor="system-prompt" className="font-display text-base font-semibold">System prompt</Label>
+                    <p id="system-prompt-help" className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+                      The most important behavior control. Add instructions for tone, boundaries, or role; leave it blank to use the model&rsquo;s natural behavior.
+                    </p>
+                  </div>
+                  <Badge variant="secondary" className="rounded-full font-mono text-xs">{systemPrompt.trim() ? "configured" : "blank"}</Badge>
                 </div>
-
-                <div>
-                  <Label htmlFor="assistant-tagline" className="mb-2 font-display text-sm font-semibold">
-                    Character tagline
-                  </Label>
-                  <p id="assistant-tagline-help" className="mb-2 text-sm text-muted-foreground">
-                    The short line that introduces this assistant in chat.
-                  </p>
-                  <Input
-                    id="assistant-tagline"
-                    name="assistant_tagline"
-                    type="text"
-                    value={tagline}
-                    maxLength={120}
-                    aria-describedby="assistant-tagline-help"
-                    onChange={(event) => {
-                      setTagline(event.target.value);
-                      setSaved(false);
-                    }}
-                    autoComplete="off"
-                    className="text-[15px]"
-                  />
-                </div>
+                <Textarea
+                  id="system-prompt"
+                  name="system_prompt"
+                  value={systemPrompt}
+                  onChange={(event) => {
+                    setSystemPrompt(event.target.value);
+                    setSaved(false);
+                  }}
+                  rows={10}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-describedby="system-prompt-help"
+                  className="mt-4 font-mono text-sm"
+                />
               </div>
 
-              <Accordion
-                type="single"
-                collapsible
-                value={advancedOpen ? "advanced" : ""}
-                onValueChange={(value) => setAdvancedOpen(value === "advanced")}
-                className="border-t pt-4"
-              >
-                <AccordionItem value="advanced" className="border-b-0">
-                  <AccordionTrigger className="hover:no-underline">
-                    <span className="flex w-full items-center justify-between gap-3">
-                      <span>
-                        Advanced behavior <span className="font-normal text-muted-foreground">(optional)</span>
-                      </span>
-                      <Badge variant="secondary" className="rounded-full font-mono text-xs">
-                        {systemPrompt.trim() ? "configured" : "not set"}
-                      </Badge>
-                    </span>
-                  </AccordionTrigger>
+              <div className="rounded-lg border bg-muted/30 p-4">
+                <h3 className="text-sm font-medium">Conversation context</h3>
+                <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                  Personas, memories, and lorebooks are managed per conversation so different chats can keep different worlds and voices.
+                </p>
+                <a href="/chat" className="mt-3 inline-flex min-h-11 items-center text-sm font-medium text-primary underline-offset-4 hover:underline">
+                  Open the chat context panel
+                </a>
+              </div>
+
+              <Accordion type="single" collapsible value={identityOpen ? "identity" : ""} onValueChange={(value) => setIdentityOpen(value === "identity")} className="border-t pt-3">
+                <AccordionItem value="identity" className="border-b-0">
+                  <AccordionTrigger className="py-2 text-sm hover:no-underline">Assistant identity</AccordionTrigger>
                   <AccordionContent>
-                    <div>
-                      <Label htmlFor="system-prompt" className="mb-2 font-display text-sm font-semibold">
-                        System prompt
-                      </Label>
-                      <p id="system-prompt-help" className="mb-2 text-sm text-muted-foreground">
-                        Add behavior instructions, or leave this blank for the model&rsquo;s natural behavior.
-                      </p>
-                      <Textarea
-                        id="system-prompt"
-                        name="system_prompt"
-                        value={systemPrompt}
-                        onChange={(event) => {
-                          setSystemPrompt(event.target.value);
-                          setSaved(false);
-                        }}
-                        rows={10}
-                        autoComplete="off"
-                        spellCheck={false}
-                        aria-describedby="system-prompt-help"
-                        className="font-mono text-sm"
-                      />
+                    <div className="grid gap-5 pt-3 sm:grid-cols-2">
+                      <div>
+                        <Label htmlFor="assistant-name" className="mb-2 font-display text-sm font-semibold">Assistant name</Label>
+                        <p id="assistant-name-help" className="mb-2 text-sm text-muted-foreground">Used when the prompt references <code>{"{{name}}"}</code>.</p>
+                        <Input id="assistant-name" name="assistant_name" type="text" value={name} required aria-describedby="assistant-name-help" onChange={(event) => { setName(event.target.value); setSaved(false); }} autoComplete="off" className="text-[15px]" />
+                      </div>
+                      <div>
+                        <Label htmlFor="assistant-tagline" className="mb-2 font-display text-sm font-semibold">Character tagline</Label>
+                        <p id="assistant-tagline-help" className="mb-2 text-sm text-muted-foreground">A short line shown in the chat header.</p>
+                        <Input id="assistant-tagline" name="assistant_tagline" type="text" value={tagline} maxLength={120} aria-describedby="assistant-tagline-help" onChange={(event) => { setTagline(event.target.value); setSaved(false); }} autoComplete="off" className="text-[15px]" />
+                      </div>
                     </div>
                   </AccordionContent>
                 </AccordionItem>
@@ -994,9 +956,6 @@ export function SettingsClient({
                     </h3>
                     <p className="mt-1 text-sm text-muted-foreground">Default model for new conversations.</p>
                   </div>
-                  <Badge variant="secondary" className="rounded-full font-mono text-xs">
-                    {initialChatModelInstalled ? "ready" : persisted.chatModel ? "download needed" : "not set"}
-                  </Badge>
                 </div>
                 <ChatModelSection
                   chatModel={chatModel}
@@ -1009,6 +968,31 @@ export function SettingsClient({
                   installedChatModels={installedChatModels}
                   disabled={!settingsAvailable}
                 />
+              </section>
+
+              <section aria-labelledby="media-defaults-heading" className="p-5 sm:p-6">
+                <div className="mb-4">
+                  <h3 id="media-defaults-heading" className="font-display text-lg font-semibold tracking-[-0.015em]">Image and video defaults</h3>
+                  <p className="mt-1 text-sm text-muted-foreground">Use the same installed-model menu in every workspace. Downloads are managed just below.</p>
+                </div>
+                <div className="grid gap-6 md:grid-cols-2">
+                  <SettingsModelSelector
+                    kind="image"
+                    models={imageModels}
+                    selectedKey={imageModel}
+                    onSelectionChange={(value) => { setImageModel(value); setSaved(false); }}
+                    available={imageModelsAvailable}
+                    disabled={!settingsAvailable}
+                  />
+                  <SettingsModelSelector
+                    kind="video"
+                    models={videoModels}
+                    selectedKey={videoModel}
+                    onSelectionChange={(value) => { setVideoModel(value); setSaved(false); }}
+                    available={videoModelsAvailable}
+                    disabled={!settingsAvailable}
+                  />
+                </div>
               </section>
 
               <section aria-labelledby="download-access-heading" className="px-5 py-5 sm:px-6">
@@ -1160,17 +1144,27 @@ export function SettingsClient({
             </Button>
           </div>
         )}
-      </form>
+          </form>
 
-      <section
-        id="devices"
-        role="tabpanel"
-        aria-labelledby="devices-tab"
-        hidden={activeSection !== "devices"}
-        className="flex flex-col gap-5"
-      >
-        <PairedDevicesSection />
-      </section>
+          <section
+            id="devices"
+            role="tabpanel"
+            aria-labelledby="devices-tab"
+            hidden={activeSection !== "devices"}
+            className="flex flex-col gap-5"
+          >
+            <PairedDevicesSection />
+          </section>
+        </div>
+
+        <SettingsSystemPanel
+          installedChatModels={installedChatModels.length}
+          imageModelCount={imageModels.length}
+          installedImageModels={imageModels.filter((model) => model.installed).length}
+          videoModelCount={videoModels.length}
+          installedVideoModels={videoModels.filter((model) => model.installed).length}
+        />
+      </div>
     </div>
   );
 }

@@ -14,6 +14,7 @@ interface ModelPickerProps {
   kind: GenerationKind;
   models: ModelInfo[];
   selectedKey: string;
+  preferredKey?: string;
   onSelectionChange: (key: string) => void;
   loadError: string | null;
   compact?: boolean;
@@ -73,6 +74,7 @@ export function ModelPicker({
   kind,
   models,
   selectedKey,
+  preferredKey = "",
   onSelectionChange,
   loadError,
   compact = false,
@@ -88,13 +90,14 @@ export function ModelPicker({
 
     const storedKey = readStoredModel(kind);
     const fallbackKey =
+      models.find((model) => model.installed && model.key === preferredKey)?.key ??
       models.find((model) => model.installed && model.key === storedKey)?.key ??
       models.find((model) => model.installed)?.key ??
       "";
 
     storeModel(kind, fallbackKey);
     if (selectedKey !== fallbackKey) onSelectionChange(fallbackKey);
-  }, [kind, loadError, models, onSelectionChange, selectedKey]);
+  }, [kind, loadError, models, onSelectionChange, preferredKey, selectedKey]);
 
   return (
     <InstalledModelPicker

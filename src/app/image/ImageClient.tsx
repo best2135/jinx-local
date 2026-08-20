@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 interface ImageClientProps {
   models: ModelInfo[];
   modelLoadError: string | null;
+  preferredModelKey: string;
 }
 
 type Stage = "idle" | "queued" | "generating" | "error" | "cancelled" | "ready";
@@ -24,7 +25,7 @@ function formatResolution(value: string) {
   return value === "auto" ? "auto resolution" : value.replace("x", " × ");
 }
 
-export function ImageClient({ models, modelLoadError }: ImageClientProps) {
+export function ImageClient({ models, modelLoadError, preferredModelKey }: ImageClientProps) {
   const router = useRouter();
   const {
     prompt,
@@ -133,6 +134,7 @@ export function ImageClient({ models, modelLoadError }: ImageClientProps) {
                 kind="image"
                 models={models}
                 selectedKey={model}
+                preferredKey={preferredModelKey}
                 onSelectionChange={setModel}
                 loadError={modelLoadError}
               />
