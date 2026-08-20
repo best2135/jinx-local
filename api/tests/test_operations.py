@@ -80,6 +80,22 @@ class OperationResolutionTests(unittest.TestCase):
         self.assertEqual(called_kwargs["parent_id"], gen_id)
         self.assertEqual(called_kwargs["operation"], "image_to_video")
 
+    @patch("api.operations.video_models.start_job")
+    def test_image_to_video_uses_the_source_images_model_for_prompt_enhancement(self, mock_start_job):
+        # "Quick animate" (image_to_video) renders with an i2v video model,
+        # but an NSFW-sourced image (e.g. wai_nsfw_illustrious) still needs
+        # the uncensored enhancer for its video-prompt rewrite — that's keyed
+        # off the *source image's* model, not the destination video model.
+        mock_start_job.return_value = "job-456"
+        (image_models.IMAGE_DIR / "abc.png").write_bytes(b"fake-png")
+        gen_id = db.record_generation("local", "image", "wai_nsfw_illustrious", "a cat", "abc.png")
+
+        start_operation("image_to_video", "local", gen_id, {"model": "wan22_i2v", "prompt": "a cat walking"})
+
+        called_kwargs = mock_start_job.call_args.kwargs
+        self.assertEqual(called_kwargs["enhancer_model_key"], "wai_nsfw_illustrious")
+        self.assertEqual(mock_start_job.call_args.args[2], "wan22_i2v")
+
     @patch("api.operations.image_models.start_upscale_job")
     def test_falls_back_to_source_prompt_when_no_override_given(self, mock_start_upscale):
         mock_start_upscale.return_value = "job-789"

@@ -32,6 +32,10 @@ interface InstalledModelPickerProps {
   disabled?: boolean;
   compact?: boolean;
   menuPlacement?: "above" | "below" | "auto";
+  /** Overrides the default hf.co-path-based shortening (e.g. video's verbose
+   * registry labels need their own rule) — the full label is still always
+   * available via the trigger's `title` and each option's `title`. */
+  shortLabel?: (model: ModelInfo) => string;
 }
 
 function ManageModelsLink({ compact = false }: { compact?: boolean }) {
@@ -73,6 +77,7 @@ export function InstalledModelPicker({
   disabled = false,
   compact = false,
   menuPlacement = "above",
+  shortLabel = shortModelLabel,
 }: InstalledModelPickerProps) {
   const id = useId();
   const controlId = `${kind}-model-${id}`;
@@ -138,7 +143,7 @@ export function InstalledModelPicker({
                 variant="outline"
                 aria-describedby={helperId}
                 aria-busy={updating}
-                aria-label={selectedModel ? `${label} model: ${shortModelLabel(selectedModel)}` : `Choose ${label} model`}
+                aria-label={selectedModel ? `${label} model: ${shortLabel(selectedModel)}` : `Choose ${label} model`}
                 disabled={disabled || updating}
                 title={selectedModel?.label}
                 className={cn(
@@ -147,7 +152,7 @@ export function InstalledModelPicker({
                 )}
               >
                 <span className="min-w-0 flex-1 truncate text-left">
-                  {selectedModel ? shortModelLabel(selectedModel) : `choose a ${label} model`}
+                  {selectedModel ? shortLabel(selectedModel) : `choose a ${label} model`}
                 </span>
                 <ChevronDown className={cn("shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
               </Button>

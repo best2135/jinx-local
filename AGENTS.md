@@ -26,10 +26,23 @@ same local Ollama server chat uses, but a pinned model (`qwen3.5:9b`,
 hardcoded as `prompt_enhancer._ENHANCER_MODEL`) rather than whatever chat
 model the user has selected — deliberately, so it doesn't drift if that
 selection changes — so the fully-local guarantee above still holds.
-`prompt_enhancer._MODEL_OVERRIDES` swaps that pinned model per *image*
-model_key for cases where the aligned default would refuse/sanitize instead
-of rewrite — currently just `wai_nsfw_illustrious`, routed to a locally
-pulled uncensored Qwen3.5 finetune instead.
+`prompt_enhancer._MODEL_OVERRIDES` swaps that pinned model per model_key for
+cases where the aligned default would refuse/sanitize instead of rewrite —
+currently just `wai_nsfw_illustrious`, routed to a locally pulled uncensored
+Qwen3.5 finetune instead. `enhance_prompt(prompt, kind, model_key)`'s system
+prompt selection also swaps per `kind` when overridden — `"{kind}_nsfw"` if
+present in `_SYSTEM_PROMPTS` (currently `image_nsfw` and `video_nsfw`),
+else the plain `kind` prompt — so an override isn't image-only: the
+archive's "quick animate" (`image_to_video`, `api/operations.py`) passes
+`enhancer_model_key=` the *source image's* model, not the destination video
+model, so an NSFW-sourced image still gets the uncensored rewrite for its
+video prompt even though no `wan22_*` checkpoint is itself NSFW-specific.
+Quick animate also always requests the `wan22_i2v_lightning` model
+explicitly (`ArchiveClient.tsx`'s `QUICK_ANIMATE_MODEL`) rather than falling
+back to `operations.py`'s default of "first installed `image_to_video`-
+capable model in `models/video.json`'s key order" (which would otherwise
+land on the slower plain `wan22_i2v`) — there's no model picker on that
+one-click action, so it needs an explicit choice.
 
 Which image/video *models* are available is data, not code: `api/models/image.json`
 and `api/models/video.json` (loaded by `api/model_registry.py`) list every
@@ -205,6 +218,20 @@ portals its (unchanged) session-list JSX into a slot AppRail exposes via
 instead, chosen by an actual `matchMedia` check rather than CSS hiding, so
 only one placement is ever mounted at a time. See `design.md`'s `/chat` page
 rule for the full mechanism.
+
+`AppRail` also has a manual expand/collapse toggle (`PanelLeftClose`/
+`PanelLeftOpen` button under the logo), independent of the route-based
+default described above. Until the user has toggled it once, the rail still
+defaults to expanded-on-`/chat`/collapsed-elsewhere; after the first toggle,
+that explicit choice (persisted in `localStorage` under
+`jinx:rail-expanded`, read post-mount like `ThemeToggle`'s `data-theme`
+sync, to avoid an SSR mismatch) wins on every route until toggled again. The
+chat-route horizontal icon strip (the widened rail's nav row, portaling the
+session list below it) is sized for the expanded width only — it renders on
+`expanded && isChatRoute`, not `isChatRoute` alone, so collapsing the rail
+while on `/chat` correctly falls through to the same vertical icon-only nav
+every other collapsed route uses instead of overflowing a 4.25rem rail with
+4 fixed-width icons (a regression once shipped and fixed the same session).
 
 The browser root (`/`) is a marketing landing page, not the app itself — Jinx
 is meant to feel like an app you open (chat/image/video/archive/settings),

@@ -891,18 +891,6 @@ export function ChatClient({
               );
             })}
         </div>
-        <div className="border-t px-4 py-3">
-          <div className="flex items-center gap-3">
-            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
-              <Logomark size={17} />
-            </span>
-            <div className="min-w-0">
-              <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Local assistant</p>
-              <p className="truncate text-sm font-medium">{safeAssistantName}</p>
-              <p className="truncate text-xs text-muted-foreground">{safeAssistantTagline}</p>
-            </div>
-          </div>
-        </div>
       </div>
   );
 

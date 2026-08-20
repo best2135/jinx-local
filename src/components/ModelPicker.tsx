@@ -42,6 +42,33 @@ function storeModel(kind: GenerationKind, key: string) {
   }
 }
 
+/**
+ * The video registry's labels are technical and verbose (e.g. "Wan 2.2 14B
+ * T2V + Lightning (4-step, fast)") — image/chat model labels are already
+ * short enough for InstalledModelPicker's default hf.co-path shortener.
+ * Drops the trailing "(...)" detail block, then folds the remaining
+ * capability/variant words into a short "Base · Tag · Tag" form. Full
+ * detail stays available via the trigger/option `title` tooltip.
+ */
+function shortVideoLabel(model: ModelInfo) {
+  const label = model.label || model.key;
+  const tags: string[] = [];
+  if (/hybrid/i.test(label)) tags.push("Hybrid");
+  else if (/\bi2v\b|image-to-video/i.test(label)) tags.push("I2V");
+  if (/lightning/i.test(label)) tags.push("Lightning");
+  // Strip the trailing "(...)" detail block and the descriptor words captured
+  // as tags above, so they don't end up duplicated in both the base and tags
+  // (e.g. base "... Hybrid" plus a "· Hybrid" tag).
+  const base = label
+    .replace(/\s*\([^)]*\)\s*$/, "")
+    .replace(/\s*\+\s*Lightning\b/i, "")
+    .replace(/\bHybrid\b/i, "")
+    .replace(/\b[TI]2V\b/i, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return tags.length ? `${base} · ${tags.join(" · ")}` : base;
+}
+
 export function ModelPicker({
   kind,
   models,
@@ -84,6 +111,7 @@ export function ModelPicker({
       }
       loadError={loadError}
       compact={compact}
+      shortLabel={kind === "video" ? shortVideoLabel : undefined}
       emptyMessage={
         models.length === 0
           ? `No ${kind} models are configured in the local model registry.`

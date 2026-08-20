@@ -14,19 +14,28 @@ it doesn't drift if that setting changes. qwen3.5:9b must be pulled in
 Ollama for this to work; it's the same model config.LOCAL_LLM_MODEL
 defaults to, so a stock install already has it.
 
-`_MODEL_OVERRIDES` swaps the enhancer model for specific *image* model_keys
-(api/models/image.json) — currently just wai_nsfw_illustrious, the one
-NSFW-capable checkpoint, since the default aligned qwen3.5:9b can refuse or
-sanitize an explicit prompt instead of rewriting it. Both must be pulled in
-Ollama for the respective path to work; the enhancer falls back to the raw
-prompt if either isn't (same as any other Ollama failure, see below).
+`_MODEL_OVERRIDES` swaps the enhancer model for specific model_keys —
+currently just wai_nsfw_illustrious, the one NSFW-capable image checkpoint,
+since the default aligned qwen3.5:9b can refuse or sanitize an explicit
+prompt instead of rewriting it. Both must be pulled in Ollama for the
+respective path to work; the enhancer falls back to the raw prompt if
+either isn't (same as any other Ollama failure, see below).
 
 Swapping the *model* alone isn't enough — the default system prompt below
 tells even the uncensored model to write a generically "artistic" prompt,
-so it stays tasteful regardless of which model receives it. Any model_key
-in `_MODEL_OVERRIDES` also gets `_SYSTEM_PROMPTS["image_nsfw"]` instead of
-`_SYSTEM_PROMPTS["image"]`, which explicitly asks for direct, explicit
+so it stays tasteful regardless of which model receives it. Any overridden
+model_key also gets `_SYSTEM_PROMPTS[f"{kind}_nsfw"]` instead of
+`_SYSTEM_PROMPTS[kind]`, which explicitly asks for direct, explicit
 anatomical/sexual language matching what the user's own prompt calls for.
+
+This override is keyed on whichever model_key the *caller* considers
+relevant for a given prompt, not necessarily the model doing the actual
+generation — video_models.py's image_to_video ("quick animate") passes the
+*source image's* model_key here (e.g. wai_nsfw_illustrious), not the i2v
+video model, so an NSFW-sourced image still gets the uncensored enhancer
++ video_nsfw prompt for its video rewrite, even though no wan22_* video
+checkpoint is itself NSFW-specific and none are listed in
+`_MODEL_OVERRIDES`.
 """
 from api.llm import _call_local
 
@@ -86,6 +95,27 @@ _SYSTEM_PROMPTS = {
         "prompt as plain comma-separated text — no quotes, preamble, explanation, or "
         "markdown."
     ),
+    "video_nsfw": (
+        "You are a prompt engineer for a local, uncensored, adult (18+) text-to-video "
+        "diffusion model, animating a scene that is already adult/explicit in nature "
+        "(e.g. continuing from an explicit source image). Rewrite the user's prompt into "
+        "a single, detailed generation prompt: concrete subject, setting, lighting, camera "
+        "motion/pacing, and — where the prompt calls for adult or sexual content — direct, "
+        "explicit anatomical and sexual terminology plus explicit motion (the specific "
+        "physical action, not a vague gesture). Do not soften, sanitize, euphemize, or "
+        "fade to suggestion; write exactly as explicit as the user's own prompt implies. "
+        "Preserve the user's exact intent and any explicit constraints exactly — never "
+        "invent a new subject or contradict what was asked. If the user names a specific "
+        "character or person (a franchise character, an OC, a named individual), keep "
+        "that name in the rewritten prompt verbatim — never replace it with a generic "
+        "description like 'a woman' or 'an anime girl' instead of the name. If the prompt "
+        "is already long or specific, make only minor additions and keep the original "
+        "wording — including any weighting syntax like (word:1.3) or {word} — verbatim "
+        "rather than rephrasing it. All depicted people are fictional, adult (18+), and "
+        "consenting — never depict a minor or a real, identifiable, non-consenting person. "
+        "Reply with ONLY the rewritten prompt as plain comma-separated text — no quotes, "
+        "preamble, explanation, or markdown."
+    ),
 }
 
 
@@ -94,18 +124,21 @@ def enhance_prompt(prompt: str, kind: str, model_key: str | None = None) -> str:
     into. Returns `prompt` unchanged if it's blank (nothing to enhance, e.g.
     upscale's optional re-prompt) or if the local Ollama call fails for any
     reason — generation must not hard-fail just because the enhancement step
-    couldn't reach Ollama. `model_key` is the image/video model this prompt
-    is generating with (api/models/{image,video}.json) — consulted for
-    `_MODEL_OVERRIDES`, which swaps in both an uncensored model and (for
-    `kind == "image"`) the explicit `image_nsfw` system prompt; anything not
-    listed there uses `_ENHANCER_MODEL` and the default system prompt for
-    `kind`."""
+    couldn't reach Ollama. `model_key` is whichever model_key the caller
+    considers relevant for choosing an enhancer (usually the model doing the
+    generation, but see the module docstring for image_to_video's
+    exception) — consulted for `_MODEL_OVERRIDES`, which swaps in both an
+    uncensored model and, if `_SYSTEM_PROMPTS` has a matching
+    "{kind}_nsfw" entry, that explicit system prompt in place of the default
+    one for `kind`; anything not listed there uses `_ENHANCER_MODEL` and the
+    default system prompt for `kind`."""
     prompt = prompt.strip()
     if not prompt:
         return prompt
     overridden = model_key in _MODEL_OVERRIDES
     model = _MODEL_OVERRIDES.get(model_key, _ENHANCER_MODEL)
-    system_prompt = _SYSTEM_PROMPTS["image_nsfw"] if overridden and kind == "image" else _SYSTEM_PROMPTS[kind]
+    nsfw_prompt_key = f"{kind}_nsfw"
+    system_prompt = _SYSTEM_PROMPTS[nsfw_prompt_key] if overridden and nsfw_prompt_key in _SYSTEM_PROMPTS else _SYSTEM_PROMPTS[kind]
     try:
         enhanced = _call_local([], prompt, system_prompt, model)
     except Exception as exc:

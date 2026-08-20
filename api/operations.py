@@ -79,9 +79,15 @@ def start_operation(name: str, user_id: str, input_artifact_id: str | None, para
         return image_models.start_upscale_job(data, user_id, model_key, prompt=prompt, parent_id=input_artifact_id)
 
     if name == "image_to_video":
+        # enhancer_model_key=the *source image's* model, not the i2v video
+        # model in `model_key` — an NSFW-sourced image (e.g.
+        # wai_nsfw_illustrious) needs the uncensored enhancer for its video
+        # rewrite too, even though no wan22_* video checkpoint is itself
+        # NSFW-specific (see prompt_enhancer.py's module docstring).
         return video_models.start_job(
             prompt, user_id, model_key, start_image_bytes=data,
             parent_id=input_artifact_id, operation="image_to_video",
+            enhancer_model_key=artifact["model"],
         )
 
     raise OperationError(f"operation {name!r} has no dispatch implementation")
