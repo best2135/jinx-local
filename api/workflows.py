@@ -126,6 +126,7 @@ class WorkflowState(TypedDict, total=False):
     fallback_model: str
     installed_models: list[dict[str, Any]]
     model: str | None
+    roleplay_active: bool
     scene_active: bool
     turn_mode: str
     turn_instruction: str
@@ -284,6 +285,11 @@ def _history_has_scene(history: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _context_has_character_layer(context: str) -> bool:
+    sections = _context_sections(context)
+    return bool(sections["Persona"] or sections["Lorebook"])
+
+
 def _classify_turn(state: WorkflowState) -> WorkflowState:
     """Classify the user's turn before prompt construction.
 
@@ -296,6 +302,10 @@ def _classify_turn(state: WorkflowState) -> WorkflowState:
     next_state = dict(state)
     message = str(state.get("user_message", "")).strip()
     history = state.get("history") or []
+    workflow = normalize_workflow(state.get("workflow"))
+    roleplay_active = workflow == "roleplay" or (
+        workflow == "general" and _context_has_character_layer(str(state.get("context", "")))
+    )
     scene_active = _history_has_scene(history) or _has_scene_signal(message)
     if _GREETING_RE.fullmatch(message) and not _history_has_scene(history):
         turn_mode = "greeting"
@@ -304,13 +314,14 @@ def _classify_turn(state: WorkflowState) -> WorkflowState:
     else:
         turn_mode = "conversation"
     next_state["scene_active"] = scene_active
+    next_state["roleplay_active"] = roleplay_active
     next_state["turn_mode"] = turn_mode
     return next_state
 
 
 def _set_turn_instruction(state: WorkflowState, mode: str) -> WorkflowState:
     next_state = dict(state)
-    if normalize_workflow(state.get("workflow")) == "roleplay":
+    if state.get("roleplay_active"):
         next_state["turn_instruction"] = _ROLEPLAY_TURN_INSTRUCTIONS[mode]
     else:
         next_state["turn_instruction"] = ""

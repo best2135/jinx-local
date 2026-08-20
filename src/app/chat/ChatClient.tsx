@@ -2,7 +2,7 @@
 
 import { startTransition, useEffect, useRef, useState, ViewTransition } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUp, BookOpen, Code2, GraduationCap, Loader2, Search, Sparkles, X } from "lucide-react";
+import { ArrowUp, Loader2, Search, Sparkles, X } from "lucide-react";
 
 import { Artifact } from "@/components/chat/Artifact";
 import { ChatHeader } from "@/components/chat/ChatHeader";
@@ -13,7 +13,6 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ModelPicker } from "@/components/ModelPicker";
 import { Logomark } from "@/components/Logomark";
 import { MarkdownMessage } from "@/components/MarkdownMessage";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Textarea } from "@/components/ui/textarea";
@@ -23,11 +22,7 @@ import type { ChatAttachment, ModelInfo } from "@/lib/api";
 import { loadVisualPreference, saveVisualPreference } from "@/lib/chat-storage";
 import { useChatContext } from "@/app/chat/useChatContext";
 import { useChatRailSlot } from "@/components/ChatRailSlot";
-import {
-  CHAT_WORKFLOW_PRESETS,
-  isChatWorkflowId,
-  type ChatWorkflowId,
-} from "@/lib/workflows";
+import { isChatWorkflowId, type ChatWorkflowId } from "@/lib/workflows";
 
 type InlineImageAttachment = ChatAttachment & { image_base64?: string };
 
@@ -46,12 +41,6 @@ interface SessionMessage {
   created_at: string;
   attachment?: unknown;
 }
-
-const WORKFLOW_ICONS = {
-  coding: Code2,
-  roleplay: BookOpen,
-  education: GraduationCap,
-} as const;
 
 function timestamp(iso?: string) {
   return new Date(iso ?? Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -155,7 +144,6 @@ export function ChatClient({
   const [sessionSearch, setSessionSearch] = useState("");
   const [conversationLoading, setConversationLoading] = useState(false);
   const [creatingSession, setCreatingSession] = useState(false);
-  const [workflowUpdating, setWorkflowUpdating] = useState(false);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
   const [mutatingSessionId, setMutatingSessionId] = useState<string | null>(null);
   const [sessionToDelete, setSessionToDelete] = useState<ChatSessionSummary | null>(null);
@@ -403,7 +391,6 @@ export function ChatClient({
     if (
       pending ||
       creatingSession ||
-      workflowUpdating ||
       deletingSessionId !== null ||
       modelUpdateInFlightRef.current ||
       branchingMessageIndex !== null ||
@@ -455,57 +442,6 @@ export function ChatClient({
       setError(err instanceof Error ? err.message : "couldn't start a new chat");
     } finally {
       setCreatingSession(false);
-    }
-  }
-
-  async function selectWorkflow(nextWorkflow: Exclude<ChatWorkflowId, "general">) {
-    if (
-      pending ||
-      creatingSession ||
-      workflowUpdating ||
-      deletingSessionId !== null ||
-      modelUpdateInFlightRef.current ||
-      branchingMessageIndex !== null ||
-      conversationLoading ||
-      !defaultModel ||
-      modelsError
-    )
-      return;
-
-    const previousWorkflow = workflow;
-    const sessionId = activeSessionRef.current;
-    setWorkflow(nextWorkflow);
-    setError(null);
-    setModelError(null);
-    // An unsaved chat only needs local state. Its first message will persist
-    // the workflow and let the backend route the model exactly once.
-    if (!sessionId || messages.length > 0) return;
-
-    setWorkflowUpdating(true);
-    try {
-      const res = await fetch(`/api/chat/sessions/${sessionId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...(modelOverrideRef.current ? { model: selectedModel } : {}),
-          workflow: nextWorkflow,
-        }),
-      });
-      const data = await readJson(res);
-      if (!res.ok) throw new Error(responseError(data, "couldn't configure that workflow"));
-      const updated = parseSessionSummary(data);
-      if (!updated) throw new Error("the configured conversation was incomplete");
-
-      setSelectedModel(updated.model);
-      setWorkflow(isChatWorkflowId(updated.workflow) ? updated.workflow : nextWorkflow);
-      setSessions((current) =>
-        sortSessions(current.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))),
-      );
-    } catch (err) {
-      setWorkflow(previousWorkflow);
-      setError(err instanceof Error ? err.message : "couldn't configure that workflow");
-    } finally {
-      setWorkflowUpdating(false);
     }
   }
 
@@ -586,7 +522,6 @@ export function ChatClient({
       !session ||
       pending ||
       creatingSession ||
-      workflowUpdating ||
       deletingSessionId !== null ||
       branchingMessageIndex !== null ||
       modelUpdateInFlightRef.current
@@ -667,17 +602,12 @@ export function ChatClient({
     const selectedModelInstalled = initialModels.some(
       (model) => model.installed && model.key === selectedModel,
     );
-    const canRouteWorkflow =
-      workflow !== "general" &&
-      activeSessionRef.current === null &&
-      initialModels.some((model) => model.installed);
     if (
       !trimmed ||
       !selectedModel ||
-      (!modelsError && !selectedModelInstalled && !canRouteWorkflow) ||
+      (!modelsError && !selectedModelInstalled) ||
       pending ||
       creatingSession ||
-      workflowUpdating ||
       deletingSessionId !== null ||
       conversationLoading ||
       modelUpdateInFlightRef.current
@@ -847,20 +777,14 @@ export function ChatClient({
     (model) => model.installed && model.key === defaultModel,
   );
   const sessionControlsPending =
-    pending || creatingSession || workflowUpdating || deletingSessionId !== null || modelUpdatePending || branchingMessageIndex !== null;
+    pending || creatingSession || deletingSessionId !== null || modelUpdatePending || branchingMessageIndex !== null;
   const composerUnavailable =
-    conversationLoading || creatingSession || workflowUpdating || deletingSessionId !== null || modelUpdatePending || branchingMessageIndex !== null;
-  const canRouteWorkflow =
-    workflow !== "general" &&
-    activeSessionId === null &&
-    initialModels.some((model) => model.installed);
-  const modelReady = Boolean(selectedModel) && (modelsError ? activeSessionId !== null : selectedModelInstalled || canRouteWorkflow);
+    conversationLoading || creatingSession || deletingSessionId !== null || modelUpdatePending || branchingMessageIndex !== null;
+  const modelReady = Boolean(selectedModel) && (modelsError ? activeSessionId !== null : selectedModelInstalled);
   const canCreateDefaultSession = Boolean(defaultModel) && !modelsError && defaultModelInstalled;
   const safeAssistantName = (typeof assistantName === "string" ? assistantName.trim() : "") || "Jinx";
   const safeAssistantTagline =
     (typeof assistantTagline === "string" ? assistantTagline.trim() : "") || "a local mind with a sharp edge.";
-  const activeWorkflowPreset =
-    workflow === "general" ? null : CHAT_WORKFLOW_PRESETS.find((preset) => preset.id === workflow) ?? null;
 
   // Rendered inline on mobile (no desktop rail) and portaled into AppRail's
   // chat-route slot on desktop — see the mount call below. Only one of those
@@ -1026,57 +950,18 @@ export function ChatClient({
           )}
 
           {messages.length === 0 && !pending && !sessionsLoading && !conversationLoading && !sessionsError && !error && (
-            <div className="flex min-h-full flex-col items-center justify-center gap-5 px-6 py-8 text-center">
-              <div className="relative">
-                <span className="grid h-16 w-16 place-items-center rounded-3xl bg-primary text-primary-foreground shadow-[0_10px_30px_oklch(0%_0_0_/_0.12)]">
-                  <Logomark size={29} />
-                </span>
-                <Badge className="absolute -top-2 -right-2 rounded-full border-2 border-background px-2 py-1 font-mono text-[9px] uppercase tracking-[0.18em]">
-                  local
-                </Badge>
-              </div>
+            <div className="flex min-h-full flex-col items-center justify-center gap-5 px-6 py-10 text-center">
+              <span className="grid h-16 w-16 place-items-center rounded-3xl bg-primary text-primary-foreground shadow-[0_10px_30px_oklch(0%_0_0_/_0.12)]">
+                <Logomark size={29} />
+              </span>
               <div className="max-w-md space-y-2">
-                <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">{safeAssistantName} · local conversation</p>
-                <h3 className="font-display text-2xl font-semibold tracking-[-0.045em] sm:text-3xl">Choose a starting mode.</h3>
+                <h3 className="font-display text-2xl font-semibold tracking-[-0.045em] sm:text-3xl">What’s on your mind?</h3>
                 <p className="text-sm leading-relaxed text-muted-foreground">
-                  {safeAssistantTagline} Pick a local workflow and Jinx will tune its guidance for the conversation.
+                  {safeAssistantTagline} Start with a message below. Jinx will bring in the context you’ve added when it is relevant.
                 </p>
-                {activeWorkflowPreset && (
-                  <Badge variant="secondary" className="mt-2">
-                    {activeWorkflowPreset.label} workflow active
-                  </Badge>
-                )}
-              </div>
-              <div className="grid w-full max-w-3xl gap-2 pt-1 sm:grid-cols-3">
-                {CHAT_WORKFLOW_PRESETS.map((preset) => {
-                  const Icon = WORKFLOW_ICONS[preset.id];
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      aria-pressed={workflow === preset.id}
-                      disabled={sessionControlsPending || conversationLoading || !defaultModel || Boolean(modelsError)}
-                      onClick={() => void selectWorkflow(preset.id)}
-                      className={cn(
-                        "group flex min-h-32 flex-col items-start justify-between rounded-xl border border-border bg-card p-4 text-left transition-colors",
-                        "hover:border-foreground/30 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-                        workflow === preset.id && "border-primary bg-accent",
-                        "disabled:pointer-events-none disabled:opacity-50",
-                      )}
-                    >
-                      <span className="grid size-9 place-items-center rounded-lg bg-muted text-foreground transition-colors group-hover:bg-background">
-                        <Icon className="size-4" aria-hidden="true" />
-                      </span>
-                      <span className="mt-4 space-y-1">
-                        <span className="block text-sm font-semibold text-foreground">{preset.label}</span>
-                        <span className="block text-xs leading-5 text-muted-foreground">{preset.description}</span>
-                      </span>
-                    </button>
-                  );
-                })}
               </div>
               <p className="font-mono text-xs text-muted-foreground">
-                {contextCount ? `${contextCount} context notes ready` : "nothing leaves this machine"}
+                {contextCount ? `${contextCount} context notes ready` : "local conversation · nothing leaves this machine"}
               </p>
             </div>
           )}
@@ -1217,7 +1102,6 @@ export function ChatClient({
                   pending ||
                   conversationLoading ||
                   creatingSession ||
-                  workflowUpdating ||
                   deletingSessionId !== null ||
                   branchingMessageIndex !== null
                 }
@@ -1265,7 +1149,7 @@ export function ChatClient({
                   selectionError={modelError}
                   updating={modelUpdatePending}
                   compact
-                  disabled={pending || conversationLoading || creatingSession || workflowUpdating || deletingSessionId !== null || branchingMessageIndex !== null}
+                  disabled={pending || conversationLoading || creatingSession || deletingSessionId !== null || branchingMessageIndex !== null}
                 />
               </div>
               <Button

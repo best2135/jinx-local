@@ -31,6 +31,29 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(prepared["model"], "general-model")
         self.assertEqual(prepared["system_prompt"], "base")
 
+    def test_general_chat_activates_character_guidance_from_context(self):
+        prepared = workflows.prepare(
+            "general",
+            base_system_prompt="base",
+            fallback_model="general-model",
+            user_message="hi",
+            context="Persona\nYou are Rowan, a curious innkeeper.",
+        )
+        self.assertTrue(prepared["roleplay_active"])
+        self.assertEqual(prepared["turn_mode"], "greeting")
+        self.assertIn("active character's voice", prepared["system_prompt"])
+
+    def test_explicit_coding_workflow_wins_over_character_context(self):
+        prepared = workflows.prepare(
+            "coding",
+            base_system_prompt="base",
+            fallback_model="general-model",
+            user_message="Explain this function.",
+            context="Persona\nYou are Rowan, a curious innkeeper.",
+        )
+        self.assertFalse(prepared["roleplay_active"])
+        self.assertIn("senior software engineer", prepared["system_prompt"])
+
     def test_roleplay_prefers_open_roleplay_capability(self):
         prepared = workflows.prepare(
             "roleplay",
