@@ -139,17 +139,23 @@ export function InstalledModelPicker({
         </div>
       ) : loadError ? (
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <p role="alert" className="min-h-9 min-w-0 flex-1 rounded-full border border-destructive/40 px-4 py-2 text-sm text-destructive">
-            {loadError}
-          </p>
-          <ManageModelsLink />
+          <div className="flex min-w-0 flex-1 items-center gap-2 py-1.5">
+            <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
+            <p role="alert" className="min-w-0 truncate text-sm text-destructive" title={loadError}>
+              {loadError}
+            </p>
+          </div>
+          <ManageModelsLink compact />
         </div>
       ) : installedModels.length === 0 ? (
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <p role="status" className="min-h-9 min-w-0 flex-1 rounded-full border border-border px-4 py-2 text-sm text-muted-foreground">
-            {resolvedEmptyMessage}
-          </p>
-          <ManageModelsLink />
+          <div className="flex min-w-0 flex-1 items-center gap-2 py-1.5">
+            <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
+            <p role="status" className="min-w-0 truncate text-sm text-muted-foreground" title={resolvedEmptyMessage}>
+              {resolvedEmptyMessage}
+            </p>
+          </div>
+          <ManageModelsLink compact />
         </div>
       ) : (
         <>
