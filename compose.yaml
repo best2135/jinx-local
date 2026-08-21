@@ -53,11 +53,21 @@ services:
       LOCAL_LLM_URL: http://ollama:11434
       COMFYUI_URL: http://comfyui:8188
       COMFYUI_MODELS_DIR: /opt/ComfyUI/models
+      # The API only sees this explicit mount. Browser requests contain a
+      # workspace id plus a relative path; they never provide arbitrary host
+      # filesystem paths.
+      JINX_WORKSPACE_ROOT: /workspaces
       WEB_ORIGIN: http://localhost:3000
     expose:
       - "8000"
+    # The browser's terminal WebSocket uses a short-lived token rather than
+    # the internal API secret. Keep the port loopback-only; remote access can
+    # provide an explicit JINX_WORKSPACE_WS_ORIGIN through a trusted proxy.
+    ports:
+      - "127.0.0.1:8000:8000"
     volumes:
       - jinx_api_data:/app/api/data
+      - ${JINX_WORKSPACE_HOST_ROOT:-./workspaces}:/workspaces
       # Shared with the comfyui service below (same volume, same path) so the
       # API can write downloaded checkpoints straight into ComfyUI's models
       # folder — see api/models_download.py. No Docker socket access, so this
@@ -83,6 +93,7 @@ services:
       - .env.docker
     environment:
       FASTAPI_URL: http://api:8000
+      JINX_WORKSPACE_WS_ORIGIN: ${JINX_WORKSPACE_WS_ORIGIN:-ws://localhost:8000}
     depends_on:
       api:
         condition: service_healthy

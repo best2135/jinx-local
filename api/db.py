@@ -85,11 +85,21 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
   applied_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  relative_path TEXT NOT NULL,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_opened_at TEXT NOT NULL,
+  UNIQUE(user_id, relative_path)
+);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON chat_sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_session ON chat_messages(session_id);
 CREATE INDEX IF NOT EXISTS idx_generations_user ON generations(user_id);
 CREATE INDEX IF NOT EXISTS idx_devices_token_hash ON devices(token_hash);
 CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_workspaces_user_opened ON workspaces(user_id, last_opened_at DESC);
 """
 
 
@@ -180,6 +190,26 @@ def _migration_chat_workflows(conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE chat_sessions SET workflow = 'general' WHERE workflow IS NULL OR trim(workflow) = ''")
 
 
+def _migration_workspaces(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS workspaces (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          relative_path TEXT NOT NULL,
+          name TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          last_opened_at TEXT NOT NULL,
+          UNIQUE(user_id, relative_path)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_workspaces_user_opened "
+        "ON workspaces(user_id, last_opened_at DESC)"
+    )
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
@@ -187,6 +217,7 @@ _MIGRATIONS = (
     (4, _migration_job_control),
     (5, _migration_generation_provenance),
     (6, _migration_chat_workflows),
+    (7, _migration_workspaces),
 )
 
 
@@ -372,6 +403,86 @@ def set_settings(values: dict[str, str]):
             "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             list(values.items()),
         )
+
+
+# --- local workspaces -------------------------------------------------------
+
+def create_or_touch_workspace(user_id: str, relative_path: str, name: str) -> dict:
+    now = _now()
+    workspace_id = uuid.uuid4().hex
+    with _connect() as conn:
+        existing = conn.execute(
+            "SELECT id FROM workspaces WHERE user_id = ? AND relative_path = ?",
+            (user_id, relative_path),
+        ).fetchone()
+        if existing is None:
+            conn.execute(
+                "INSERT INTO workspaces "
+                "(id, user_id, relative_path, name, created_at, last_opened_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (workspace_id, user_id, relative_path, name, now, now),
+            )
+        else:
+            workspace_id = str(existing["id"])
+            conn.execute(
+                "UPDATE workspaces SET name = ?, last_opened_at = ? "
+                "WHERE id = ? AND user_id = ?",
+                (name, now, workspace_id, user_id),
+            )
+        row = conn.execute(
+            "SELECT id, user_id, relative_path, name, created_at, last_opened_at "
+            "FROM workspaces WHERE id = ? AND user_id = ?",
+            (workspace_id, user_id),
+        ).fetchone()
+        return dict(row)
+
+
+def list_workspaces(user_id: str) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, user_id, relative_path, name, created_at, last_opened_at "
+            "FROM workspaces WHERE user_id = ? ORDER BY last_opened_at DESC",
+            (user_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def get_workspace(workspace_id: str, user_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT id, user_id, relative_path, name, created_at, last_opened_at "
+            "FROM workspaces WHERE id = ? AND user_id = ?",
+            (workspace_id, user_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def touch_workspace(workspace_id: str, user_id: str) -> bool:
+    with _connect() as conn:
+        cursor = conn.execute(
+            "UPDATE workspaces SET last_opened_at = ? WHERE id = ? AND user_id = ?",
+            (_now(), workspace_id, user_id),
+        )
+        return cursor.rowcount == 1
+
+
+def delete_workspace(workspace_id: str, user_id: str) -> bool:
+    with _connect() as conn:
+        cursor = conn.execute(
+            "DELETE FROM workspaces WHERE id = ? AND user_id = ?",
+            (workspace_id, user_id),
+        )
+        return cursor.rowcount == 1
+
+
+def get_active_workspace_id(user_id: str) -> str | None:
+    key = f"workspace.active.{user_id}"
+    return get_settings([key]).get(key)
+
+
+def set_active_workspace_id(user_id: str, workspace_id: str | None) -> None:
+    key = f"workspace.active.{user_id}"
+    set_settings({key: workspace_id or ""})
 
 
 # --- chat sessions ---------------------------------------------------------

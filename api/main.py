@@ -21,13 +21,14 @@ import threading
 import uuid
 from typing import Literal
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api import (
     chat_store,
+    code_assistant,
     db,
     image_models,
     job_states,
@@ -35,8 +36,11 @@ from api import (
     operations,
     settings_store,
     system_health,
+    terminal_sessions,
     video_models,
     workflows,
+    workspace_fs,
+    workspaces,
 )
 from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
 from api.image_intent import route_image_intent
@@ -53,7 +57,7 @@ app = FastAPI(title="jinx-web API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_methods=["GET", "POST", "PATCH"],
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -317,6 +321,129 @@ class SettingsUpdateRequest(BaseModel):
     video_model: str = ""
 
 
+class WorkspaceConfigResponse(BaseModel):
+    configured: bool
+    root_name: str
+    error: str | None = None
+    max_file_bytes: int
+
+
+class WorkspaceInfo(BaseModel):
+    id: str
+    relative_path: str
+    name: str
+    created_at: str
+    last_opened_at: str
+    active: bool = False
+
+
+class WorkspaceListResponse(BaseModel):
+    workspaces: list[WorkspaceInfo]
+
+
+class WorkspaceOpenRequest(BaseModel):
+    user_id: str = "local"
+    relative_path: str = ""
+
+
+class WorkspaceEntry(BaseModel):
+    name: str
+    path: str
+    kind: Literal["file", "directory", "other"]
+    size: int | None = None
+    modified_at: float
+    language: str | None = None
+
+
+class WorkspaceTreeResponse(BaseModel):
+    path: str
+    entries: list[WorkspaceEntry]
+    truncated: bool = False
+
+
+class WorkspaceFileResponse(BaseModel):
+    path: str
+    name: str
+    language: str
+    content: str
+    size: int
+    sha256: str
+    modified_at: float
+
+
+class WorkspaceFileWriteRequest(BaseModel):
+    user_id: str = "local"
+    path: str
+    content: str
+    expected_sha256: str | None = None
+
+
+class WorkspaceEntryCreateRequest(BaseModel):
+    user_id: str = "local"
+    parent_path: str = ""
+    name: str
+    kind: Literal["file", "directory"]
+
+
+class WorkspaceEntryRenameRequest(BaseModel):
+    user_id: str = "local"
+    path: str
+    name: str
+
+
+class WorkspaceEntryMutationRequest(BaseModel):
+    user_id: str = "local"
+    operation: Literal["create", "rename", "delete"]
+    path: str = ""
+    parent_path: str = ""
+    name: str = ""
+    kind: Literal["file", "directory"] | None = None
+
+
+class WorkspaceSearchResponse(BaseModel):
+    results: list[dict]
+
+
+class CodeAssistRequest(BaseModel):
+    user_id: str = "local"
+    action: Literal["ask", "explain", "fix", "refactor", "tests", "document"] = "ask"
+    prompt: str
+    active_file: str | None = None
+    selected_text: str | None = None
+    referenced_files: list[str] = Field(default_factory=list)
+    terminal_context: str | None = None
+
+
+class CodeAssistEdit(BaseModel):
+    path: str
+    original_sha256: str
+    proposed_content: str
+    diff: str
+    rationale: str
+
+
+class CodeAssistResponse(BaseModel):
+    answer: str
+    action: str
+    model: str
+    files_considered: list[str]
+    edits: list[CodeAssistEdit]
+
+
+class CodeApplyEditRequest(BaseModel):
+    user_id: str = "local"
+    path: str
+    content: str
+    expected_sha256: str
+
+
+class TerminalStartResponse(BaseModel):
+    terminal_id: str
+    token: str
+    expires_in: int
+    websocket_path: str
+
+
 class PairingStartResponse(BaseModel):
     code: str
     expires_at: str
@@ -376,6 +503,12 @@ class SystemHealthResponse(BaseModel):
 async def _startup():
     await asyncio.to_thread(db.init_db)
     await settings_store.ensure_defaults()
+    try:
+        await asyncio.to_thread(workspace_fs.ensure_root)
+    except workspace_fs.WorkspaceError as exc:
+        # A missing Docker bind mount should make the Code screen actionable,
+        # not prevent chat/image/video from starting.
+        print(f"[api/workspaces] unavailable: {exc}")
 
 
 def _ollama_registry_error(exc: Exception) -> HTTPException:
@@ -698,6 +831,306 @@ async def _handle_direct_image_chat(
 @app.get("/health")
 async def health():
     return {"ok": True, "models": list(MODEL_CHOICES)}
+
+
+def _workspace_error(exc: workspace_fs.WorkspaceError) -> HTTPException:
+    if isinstance(exc, workspace_fs.WorkspaceNotConfigured):
+        return HTTPException(status_code=503, detail=str(exc))
+    if isinstance(exc, workspace_fs.WorkspaceConflict):
+        return HTTPException(status_code=409, detail=str(exc))
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/workspaces/config", response_model=WorkspaceConfigResponse)
+async def workspace_config(x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+    return WorkspaceConfigResponse(**await asyncio.to_thread(workspace_fs.root_info))
+
+
+@app.get("/workspaces", response_model=WorkspaceListResponse)
+async def workspace_list(user_id: str = "local", x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+    return WorkspaceListResponse(
+        workspaces=[WorkspaceInfo(**item) for item in await asyncio.to_thread(workspaces.list_for_user, user_id.strip() or "local")]
+    )
+
+
+@app.post("/workspaces", response_model=WorkspaceInfo)
+async def workspace_open(req: WorkspaceOpenRequest, x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+    try:
+        item = await asyncio.to_thread(workspaces.open_for_user, req.user_id.strip() or "local", req.relative_path)
+    except workspace_fs.WorkspaceError as exc:
+        raise _workspace_error(exc) from exc
+    return WorkspaceInfo(**item)
+
+
+@app.patch("/workspaces/{workspace_id}", response_model=WorkspaceInfo)
+async def workspace_touch_or_close(
+    workspace_id: str,
+    active: bool = True,
+    user_id: str = "local",
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    owner = user_id.strip() or "local"
+    item = await asyncio.to_thread(
+        workspaces.touch_for_user if active else workspaces.close_for_user,
+        workspace_id,
+        owner,
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="unknown workspace")
+    return WorkspaceInfo(**item)
+
+
+@app.delete("/workspaces/{workspace_id}")
+async def workspace_delete(
+    workspace_id: str,
+    user_id: str = "local",
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    ok = await asyncio.to_thread(workspaces.delete_for_user, workspace_id, user_id.strip() or "local")
+    if not ok:
+        raise HTTPException(status_code=404, detail="unknown workspace")
+    return {"ok": True}
+
+
+@app.get("/workspaces/{workspace_id}/tree", response_model=WorkspaceTreeResponse)
+async def workspace_tree(
+    workspace_id: str,
+    path: str = "",
+    user_id: str = "local",
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        row = await asyncio.to_thread(workspaces.row_for_fs, workspace_id, user_id.strip() or "local")
+        result = await asyncio.to_thread(workspace_fs.list_directory, row["relative_path"], path)
+    except workspace_fs.WorkspaceError as exc:
+        raise _workspace_error(exc) from exc
+    return WorkspaceTreeResponse(**result)
+
+
+@app.get("/workspaces/{workspace_id}/file", response_model=WorkspaceFileResponse)
+async def workspace_file(
+    workspace_id: str,
+    path: str,
+    user_id: str = "local",
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        row = await asyncio.to_thread(workspaces.row_for_fs, workspace_id, user_id.strip() or "local")
+        result = await asyncio.to_thread(workspace_fs.read_file, row["relative_path"], path)
+    except workspace_fs.WorkspaceError as exc:
+        raise _workspace_error(exc) from exc
+    return WorkspaceFileResponse(**result)
+
+
+@app.put("/workspaces/{workspace_id}/file", response_model=WorkspaceFileResponse)
+async def workspace_file_write(
+    workspace_id: str,
+    req: WorkspaceFileWriteRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        row = await asyncio.to_thread(workspaces.row_for_fs, workspace_id, req.user_id.strip() or "local")
+        result = await asyncio.to_thread(
+            workspace_fs.write_file,
+            row["relative_path"],
+            req.path,
+            req.content,
+            req.expected_sha256,
+        )
+    except workspace_fs.WorkspaceError as exc:
+        raise _workspace_error(exc) from exc
+    return WorkspaceFileResponse(**result)
+
+
+@app.post("/workspaces/{workspace_id}/entries")
+async def workspace_entries(
+    workspace_id: str,
+    req: WorkspaceEntryMutationRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    owner = req.user_id.strip() or "local"
+    try:
+        row = await asyncio.to_thread(workspaces.row_for_fs, workspace_id, owner)
+        if req.operation == "create":
+            if req.kind is None:
+                raise workspace_fs.WorkspaceConflict("kind is required when creating an entry")
+            result = await asyncio.to_thread(
+                workspace_fs.create_entry,
+                row["relative_path"],
+                req.parent_path,
+                req.name,
+                req.kind,
+            )
+            return {"entry": result}
+        if req.operation == "rename":
+            result = await asyncio.to_thread(workspace_fs.rename_entry, row["relative_path"], req.path, req.name)
+            return {"entry": result}
+        await asyncio.to_thread(workspace_fs.delete_entry, row["relative_path"], req.path)
+        return {"ok": True}
+    except workspace_fs.WorkspaceError as exc:
+        raise _workspace_error(exc) from exc
+
+
+@app.get("/workspaces/{workspace_id}/search", response_model=WorkspaceSearchResponse)
+async def workspace_search(
+    workspace_id: str,
+    q: str,
+    user_id: str = "local",
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    if len(q.strip()) > 120:
+        raise HTTPException(status_code=400, detail="search query must be 120 characters or fewer")
+    try:
+        row = await asyncio.to_thread(workspaces.row_for_fs, workspace_id, user_id.strip() or "local")
+        result = await asyncio.to_thread(workspace_fs.search_files, row["relative_path"], q)
+    except workspace_fs.WorkspaceError as exc:
+        raise _workspace_error(exc) from exc
+    return WorkspaceSearchResponse(results=result)
+
+
+@app.post("/workspaces/{workspace_id}/assist", response_model=CodeAssistResponse)
+async def workspace_assist(
+    workspace_id: str,
+    req: CodeAssistRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    owner = req.user_id.strip() or "local"
+    if len(req.referenced_files) > code_assistant.MAX_REFERENCED_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"at most {code_assistant.MAX_REFERENCED_FILES} referenced files can be supplied",
+        )
+    try:
+        row = await asyncio.to_thread(workspaces.row_for_fs, workspace_id, owner)
+        settings = await settings_store.get_assistant_settings()
+        result = await asyncio.to_thread(
+            code_assistant.run_assistant,
+            workspace_path=row["relative_path"],
+            action=req.action,
+            user_prompt=req.prompt,
+            active_file=req.active_file,
+            selected_text=req.selected_text,
+            referenced_files=req.referenced_files,
+            terminal_context=req.terminal_context,
+            model=str(settings["chat_model"]),
+        )
+    except code_assistant.CodeAssistantError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except workspace_fs.WorkspaceError as exc:
+        raise _workspace_error(exc) from exc
+    except Exception as exc:
+        print(f"[api/workspaces] coding assistant failed: {exc}")
+        raise HTTPException(status_code=502, detail="local coding assistant is unavailable") from exc
+    return CodeAssistResponse(**result)
+
+
+@app.post("/workspaces/{workspace_id}/edits/apply", response_model=WorkspaceFileResponse)
+async def workspace_apply_edit(
+    workspace_id: str,
+    req: CodeApplyEditRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    owner = req.user_id.strip() or "local"
+    try:
+        row = await asyncio.to_thread(workspaces.row_for_fs, workspace_id, owner)
+        result = await asyncio.to_thread(
+            workspace_fs.write_file,
+            row["relative_path"],
+            req.path,
+            req.content,
+            req.expected_sha256,
+        )
+    except workspace_fs.WorkspaceError as exc:
+        raise _workspace_error(exc) from exc
+    return WorkspaceFileResponse(**result)
+
+
+@app.post("/workspaces/{workspace_id}/terminal", response_model=TerminalStartResponse)
+async def workspace_terminal_start(
+    workspace_id: str,
+    user_id: str = "local",
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    owner = user_id.strip() or "local"
+    try:
+        row = await asyncio.to_thread(workspaces.row_for_fs, workspace_id, owner)
+        cwd, _ = await asyncio.to_thread(workspace_fs.workspace_directory, row["relative_path"])
+        result = await asyncio.to_thread(terminal_sessions.terminal_manager.issue, workspace_id, owner, cwd)
+    except workspace_fs.WorkspaceError as exc:
+        raise _workspace_error(exc) from exc
+    return TerminalStartResponse(**result)
+
+
+@app.websocket("/workspaces/{workspace_id}/terminal/{terminal_id}")
+async def workspace_terminal_socket(websocket: WebSocket, workspace_id: str, terminal_id: str):
+    token = websocket.query_params.get("token", "")
+    session = terminal_sessions.terminal_manager.accept(workspace_id, terminal_id, token)
+    if session is None:
+        await websocket.close(code=4401, reason="invalid or expired terminal token")
+        return
+
+    await websocket.accept()
+    await websocket.send_json({"type": "ready", "terminal_id": terminal_id})
+
+    async def send_output() -> None:
+        while not session.closed.is_set():
+            chunk = await terminal_sessions.next_output(session)
+            if chunk is None:
+                await websocket.send_json({"type": "exit"})
+                return
+            if chunk:
+                await websocket.send_json({"type": "output", "data": chunk})
+
+    async def receive_input() -> None:
+        while True:
+            payload = terminal_sessions.parse_message(await websocket.receive_text())
+            kind = payload.get("type")
+            if kind == "input":
+                data = payload.get("data")
+                if not isinstance(data, str) or len(data.encode("utf-8")) > terminal_sessions.MAX_INPUT_BYTES:
+                    raise terminal_sessions.TerminalSessionError("terminal input is invalid")
+                session.pty.write(data)
+            elif kind == "resize":
+                terminal_sessions.resize(session, payload)
+            elif kind == "close":
+                return
+            else:
+                raise terminal_sessions.TerminalSessionError("unknown terminal message")
+
+    output_task = asyncio.create_task(send_output())
+    input_task = asyncio.create_task(receive_input())
+    try:
+        done, pending = await asyncio.wait(
+            {output_task, input_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in done:
+            error = task.exception()
+            if isinstance(error, terminal_sessions.TerminalSessionError):
+                await websocket.send_json({"type": "error", "error": str(error)})
+            elif error is not None and not isinstance(error, WebSocketDisconnect):
+                print(f"[api/workspaces] terminal socket failed: {error}")
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        terminal_sessions.terminal_manager.close(terminal_id)
 
 
 @app.get("/image", response_model=ModelListResponse)

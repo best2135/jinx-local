@@ -244,7 +244,7 @@ def choose_model(workflow: str, installed_models: list[dict[str, Any]], fallback
         capability_ranked: list[tuple[int, str]] = []
         for key, entry in entries:
             raw_capabilities = entry.get("capabilities")
-            if not isinstance(raw_capabilities, (list, tuple, set)):
+            if not isinstance(raw_capabilities, list | tuple | set):
                 continue
             capabilities = {str(value).casefold() for value in raw_capabilities}
             for priority, capability in enumerate(definition.preferred_capabilities):

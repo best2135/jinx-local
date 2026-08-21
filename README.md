@@ -110,6 +110,18 @@ between the frontend and backend so the API can trust that a request came
 from the frontend and not directly from the internet. This is unrelated to
 user authentication; the app is single-tenant and has no login.
 
+### Code workspace mount
+
+The Code workspace is deliberately scoped to one configured directory. In
+Docker, set `JINX_WORKSPACE_HOST_ROOT` in `.env.docker`; Compose mounts that
+host directory at `/workspaces` inside FastAPI and sets
+`JINX_WORKSPACE_ROOT=/workspaces`. If it is omitted, the repository's
+`./workspaces` directory is used. The browser can select folders only inside
+this mount and sends workspace-relative paths, never arbitrary host paths.
+
+For non-Docker development, set `JINX_WORKSPACE_ROOT` to the host directory
+you want to expose before starting `scripts/dev.sh`.
+
 ### Local chat workflows (opt-in)
 
 The experimental Coding, Roleplay, and Education workflow engine is disabled
