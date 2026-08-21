@@ -68,7 +68,7 @@ export default async function SettingsPage() {
     // which Next requires to sit under a Suspense boundary.
     <Suspense
       fallback={
-        <div className="app-page mx-auto w-full max-w-[1040px] px-4 py-7 sm:px-7 sm:py-8">
+        <div className="app-page mx-auto w-full max-w-[1180px] px-4 py-7 sm:px-7 sm:py-8">
           <p role="status" className="text-sm text-muted-foreground">
             loading settings…
           </p>

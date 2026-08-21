@@ -34,10 +34,12 @@ edited beyond what a task specifically requires. This project uses shadcn's
 (`components.json` is the source of truth for these choices — do not run
 `shadcn init` again or change its style/baseColor without updating this file).
 Radix primitives (via the unified `radix-ui` package) sit underneath: Popover
-for the model picker, AlertDialog for confirmations, Dialog for the archive
-preview, DropdownMenu for session actions, Tabs for the character context
-panel and Accordion for settings' collapsible sections, RadioGroup for the
-pairing network choice, Command (`cmdk`) for the model picker's search list.
+for the model picker, AlertDialog for confirmations, Dialog for the settings
+shell and archive preview, DropdownMenu for session actions, Tabs for the
+character context panel, Accordion only for optional model pulls and
+revoked-device details, RadioGroup for the pairing network choice, and Command
+(`cmdk`) for the model picker's search list. Settings navigation is a simple
+searchable list, not a tab strip or setup wizard.
 
 Icons are lucide-react exclusively — no hand-drawn inline SVGs. `Logomark.tsx`
 is the one deliberate exception (the app's own mark, not a generic icon).
@@ -127,7 +129,14 @@ unless a future decision explicitly changes the tap-target policy.
   both at once, which is what keeps `#chat-sessions-heading`/
   `#conversation-search` from colliding. Messages stay in the center, composer
   anchored at the bottom; the composer is a single surface with model and
-  visual controls inside it. The message thread keeps a custom `role="log"`
+  visual controls inside it. Its plus menu is intentionally local-only: add
+  photos and files, choose an image from Archive, or enter Create image mode;
+  external web/search/connectors do not belong in this workflow. Attached
+  image previews and a small Create image/Edit image badge keep the inferred
+  mode visible without turning the composer into a second panel. The image
+  model picker appears in the same toolbar only when a visual action is
+  active, while the existing chat model picker remains independent. The
+  message thread keeps a custom `role="log"`
   scroll-anchored container (no shadcn equivalent) and React's
   `ViewTransition` for message enter animation — don't replace either.
 - `/image` and `/video` are control-panel-plus-canvas workbenches, not two
@@ -172,11 +181,31 @@ unless a future decision explicitly changes the tap-target policy.
   falls back to its indeterminate state for a single, non-chained render.
 - `/archive` is a simple media library with a responsive grid of `Card`s, a
   `Dialog`-based preview, download, and delete actions.
-- `/settings` is a labeled form with anchored `Card` sections for the
-  assistant, model management, and paired devices. Collapsible subsections
-  (advanced behavior, image/video models, revoked devices) are each an
-  independent single-item `Accordion`, not a shared mutually-exclusive group.
-  Keep save state visible without covering the work.
+- `/settings` is a focused settings dialog over the current workspace, modeled
+  on desktop application settings: the app remains visible but dimmed behind a
+  centered, wide panel with a left navigation pane and one selected section in
+  the right pane. The dialog closes with Escape, the close control, or the
+  backdrop and returns to `/chat`; preserve the section in `?section=` for deep
+  links. The left pane contains a search field and compact labeled navigation
+  for `General`, `Models`, `Devices`, and `System`. The right pane owns the
+  scroll position and uses generous heading rhythm plus one-level bordered
+  setting groups. Do not add onboarding chrome, assistant branding, a helper
+  column, or nested cards.
+
+  `General` owns the optional system prompt and a link to the per-conversation
+  context panel (personas, memories, and lorebooks). Do not foreground the
+  assistant name or tagline. `Models` puts the default chat, image, and video
+  selectors in one consistent group, then lists downloadable image/video
+  models as flat rows with friendly names, installed state, technical details,
+  and real download progress. `Devices` owns pairing, route choice, active
+  devices, and revoked devices. `System` owns read-only local service, GPU,
+  and model-library health. Keep save state visible only when the form is
+  dirty, saving, saved, or errored.
+
+  On narrow screens, the dialog fills the viewport with a compact top
+  navigation strip and a scrollable selected section while the same close and
+  deep-link behavior remains intact. Do not add fake settings for capabilities
+  that have no existing handler or API.
 - The shared shell uses a compact desktop rail (`AppRail.tsx`) for route
   navigation and keeps the existing horizontal `HeaderNav.tsx` links as a
   small-screen fallback. Do not re-add a persistent footer that reduces the

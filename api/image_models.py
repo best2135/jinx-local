@@ -93,7 +93,10 @@ def _workflow(
             "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
             "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "jinxweb_flux", "images": ["8", 0]}},
         })
-        params = {"seed": seed, "width": width, "height": height, "steps": 20, "cfg": 1}
+        params = {
+            "seed": seed, "width": width, "height": height, "steps": 20, "cfg": 1,
+            "negative_prompt": _NEGATIVE_PROMPT,
+        }
         return graph, params
 
     clip_ref = ["4", 1]
@@ -129,12 +132,21 @@ def _workflow(
     params = {
         "seed": seed, "width": width, "height": height,
         "steps": profile.get("steps", 30), "cfg": profile.get("cfg", 4),
+        "negative_prompt": _NEGATIVE_PROMPT,
     }
     return graph, params
 
 
 _UPSCALE_SCALE_BY = 1.5  # conservative — a bigger factor drifts further from the source at a fixed denoise
 _UPSCALE_DENOISE = 0.4  # low enough to preserve the source's composition; high enough to add real detail
+_EDIT_DENOISE = 0.68  # stronger than upscale: enough freedom for a requested restyle, still source-aware
+
+
+def _png_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Read dimensions from ComfyUI's PNG output without another dependency."""
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
 
 
 def _upscale_workflow(prompt: str, seed: int, model_key: str, image_name: str) -> tuple[dict, dict]:
@@ -173,6 +185,61 @@ def _upscale_workflow(prompt: str, seed: int, model_key: str, image_name: str) -
     params = {
         "seed": seed, "scale_by": _UPSCALE_SCALE_BY, "denoise": _UPSCALE_DENOISE,
         "steps": profile.get("steps", 30), "cfg": profile.get("cfg", 4),
+        "negative_prompt": _NEGATIVE_PROMPT,
+    }
+    return graph, params
+
+
+def _edit_workflow(prompt: str, seed: int, model_key: str, image_name: str) -> tuple[dict, dict]:
+    """LoadImage -> VAEEncode -> KSampler -> VAEDecode for image editing.
+
+    Editing keeps the source dimensions and composition instead of applying
+    the upscale operation's 1.5x resize. The denoise value is deliberately
+    exposed in the archive parameter snapshot so a later UI can offer a
+    controlled "preserve more / change more" setting without changing the
+    job contract.
+    """
+    profile = MODEL_CHOICES[model_key]
+    clip_ref = ["2", 1]
+    graph = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "2": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": profile["ckpt_name"]}},
+        "3": {"class_type": "VAEEncode", "inputs": {"pixels": ["1", 0], "vae": ["2", 2]}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": clip_ref}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": _NEGATIVE_PROMPT, "clip": clip_ref}},
+        "6": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": seed,
+                "steps": profile.get("steps", 30),
+                "cfg": profile.get("cfg", 4),
+                "sampler_name": profile.get("sampler_name", "dpmpp_2m"),
+                "scheduler": profile.get("scheduler", "karras"),
+                "denoise": _EDIT_DENOISE,
+                "model": ["2", 0],
+                "positive": ["4", 0],
+                "negative": ["5", 0],
+                "latent_image": ["3", 0],
+            },
+        },
+        "7": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["2", 2]}},
+        "8": {"class_type": "SaveImage", "inputs": {"filename_prefix": "jinxweb_edit", "images": ["7", 0]}},
+    }
+    if profile.get("clip_skip"):
+        graph["9"] = {
+            "class_type": "CLIPSetLastLayer",
+            "inputs": {"stop_at_clip_layer": -profile["clip_skip"], "clip": clip_ref},
+        }
+        graph["4"]["inputs"]["clip"] = ["9", 0]
+        graph["5"]["inputs"]["clip"] = ["9", 0]
+    params = {
+        "mode": "image-to-image",
+        "seed": seed,
+        "source_dimensions": "preserved",
+        "denoise": _EDIT_DENOISE,
+        "steps": profile.get("steps", 30),
+        "cfg": profile.get("cfg", 4),
+        "negative_prompt": _NEGATIVE_PROMPT,
     }
     return graph, params
 
@@ -218,17 +285,20 @@ def _comfy_generate(
 def _run_job(
     job_id: str, prompt: str, model_key: str, user_id: str,
     width: int | None = None, height: int | None = None, gen_id: str | None = None, session_id: str | None = None,
+    operation: str | None = None, params_extra: dict | None = None,
 ):
     def work():
         db.update_job(job_id, status_text="enhancing prompt…")
         enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "image", model_key)[:_MAX_PROMPT_LEN]
         data, params = _comfy_generate(enhanced_prompt, model_key, width, height, job_id=job_id)
+        if params_extra:
+            params.update(params_extra)
         IMAGE_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.png"
         (IMAGE_DIR / file_name).write_bytes(data)
         db.record_generation(
             user_id, "image", model_key, enhanced_prompt, file_name, gen_id=gen_id,
-            job_id=job_id, params_json=json.dumps(params, separators=(",", ":")), session_id=session_id,
+            job_id=job_id, operation=operation, params_json=json.dumps(params, separators=(",", ":")), session_id=session_id,
         )
         return {"result_file": file_name}
 
@@ -238,6 +308,7 @@ def _run_job(
 def start_job(
     prompt: str, user_id: str, model_key: str = DEFAULT_MODEL,
     width: int | None = None, height: int | None = None, gen_id: str | None = None, session_id: str | None = None,
+    *, operation: str | None = None, params_extra: dict | None = None,
 ) -> str:
     """Returns a job_id immediately — width/height are optional per-request
     overrides (clamped to a multiple of 8 in [512, 2048] by `_workflow`),
@@ -253,7 +324,7 @@ def start_job(
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
 
     job_id = db.create_job(user_id, "image", model_key)
-    _run_job(job_id, prompt, model_key, user_id, width, height, gen_id, session_id)
+    _run_job(job_id, prompt, model_key, user_id, width, height, gen_id, session_id, operation, params_extra)
     return job_id
 
 
@@ -273,6 +344,26 @@ def _upscale_comfy_generate(image_bytes: bytes, prompt: str, model_key: str, job
         raise job_states.JobCancelledError("cancelled by user")
 
     image_info = history["outputs"]["9"]["images"][0]
+    data = _comfy.fetch_output_bytes(image_info["filename"], image_info["subfolder"], image_info["type"])
+    return data, params
+
+
+def _edit_comfy_generate(image_bytes: bytes, prompt: str, model_key: str, job_id: str | None = None) -> tuple[bytes, dict]:
+    seed = random.randint(0, 2**32 - 1)
+    image_name = _comfy.upload_image(image_bytes, filename="jinxweb-edit-src.png")
+    graph, params = _edit_workflow(prompt, seed, model_key, image_name)
+
+    prompt_id = _comfy.submit_workflow(graph)
+
+    def on_tick():
+        return bool(job_id and db.job_cancel_requested(job_id))
+
+    history = _comfy.poll_history(prompt_id, timeout=COMFYUI_TIMEOUT, poll_interval=1.0, on_tick=on_tick)
+    if history is None:
+        _cancel_prompt(prompt_id)
+        raise job_states.JobCancelledError("cancelled by user")
+
+    image_info = history["outputs"]["8"]["images"][0]
     data = _comfy.fetch_output_bytes(image_info["filename"], image_info["subfolder"], image_info["type"])
     return data, params
 
@@ -309,6 +400,65 @@ def start_upscale_job(
         return {"result_file": file_name}
 
     job_runner.run_job(job_id, work, label="upscale job")
+    return job_id
+
+
+def start_edit_job(
+    image_bytes: bytes,
+    user_id: str,
+    model_key: str,
+    prompt: str = "",
+    parent_id: str | None = None,
+    session_id: str | None = None,
+    source_metadata: list[dict] | None = None,
+    gen_id: str | None = None,
+) -> str:
+    """Start a local image-to-image edit while preserving archive provenance."""
+    if model_key not in MODEL_CHOICES:
+        raise ValueError(f"unknown image model: {model_key}")
+    if "image_to_image" not in MODEL_CHOICES[model_key].get("capabilities", []):
+        raise ValueError("the selected image model does not support image editing")
+    if not image_bytes:
+        raise ValueError("an image is required for editing")
+    prompt = prompt.strip()[:_MAX_PROMPT_LEN]
+
+    job_id = db.create_job(user_id, "image", model_key)
+
+    def work():
+        db.update_job(job_id, status_text="enhancing edit prompt…")
+        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "image", model_key)[:_MAX_PROMPT_LEN]
+        data, params = _edit_comfy_generate(image_bytes, enhanced_prompt, model_key, job_id=job_id)
+        IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+        inputs_dir = IMAGE_DIR / "inputs"
+        inputs_dir.mkdir(parents=True, exist_ok=True)
+        source_file = f"inputs/{job_id}.png"
+        (IMAGE_DIR / source_file).write_bytes(image_bytes)
+        source_dimensions = _png_dimensions(image_bytes)
+        output_dimensions = _png_dimensions(data)
+        params.update({
+            "source_file": source_file,
+            "source_images": source_metadata or [],
+            "source_dimensions": {
+                "width": source_dimensions[0], "height": source_dimensions[1],
+            } if source_dimensions else "preserved",
+        })
+        if output_dimensions:
+            width, height = output_dimensions
+            params.update({
+                "width": width,
+                "height": height,
+                "aspect_ratio": f"{width}:{height}",
+            })
+        file_name = f"{job_id}.png"
+        (IMAGE_DIR / file_name).write_bytes(data)
+        db.record_generation(
+            user_id, "image", model_key, enhanced_prompt or "(image edit)", file_name,
+            gen_id=gen_id, job_id=job_id, parent_id=parent_id, operation="image_edit",
+            params_json=json.dumps(params, separators=(",", ":")), session_id=session_id,
+        )
+        return {"result_file": file_name}
+
+    job_runner.run_job(job_id, work, label="image edit job")
     return job_id
 
 

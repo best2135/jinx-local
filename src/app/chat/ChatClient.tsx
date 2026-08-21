@@ -2,7 +2,20 @@
 
 import { startTransition, useEffect, useRef, useState, ViewTransition } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUp, Loader2, Search, Sparkles, X } from "lucide-react";
+import {
+  ArrowUp,
+  FileImage,
+  Image as ImageIcon,
+  ImagePlus,
+  Library,
+  Loader2,
+  Paperclip,
+  Plus,
+  Search,
+  Sparkles,
+  WandSparkles,
+  X,
+} from "lucide-react";
 
 import { Artifact } from "@/components/chat/Artifact";
 import { ChatHeader } from "@/components/chat/ChatHeader";
@@ -14,17 +27,47 @@ import { ModelPicker } from "@/components/ModelPicker";
 import { Logomark } from "@/components/Logomark";
 import { MarkdownMessage } from "@/components/MarkdownMessage";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { useMediaQuery } from "@/lib/use-media-query";
 import type { ChatAttachment, ModelInfo } from "@/lib/api";
-import { loadVisualPreference, saveVisualPreference } from "@/lib/chat-storage";
+import { consumeChatImageDraft, loadVisualPreference, saveVisualPreference } from "@/lib/chat-storage";
 import { useChatContext } from "@/app/chat/useChatContext";
 import { useChatRailSlot } from "@/components/ChatRailSlot";
 import { isChatWorkflowId, type ChatWorkflowId } from "@/lib/workflows";
 
 type InlineImageAttachment = ChatAttachment & { image_base64?: string };
+
+type ImageMode = "auto" | "image_generate" | "image_edit";
+
+interface ComposerImage {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+  dataUrl: string;
+  sourceGenerationId?: string;
+}
+
+interface InputImagePreview {
+  name: string;
+  mimeType: string;
+  dataUrl?: string;
+  sourceGenerationId?: string;
+}
 
 interface Message {
   id: string;
@@ -32,6 +75,7 @@ interface Message {
   text: string;
   time: string;
   attachment?: InlineImageAttachment;
+  inputImages?: InputImagePreview[];
   imageError?: string;
 }
 
@@ -78,7 +122,35 @@ function parseImageAttachment(value: unknown): InlineImageAttachment | undefined
     ...(typeof candidate.image_base64 === "string" && candidate.image_base64
       ? { image_base64: candidate.image_base64 }
       : {}),
+    ...(candidate.mode === "image-to-image" ? { mode: "image-to-image" as const } : {}),
   };
+}
+
+function parseInputAttachments(value: unknown): InputImagePreview[] | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const candidate = value as { kind?: unknown; images?: unknown };
+  if (candidate.kind !== "input_images" || !Array.isArray(candidate.images)) return undefined;
+  const images = candidate.images.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const image = item as Record<string, unknown>;
+    if (typeof image.name !== "string" || typeof image.mime_type !== "string") return [];
+    return [
+      {
+        name: image.name,
+        mimeType: image.mime_type,
+        ...(typeof image.source_generation_id === "string" ? { sourceGenerationId: image.source_generation_id } : {}),
+      },
+    ];
+  });
+  return images.length ? images : undefined;
+}
+
+interface ArchiveImage {
+  id: string;
+  kind: "image";
+  prompt: string;
+  model: string;
+  created_at: string;
 }
 
 function parseSessionSummary(value: unknown): ChatSessionSummary | null {
@@ -154,6 +226,12 @@ export function ChatClient({
   const [selectedModel, setSelectedModel] = useState(defaultModel);
   const [workflow, setWorkflow] = useState<ChatWorkflowId>("general");
   const [imageModel, setImageModel] = useState(defaultImageModel);
+  const [imageMode, setImageMode] = useState<ImageMode>("auto");
+  const [composerImages, setComposerImages] = useState<ComposerImage[]>([]);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryImages, setLibraryImages] = useState<ArchiveImage[]>([]);
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
   const [visualsEnabled, setVisualsEnabled] = useState(false);
   const [visualsHydrated, setVisualsHydrated] = useState(false);
   const [modelUpdatePending, setModelUpdatePending] = useState(false);
@@ -187,10 +265,24 @@ export function ChatClient({
   const sessionSearchRef = useRef("");
   const modelUpdateInFlightRef = useRef(false);
   const modelOverrideRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const { slot: railSlot } = useChatRailSlot();
   const isDesktopRail = useMediaQuery("(min-width: 768px)");
 
   const hasInstalledImageModel = initialImageModels.some((model) => model.installed);
+
+  const resetImageComposer = () => {
+    setImageMode("auto");
+    setComposerImages([]);
+  };
+
+  const removeComposerImage = (id: string) => {
+    setComposerImages((current) => {
+      const next = current.filter((image) => image.id !== id);
+      if (!next.length) setImageMode("auto");
+      return next;
+    });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -211,6 +303,45 @@ export function ChatClient({
     saveVisualPreference(visualsEnabled);
   }, [visualsEnabled, visualsHydrated]);
 
+  useEffect(() => {
+    const draft = consumeChatImageDraft();
+    if (!draft) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setDraft(draft.prompt);
+      setImageMode(draft.mode);
+    });
+    if (!draft.generationId) return () => {
+      cancelled = true;
+    };
+
+    void (async () => {
+      try {
+        const response = await fetch(`/api/archive/${encodeURIComponent(draft.generationId!)}/file`);
+        if (!response.ok) throw new Error("couldn't load that archive image");
+        const blob = await response.blob();
+        const dataUrl = await readFileAsDataUrl(new File([blob], `${draft.generationId}.png`, { type: blob.type || "image/png" }));
+        if (cancelled) return;
+        const comma = dataUrl.indexOf(",");
+        if (comma < 0) throw new Error("couldn't read that archive image");
+        setComposerImages([{
+          id: draft.generationId!,
+          name: "archive image",
+          mimeType: blob.type || "image/png",
+          dataBase64: dataUrl.slice(comma + 1),
+          dataUrl,
+          sourceGenerationId: draft.generationId,
+        }]);
+      } catch (draftError) {
+        if (!cancelled) setError(draftError instanceof Error ? draftError.message : "couldn't load that archive image");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   function nextId() {
     idRef.current += 1;
     return `m${idRef.current}`;
@@ -229,6 +360,109 @@ export function ChatClient({
     requestAnimationFrame(() => {
       listRef.current?.scrollTo({ top: 0, behavior: "auto" });
     });
+  }
+
+  function readFileAsDataUrl(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(new Error(`couldn't read ${file.name}`));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function addFiles(files: FileList | File[]) {
+    const nextFiles = Array.from(files).filter((file) => file.type.startsWith("image/"));
+    if (!nextFiles.length) {
+      setError("Choose an image file to attach.");
+      return;
+    }
+    if (composerImages.length + nextFiles.length > 4) {
+      setError("Attach up to four images per message.");
+      return;
+    }
+
+    try {
+      const additions: ComposerImage[] = [];
+      for (const file of nextFiles) {
+        if (file.size > 12 * 1024 * 1024) {
+          throw new Error(`${file.name} is larger than 12 MB.`);
+        }
+        const dataUrl = await readFileAsDataUrl(file);
+        const comma = dataUrl.indexOf(",");
+        if (comma < 0) throw new Error(`couldn't read ${file.name}`);
+        additions.push({
+          id: `${file.name}-${file.lastModified}-${Math.random().toString(36).slice(2)}`,
+          name: file.name,
+          mimeType: file.type || "image/png",
+          dataBase64: dataUrl.slice(comma + 1),
+          dataUrl,
+        });
+      }
+      setError(null);
+      setComposerImages((current) => [...current, ...additions].slice(0, 4));
+    } catch (readError) {
+      setError(readError instanceof Error ? readError.message : "couldn't attach that image");
+    }
+  }
+
+  async function openImageLibrary() {
+    setLibraryOpen(true);
+    setLibraryLoading(true);
+    setLibraryError(null);
+    try {
+      const response = await fetch("/api/archive");
+      const data = await readJson(response);
+      if (!response.ok) throw new Error(responseError(data, "couldn't load the local library"));
+      const images = Array.isArray(data.generations)
+        ? data.generations.flatMap((item) => {
+            if (!item || typeof item !== "object") return [];
+            const asset = item as Record<string, unknown>;
+            if (
+              asset.kind !== "image" ||
+              typeof asset.id !== "string" ||
+              typeof asset.prompt !== "string" ||
+              typeof asset.model !== "string" ||
+              typeof asset.created_at !== "string"
+            ) {
+              return [];
+            }
+            return [{ id: asset.id, kind: "image" as const, prompt: asset.prompt, model: asset.model, created_at: asset.created_at }];
+          })
+        : [];
+      setLibraryImages(images.slice(0, 24));
+    } catch (libraryLoadError) {
+      setLibraryError(libraryLoadError instanceof Error ? libraryLoadError.message : "couldn't load the local library");
+    } finally {
+      setLibraryLoading(false);
+    }
+  }
+
+  async function addLibraryImage(asset: ArchiveImage) {
+    try {
+      const response = await fetch(`/api/archive/${encodeURIComponent(asset.id)}/file`);
+      if (!response.ok) throw new Error("couldn't load that library image");
+      const blob = await response.blob();
+      const dataUrl = await readFileAsDataUrl(new File([blob], `${asset.id}.png`, { type: blob.type || "image/png" }));
+      const comma = dataUrl.indexOf(",");
+      if (comma < 0) throw new Error("couldn't read that library image");
+      setComposerImages((current) => [
+        ...current,
+        {
+          id: asset.id,
+          name: asset.prompt.slice(0, 80) || "library image",
+          mimeType: blob.type || "image/png",
+          dataBase64: dataUrl.slice(comma + 1),
+          dataUrl,
+          sourceGenerationId: asset.id,
+        },
+      ].slice(0, 4));
+      setError(null);
+      setImageMode("image_edit");
+      setLibraryOpen(false);
+    } catch (libraryImageError) {
+      setLibraryError(libraryImageError instanceof Error ? libraryImageError.message : "couldn't use that image");
+    }
   }
 
   function selectSession(id: string | null) {
@@ -325,6 +559,7 @@ export function ChatClient({
     setSelectedModel(summaryModel || defaultModel);
     setBackend(null);
     setMessages([]);
+    resetImageComposer();
     scrollToStart();
     setConversationLoading(true);
 
@@ -352,6 +587,7 @@ export function ChatClient({
             text: message.message,
             time: timestamp(message.created_at),
             attachment: parseImageAttachment(message.attachment),
+            inputImages: parseInputAttachments(message.attachment),
           })),
         );
       });
@@ -420,6 +656,7 @@ export function ChatClient({
       setSelectedModel(sessionModel);
       setWorkflow("general");
       setMessages([]);
+      resetImageComposer();
       scrollToStart();
       setConversationLoading(false);
       setBackend(null);
@@ -540,6 +777,7 @@ export function ChatClient({
         cancelConversationRequest();
         selectSession(null);
         setMessages([]);
+        resetImageComposer();
         scrollToStart();
         setConversationLoading(false);
         setBackend(null);
@@ -599,6 +837,8 @@ export function ChatClient({
 
   async function send(text: string) {
     const trimmed = text.trim();
+    const outgoingMode = imageMode;
+    const outgoingImages = composerImages;
     const selectedModelInstalled = initialModels.some(
       (model) => model.installed && model.key === selectedModel,
     );
@@ -660,10 +900,17 @@ export function ChatClient({
       }
 
       const userMessage: Message = { id: nextId(), role: "user", text: trimmed, time: timestamp() };
+      userMessage.inputImages = outgoingImages.map((image) => ({
+        name: image.name,
+        mimeType: image.mimeType,
+        dataUrl: image.dataUrl,
+        ...(image.sourceGenerationId ? { sourceGenerationId: image.sourceGenerationId } : {}),
+      }));
       startTransition(() => {
         setMessages((prev) => [...prev, userMessage]);
       });
       setDraft("");
+      resetImageComposer();
       scrollToEnd();
 
       const res = await fetch("/api/chat", {
@@ -673,8 +920,19 @@ export function ChatClient({
           message: trimmed,
           sessionId,
           ...(contextPrompt ? { context: contextPrompt } : {}),
-          ...(visualsEnabled && imageModel
+          ...(visualsEnabled && imageModel && outgoingMode === "auto" && outgoingImages.length === 0
             ? { allowImageGeneration: true, imageModel }
+            : {}),
+          ...(outgoingMode !== "auto" ? { imageMode: outgoingMode } : {}),
+          ...(outgoingImages.length
+            ? {
+                attachments: outgoingImages.map((image) => ({
+                  dataBase64: image.dataBase64,
+                  name: image.name,
+                  mimeType: image.mimeType,
+                  ...(image.sourceGenerationId ? { sourceGenerationId: image.sourceGenerationId } : {}),
+                })),
+              }
             : {}),
         }),
       });
@@ -782,6 +1040,21 @@ export function ChatClient({
     conversationLoading || creatingSession || deletingSessionId !== null || modelUpdatePending || branchingMessageIndex !== null;
   const modelReady = Boolean(selectedModel) && (modelsError ? activeSessionId !== null : selectedModelInstalled);
   const canCreateDefaultSession = Boolean(defaultModel) && !modelsError && defaultModelInstalled;
+  const selectedImageModelInstalled = initialImageModels.some(
+    (model) => model.installed && model.key === imageModel,
+  );
+  const imageComposerActive = imageMode !== "auto" || composerImages.length > 0;
+  const imageComposerReady = !imageComposerActive || (
+    !imageModelsError && hasInstalledImageModel && selectedImageModelInstalled
+  );
+  const composerModeLabel =
+    imageMode === "image_generate"
+      ? "Create image"
+      : imageMode === "image_edit"
+        ? `Edit ${composerImages.length || 1} image${composerImages.length === 1 ? "" : "s"}`
+        : composerImages.length
+          ? `${composerImages.length} image${composerImages.length === 1 ? "" : "s"} attached`
+          : null;
   const safeAssistantName = (typeof assistantName === "string" ? assistantName.trim() : "") || "Jinx";
   const safeAssistantTagline =
     (typeof assistantTagline === "string" ? assistantTagline.trim() : "") || "a local mind with a sharp edge.";
@@ -909,7 +1182,7 @@ export function ChatClient({
   );
 
   return (
-    <div className="chat-workspace mx-auto flex min-h-0 w-full max-w-[96rem] flex-1 flex-col gap-3 px-3 py-3 sm:px-5 sm:py-4">
+    <div className="chat-workspace mx-auto flex min-h-0 w-full max-w-[96rem] flex-1 flex-col gap-3 px-3 pb-3 pt-0 sm:px-5 sm:pb-4 sm:pt-0">
       <div className="flex min-h-0 flex-1 flex-col gap-3">
         {!isDesktopRail && (
           <aside
@@ -923,9 +1196,6 @@ export function ChatClient({
         <ChatHeader
           assistantName={safeAssistantName}
           backend={backend}
-          contextOpen={contextOpen}
-          contextCount={contextCount}
-          onOpenContext={() => openContext()}
         />
 
         <div
@@ -954,15 +1224,7 @@ export function ChatClient({
               <span className="grid h-16 w-16 place-items-center rounded-3xl bg-primary text-primary-foreground shadow-[0_10px_30px_oklch(0%_0_0_/_0.12)]">
                 <Logomark size={29} />
               </span>
-              <div className="max-w-md space-y-2">
-                <h3 className="font-display text-2xl font-semibold tracking-[-0.045em] sm:text-3xl">What’s on your mind?</h3>
-                <p className="text-sm leading-relaxed text-muted-foreground">
-                  {safeAssistantTagline} Start with a message below. Jinx will bring in the context you’ve added when it is relevant.
-                </p>
-              </div>
-              <p className="font-mono text-xs text-muted-foreground">
-                {contextCount ? `${contextCount} context notes ready` : "local conversation · nothing leaves this machine"}
-              </p>
+              <h3 className="font-display text-2xl font-semibold tracking-[-0.045em] sm:text-3xl">What’s on your mind?</h3>
             </div>
           )}
 
@@ -988,6 +1250,26 @@ export function ChatClient({
                       )}
                     >
                       <MarkdownMessage>{m.text}</MarkdownMessage>
+                    </div>
+                  )}
+                  {m.inputImages && m.inputImages.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {m.inputImages.map((image, imageIndex) => (
+                        <div
+                          key={`${image.name}-${imageIndex}`}
+                          className="flex items-center gap-2 rounded-lg border bg-muted/50 p-1.5 pr-2.5"
+                        >
+                          {image.dataUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element -- local attachment preview
+                            <img src={image.dataUrl} alt="" className="size-12 rounded-md object-cover" />
+                          ) : (
+                            <span className="grid size-12 place-items-center rounded-md bg-background text-muted-foreground">
+                              <FileImage className="size-4" />
+                            </span>
+                          )}
+                          <span className="max-w-40 truncate text-xs text-muted-foreground">{image.name}</span>
+                        </div>
+                      ))}
                     </div>
                   )}
                   {m.attachment && (
@@ -1070,6 +1352,50 @@ export function ChatClient({
             void send(draft);
           }}
         >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="sr-only"
+            onChange={(event) => {
+              if (event.target.files) void addFiles(event.target.files);
+              event.currentTarget.value = "";
+            }}
+          />
+          {(composerImages.length > 0 || composerModeLabel) && (
+            <div className="flex min-w-0 flex-wrap items-center gap-2 px-1 pt-0.5">
+              {composerImages.map((image) => (
+                <div key={image.id} className="group relative flex items-center gap-2 rounded-lg border bg-background/60 p-1.5 pr-7">
+                  {/* eslint-disable-next-line @next/next/no-img-element -- local FileReader preview */}
+                  <img src={image.dataUrl} alt="" className="size-9 rounded-md object-cover" />
+                  <span className="max-w-36 truncate text-xs text-muted-foreground">{image.name}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${image.name}`}
+                    onClick={() => removeComposerImage(image.id)}
+                    className="absolute right-1 top-1 grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </div>
+              ))}
+              {composerModeLabel && (
+                <Badge variant="secondary" className="h-7 gap-1.5 rounded-md px-2.5">
+                  {imageMode === "image_edit" ? <WandSparkles className="size-3.5" /> : <ImagePlus className="size-3.5" />}
+                  {composerModeLabel}
+                  <button
+                    type="button"
+                    aria-label="Clear image mode"
+                    onClick={resetImageComposer}
+                    className="ml-0.5 rounded-full p-0.5 hover:bg-foreground/10"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </Badge>
+              )}
+            </div>
+          )}
           <label htmlFor="chat-input" className="sr-only">
             Message
           </label>
@@ -1091,34 +1417,74 @@ export function ChatClient({
           />
           <div className="flex min-w-0 items-center justify-between gap-2 px-1 pb-0.5">
             <div className="flex min-w-0 items-center gap-1.5">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-pressed={visualsEnabled}
-                disabled={
-                  !hasInstalledImageModel ||
-                  Boolean(imageModelsError) ||
-                  pending ||
-                  conversationLoading ||
-                  creatingSession ||
-                  deletingSessionId !== null ||
-                  branchingMessageIndex !== null
-                }
-                title={
-                  imageModelsError
-                    ? imageModelsError
-                    : hasInstalledImageModel
-                      ? "Let Jinx render a scene from the current roleplay when it helps."
-                      : "Install an image model in Settings to render scenes."
-                }
-                onClick={() => setVisualsEnabled((current) => !current)}
-                className={cn("shrink-0 rounded-lg text-muted-foreground", visualsEnabled && "bg-muted text-foreground")}
-              >
-                <Sparkles />
-                <span className="sr-only">{visualsEnabled ? "Disable roleplay visuals" : "Enable roleplay visuals"}</span>
-              </Button>
-              {visualsEnabled && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" variant="ghost" size="icon" aria-label="Add chat tools" title="Add chat tools" className="shrink-0 rounded-lg text-muted-foreground">
+                    <Plus />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="top" align="start" className="w-64">
+                  <DropdownMenuLabel>Local actions</DropdownMenuLabel>
+                  <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
+                    <Paperclip />
+                    <span>Add photos &amp; files</span>
+                    <DropdownMenuShortcut>local</DropdownMenuShortcut>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void openImageLibrary()}>
+                    <Library />
+                    <span>Add from library</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={!hasInstalledImageModel || Boolean(imageModelsError)}
+                    onSelect={() => setImageMode(composerImages.length ? "image_edit" : "image_generate")}
+                    title={imageModelsError ?? undefined}
+                  >
+                    <ImagePlus />
+                    <span>Create image</span>
+                  </DropdownMenuItem>
+                  {composerImages.length > 0 && (
+                    <DropdownMenuItem
+                      disabled={!hasInstalledImageModel || Boolean(imageModelsError)}
+                      onSelect={() => setImageMode("image_edit")}
+                    >
+                      <WandSparkles />
+                      <span>Edit attached image</span>
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel>Chat tools</DropdownMenuLabel>
+                  <DropdownMenuItem onSelect={() => openContext()}>
+                    <Sparkles />
+                    <span>Context</span>
+                    {contextCount > 0 && <DropdownMenuShortcut>{contextCount} ready</DropdownMenuShortcut>}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuCheckboxItem
+                    checked={visualsEnabled}
+                    disabled={
+                      !hasInstalledImageModel ||
+                      Boolean(imageModelsError) ||
+                      pending ||
+                      conversationLoading ||
+                      creatingSession ||
+                      deletingSessionId !== null ||
+                      branchingMessageIndex !== null
+                    }
+                    onCheckedChange={(checked) => setVisualsEnabled(checked === true)}
+                    title={
+                      imageModelsError
+                        ? imageModelsError
+                        : hasInstalledImageModel
+                          ? "Let Jinx render a scene from the current roleplay when it helps."
+                          : "Install an image model in Settings to enable visuals."
+                    }
+                  >
+                    <ImageIcon />
+                    <span>Roleplay visuals</span>
+                  </DropdownMenuCheckboxItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              {(visualsEnabled || imageComposerActive) && (
                 <div className="min-w-0 max-w-[11rem]">
                   <ModelPicker
                     kind="image"
@@ -1129,9 +1495,6 @@ export function ChatClient({
                     compact
                   />
                 </div>
-              )}
-              {!hasInstalledImageModel && !imageModelsError && (
-                <span className="hidden max-w-40 truncate font-mono text-xs text-muted-foreground sm:inline">install an image model in Settings</span>
               )}
             </div>
             <div className="flex min-w-0 items-center gap-1.5">
@@ -1156,7 +1519,7 @@ export function ChatClient({
                 type="submit"
                 size="icon"
                 aria-label={pending ? "sending" : "send"}
-                disabled={pending || composerUnavailable || !draft.trim() || !modelReady}
+                disabled={pending || composerUnavailable || !draft.trim() || !modelReady || !imageComposerReady}
                 className="chat-composer__send h-9 w-9 shrink-0 rounded-full"
               >
                 <ArrowUp />
@@ -1194,6 +1557,48 @@ export function ChatClient({
       </div>
 
       {isDesktopRail && railSlot ? createPortal(sessionsPanel, railSlot) : null}
+
+      <Dialog open={libraryOpen} onOpenChange={setLibraryOpen}>
+        <DialogContent className="max-h-[min(38rem,calc(100dvh-3rem))] max-w-2xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Add from library</DialogTitle>
+            <DialogDescription>Choose a local image from Jinx Archive to attach for an edit.</DialogDescription>
+          </DialogHeader>
+          {libraryLoading && (
+            <p role="status" className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" /> Loading local images…
+            </p>
+          )}
+          {libraryError && <p role="alert" className="text-sm text-destructive">{libraryError}</p>}
+          {!libraryLoading && !libraryError && libraryImages.length === 0 && (
+            <div className="flex flex-col items-center gap-2 py-10 text-center text-sm text-muted-foreground">
+              <FileImage className="size-6" />
+              <p>Your Archive has no generated images yet.</p>
+            </div>
+          )}
+          {!libraryLoading && !libraryError && libraryImages.length > 0 && (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {libraryImages.map((asset) => (
+                <button
+                  key={asset.id}
+                  type="button"
+                  onClick={() => void addLibraryImage(asset)}
+                  className="group overflow-hidden rounded-lg border text-left outline-none transition-colors hover:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element -- archive file endpoint */}
+                  <img
+                    src={`/api/archive/${encodeURIComponent(asset.id)}/file`}
+                    alt={asset.prompt}
+                    className="aspect-square w-full object-cover transition-opacity group-hover:opacity-80"
+                    loading="lazy"
+                  />
+                  <span className="block truncate px-2 py-1.5 text-xs text-muted-foreground">{asset.prompt}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <ConfirmDialog
         open={sessionToDelete !== null}

@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { useSearchParams } from "next/navigation";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Activity, Cpu, Search, SlidersHorizontal, Smartphone } from "lucide-react";
 import QRCode from "qrcode";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useGeneration } from "@/components/GenerationProvider";
@@ -12,7 +14,7 @@ import { SettingsSystemPanel } from "@/components/SettingsSystemPanel";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -141,10 +143,10 @@ function PairedDevicesSection() {
 
   return (
     <>
-      <Card className="shrink-0 gap-0 overflow-hidden py-0">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b px-5 py-5 sm:px-6">
+      <div className="divide-y rounded-xl border">
+        <div className="flex flex-wrap items-start justify-between gap-4 px-5 py-5 sm:px-6">
           <div>
-            <h2 className="font-display text-xl font-semibold tracking-[-0.02em]">Paired devices</h2>
+            <h3 className="text-base font-semibold">Pair a phone</h3>
             <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
               Connect the Jinx mobile app as a remote control. Your phone talks to this computer; the models stay here.
             </p>
@@ -154,7 +156,7 @@ function PairedDevicesSection() {
           </Badge>
         </div>
 
-        <div className="flex flex-col gap-5 p-5 sm:p-6">
+        <div className="flex flex-col gap-5 px-5 py-5 sm:px-6">
           {!pairing && (
             <div className="flex flex-col items-start gap-3">
               <fieldset className="flex flex-col gap-2">
@@ -162,7 +164,7 @@ function PairedDevicesSection() {
                 <RadioGroup
                   value={pairingNetwork}
                   onValueChange={(value) => setPairingNetwork(value as "lan" | "tailscale")}
-                  className="flex w-full max-w-xl flex-col gap-2 sm:flex-row"
+                  className="grid w-full max-w-xl gap-2 sm:grid-cols-2"
                   aria-label="Connection route"
                 >
                   <label className="flex min-h-11 flex-1 items-center gap-2 rounded-lg border px-3 text-sm font-medium transition-colors hover:bg-muted">
@@ -282,7 +284,7 @@ function PairedDevicesSection() {
             )}
           </div>
         </div>
-      </Card>
+      </div>
 
       <ConfirmDialog
         open={revokeTarget !== null}
@@ -367,8 +369,8 @@ function ModelCard({
     <div
       ref={registerRef}
       className={cn(
-        "flex scroll-mt-24 flex-col gap-2 px-1 py-4 text-sm first:pt-0 last:pb-0",
-        highlighted && "rounded-lg bg-muted ring-2 ring-ring ring-offset-2 ring-offset-background",
+        "flex scroll-mt-24 flex-col gap-2 border-b py-5 text-sm last:border-b-0",
+        highlighted && "rounded-lg bg-muted/50 px-3 ring-2 ring-ring ring-offset-2 ring-offset-background",
       )}
     >
       <div className="flex items-start justify-between gap-3">
@@ -585,16 +587,24 @@ function SettingsModelSelector({
   );
 }
 
-type SettingsSection = "assistant" | "models" | "devices";
+type SettingsSection = "general" | "models" | "devices" | "system";
 
-const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string; description: string }> = [
-  { id: "assistant", label: "Behavior", description: "Prompt and context" },
-  { id: "models", label: "Models", description: "Local chat and media models" },
-  { id: "devices", label: "Devices", description: "Phone pairing and access" },
+const SETTINGS_SECTIONS: Array<{
+  id: SettingsSection;
+  label: string;
+  description: string;
+  Icon: typeof SlidersHorizontal;
+}> = [
+  { id: "general", label: "General", description: "Behavior and context", Icon: SlidersHorizontal },
+  { id: "models", label: "Models", description: "Chat, image, and video", Icon: Cpu },
+  { id: "devices", label: "Devices", description: "Pairing and access", Icon: Smartphone },
+  { id: "system", label: "System", description: "Services and GPU", Icon: Activity },
 ];
 
-function isSettingsSection(value: string | null): value is SettingsSection {
-  return value === "assistant" || value === "models" || value === "devices";
+function normalizeSettingsSection(value: string | null): SettingsSection | null {
+  if (value === "assistant" || value === "general") return "general";
+  if (value === "models" || value === "devices" || value === "system") return value;
+  return null;
 }
 
 export function SettingsClient({
@@ -660,41 +670,38 @@ export function SettingsClient({
     [chatModel, hfToken, imageModel, name, persisted, systemPrompt, tagline, videoModel],
   );
 
+  const router = useRouter();
   const searchParams = useSearchParams();
   const download = searchParams.get("download");
   const [downloadKind, downloadKey] = (download?.split(":") ?? [null, null]) as [ModelKind | null, string | null];
   const sectionParam = searchParams.get("section");
   const [activeSection, setActiveSection] = useState<SettingsSection>(() => {
     if (downloadKind) return "models";
-    if (isSettingsSection(sectionParam)) return sectionParam;
+    const querySection = normalizeSettingsSection(sectionParam);
+    if (querySection) return querySection;
     const hashSection = typeof window !== "undefined" ? window.location.hash.slice(1) : null;
-    if (isSettingsSection(hashSection)) {
-      return hashSection;
-    }
-    return "assistant";
+    const normalizedHash = normalizeSettingsSection(hashSection);
+    if (normalizedHash) return normalizedHash;
+    return "general";
   });
 
   const cardRefs = useRef(new Map<string, HTMLDivElement>());
-  const [identityOpen, setIdentityOpen] = useState(false);
-  const [imageModelsOpen, setImageModelsOpen] = useState(
-    downloadKind === "image" || (imageModelsAvailable && imageModels.length > 0 && !imageModels.some((model) => model.installed)),
-  );
-  const [videoModelsOpen, setVideoModelsOpen] = useState(
-    downloadKind === "video" || (videoModelsAvailable && videoModels.length > 0 && !videoModels.some((model) => model.installed)),
-  );
+  const [settingsSearch, setSettingsSearch] = useState("");
 
   useEffect(() => {
     function syncSectionFromUrl() {
       const params = new URLSearchParams(window.location.search);
       const querySection = params.get("section");
       const hashSection = window.location.hash.slice(1);
+      const normalizedQuery = normalizeSettingsSection(querySection);
+      const normalizedHash = normalizeSettingsSection(hashSection);
       const nextSection = downloadKind
         ? "models"
-        : isSettingsSection(querySection)
-          ? querySection
-          : isSettingsSection(hashSection)
-            ? hashSection
-            : "assistant";
+        : normalizedQuery
+          ? normalizedQuery
+          : normalizedHash
+            ? normalizedHash
+            : "general";
       setActiveSection(nextSection);
     }
 
@@ -781,66 +788,84 @@ export function SettingsClient({
     window.history.replaceState(null, "", `${url.pathname}${url.search}`);
   }
 
-  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, section: SettingsSection) {
-    const currentIndex = SETTINGS_SECTIONS.findIndex((item) => item.id === section);
-    let nextIndex = currentIndex;
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIndex = (currentIndex + 1) % SETTINGS_SECTIONS.length;
-    if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-      nextIndex = (currentIndex - 1 + SETTINGS_SECTIONS.length) % SETTINGS_SECTIONS.length;
-    }
-    if (event.key === "Home") nextIndex = 0;
-    if (event.key === "End") nextIndex = SETTINGS_SECTIONS.length - 1;
-    if (nextIndex === currentIndex) return;
-    event.preventDefault();
-    const nextSection = SETTINGS_SECTIONS[nextIndex].id;
-    selectSection(nextSection);
-    window.requestAnimationFrame(() => document.getElementById(`${nextSection}-tab`)?.focus());
-  }
+  const visibleSections = useMemo(() => {
+    const query = settingsSearch.trim().toLowerCase();
+    if (!query) return SETTINGS_SECTIONS;
+    return SETTINGS_SECTIONS.filter(
+      (section) => `${section.label} ${section.description}`.toLowerCase().includes(query),
+    );
+  }, [settingsSearch]);
+  const activeSectionDetails = SETTINGS_SECTIONS.find((section) => section.id === activeSection) ?? SETTINGS_SECTIONS[0];
 
   return (
-    <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6 px-4 py-7 sm:px-7 sm:py-10">
-      <header className="flex flex-wrap items-end justify-between gap-4 border-b pb-5">
-        <div className="max-w-2xl">
-          <h1 className="font-display text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">Settings</h1>
-          <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted-foreground sm:text-base">
-            Configure the local behavior, model defaults, and devices that can reach this computer.
-          </p>
-        </div>
-        <p className="text-sm text-muted-foreground">Saved on this computer</p>
-      </header>
-
-      <nav
-        aria-label="Settings sections"
-        role="tablist"
-        className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1 sm:flex sm:w-fit"
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) router.push("/chat");
+      }}
+    >
+      <DialogContent
+        overlayClassName="bg-black/75 supports-backdrop-filter:backdrop-blur-[2px]"
+        className="flex h-[min(900px,calc(100dvh-2rem))] max-h-[calc(100dvh-2rem)] w-[min(1500px,calc(100vw-2rem))] max-w-none flex-col overflow-hidden rounded-2xl border bg-background p-0 shadow-2xl sm:max-w-[1500px] sm:flex-row"
       >
-        {SETTINGS_SECTIONS.map((section) => {
-          const active = activeSection === section.id;
-          return (
-            <button
-              key={section.id}
-              id={`${section.id}-tab`}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              aria-controls={section.id}
-              tabIndex={active ? 0 : -1}
-              onClick={() => selectSection(section.id)}
-              onKeyDown={(event) => handleTabKeyDown(event, section.id)}
-              className={cn(
-                "flex min-h-11 flex-col items-center justify-center rounded-md px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:min-w-32 sm:items-start sm:py-2",
-                active ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <span>{section.label}</span>
-              <span className="hidden text-xs font-normal text-muted-foreground sm:block">{section.description}</span>
-            </button>
-          );
-        })}
-      </nav>
+        <DialogTitle className="sr-only">Settings</DialogTitle>
+        <DialogDescription className="sr-only">
+          Configure Jinx behavior, local models, paired devices, and system status.
+        </DialogDescription>
 
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
-        <div className="min-w-0">
+        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+          <aside className="min-h-0 max-h-[15rem] shrink-0 border-b bg-muted/20 sm:h-full sm:max-h-none sm:w-[240px] sm:border-b-0 sm:border-r">
+            <div className="flex h-full flex-col p-4 sm:p-6">
+              <div className="mb-5">
+                <h1 className="text-lg font-semibold tracking-[-0.02em]">Settings</h1>
+                <p className="mt-1 text-sm text-muted-foreground">Jinx on this computer</p>
+              </div>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={settingsSearch}
+                  onChange={(event) => setSettingsSearch(event.target.value)}
+                  placeholder="Search settings…"
+                  aria-label="Search settings"
+                  className="h-10 rounded-lg pl-9"
+                />
+              </div>
+
+              <nav aria-label="Settings sections" className="app-horizontal-scroll mt-5 flex gap-1 overflow-x-auto pb-1 sm:flex-col sm:overflow-visible sm:pb-0">
+                {visibleSections.map(({ id, label, Icon }) => {
+                  const active = activeSection === id;
+                  return (
+                    <Button
+                      key={id}
+                      type="button"
+                      variant={active ? "secondary" : "ghost"}
+                      size="sm"
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => selectSection(id)}
+                      className="shrink-0 justify-start gap-3 rounded-lg px-3 text-left font-medium sm:w-full"
+                    >
+                      <Icon className={cn("size-[18px] shrink-0", active ? "text-foreground" : "text-muted-foreground")} />
+                      <span className="truncate">{label}</span>
+                    </Button>
+                  );
+                })}
+              </nav>
+
+              {visibleSections.length === 0 && <p className="mt-4 text-sm text-muted-foreground">No settings match “{settingsSearch}”.</p>}
+              <p className="mt-auto hidden border-t pt-4 text-xs leading-relaxed text-muted-foreground sm:block">
+                Changes are saved locally on this computer.
+              </p>
+            </div>
+          </aside>
+
+          <section aria-labelledby="settings-section-heading" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+            <div className="mx-auto w-full max-w-[1080px] px-5 py-8 pr-16 sm:px-10 sm:py-12 sm:pr-20">
+              <div className="mb-8">
+                <h2 id="settings-section-heading" className="text-[30px] font-semibold tracking-[-0.035em]">{activeSectionDetails.label}</h2>
+                <p className="mt-2 max-w-2xl text-base leading-relaxed text-muted-foreground">{activeSectionDetails.description}</p>
+              </div>
+
           <form
             name="assistant-settings"
             className="min-w-0"
@@ -850,281 +875,224 @@ export function SettingsClient({
               void save();
             }}
           >
-        <section
-          id="assistant"
-          role="tabpanel"
-          aria-labelledby="assistant-tab"
-          hidden={activeSection !== "assistant"}
-          className="flex flex-col gap-5"
-        >
-          <Card className="gap-0 overflow-hidden py-0">
-            <div className="border-b px-5 py-5 sm:px-6">
-              <h2 className="font-display text-xl font-semibold tracking-[-0.02em]">Behavior</h2>
-              <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-                Set the instructions and context that shape every new conversation. Identity details stay tucked away until you need them.
-              </p>
-            </div>
-
             {!settingsAvailable && (
-              <p role="alert" className="border-b px-5 py-3 text-sm text-destructive sm:px-6">
-                Couldn&rsquo;t load saved settings. Check that the local API is running, then refresh this page. Editing is
-                disabled so blank fallback values cannot overwrite your configuration.
-              </p>
+              <div role="alert" className="mb-6 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+                Couldn&rsquo;t load saved settings. Check that the local API is running, then refresh this page. Editing is disabled so blank fallback values cannot overwrite your configuration.
+              </div>
             )}
-
-            <fieldset disabled={!settingsAvailable} className="flex flex-col gap-6 p-5 disabled:opacity-60 sm:p-6">
-              <div>
-                <div className="flex flex-wrap items-start justify-between gap-3">
+        {activeSection === "general" && (
+          <section id="general" aria-labelledby="general-content-heading">
+            <h3 id="general-content-heading" className="mb-3 text-lg font-semibold tracking-[-0.02em]">Behavior</h3>
+            <fieldset disabled={!settingsAvailable} className="disabled:opacity-60">
+              <div className="divide-y rounded-xl border">
+                <div className="grid gap-4 px-5 py-6 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] sm:items-start">
                   <div>
-                    <Label htmlFor="system-prompt" className="font-display text-base font-semibold">System prompt</Label>
-                    <p id="system-prompt-help" className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-                      The most important behavior control. Add instructions for tone, boundaries, or role; leave it blank to use the model&rsquo;s natural behavior.
+                    <Label htmlFor="system-prompt" className="text-sm font-semibold">System prompt</Label>
+                    <p id="system-prompt-help" className="mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">
+                      Instructions that shape every new conversation. Leave it blank to use the model&rsquo;s natural behavior.
                     </p>
                   </div>
-                  <Badge variant="secondary" className="rounded-full font-mono text-xs">{systemPrompt.trim() ? "configured" : "blank"}</Badge>
-                </div>
-                <Textarea
-                  id="system-prompt"
-                  name="system_prompt"
-                  value={systemPrompt}
-                  onChange={(event) => {
-                    setSystemPrompt(event.target.value);
-                    setSaved(false);
-                  }}
-                  rows={10}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-describedby="system-prompt-help"
-                  className="mt-4 font-mono text-sm"
-                />
-              </div>
-
-              <div className="rounded-lg border bg-muted/30 p-4">
-                <h3 className="text-sm font-medium">Conversation context</h3>
-                <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-                  Personas, memories, and lorebooks are managed per conversation so different chats can keep different worlds and voices.
-                </p>
-                <a href="/chat" className="mt-3 inline-flex min-h-11 items-center text-sm font-medium text-primary underline-offset-4 hover:underline">
-                  Open the chat context panel
-                </a>
-              </div>
-
-              <Accordion type="single" collapsible value={identityOpen ? "identity" : ""} onValueChange={(value) => setIdentityOpen(value === "identity")} className="border-t pt-3">
-                <AccordionItem value="identity" className="border-b-0">
-                  <AccordionTrigger className="py-2 text-sm hover:no-underline">Assistant identity</AccordionTrigger>
-                  <AccordionContent>
-                    <div className="grid gap-5 pt-3 sm:grid-cols-2">
-                      <div>
-                        <Label htmlFor="assistant-name" className="mb-2 font-display text-sm font-semibold">Assistant name</Label>
-                        <p id="assistant-name-help" className="mb-2 text-sm text-muted-foreground">Used when the prompt references <code>{"{{name}}"}</code>.</p>
-                        <Input id="assistant-name" name="assistant_name" type="text" value={name} required aria-describedby="assistant-name-help" onChange={(event) => { setName(event.target.value); setSaved(false); }} autoComplete="off" className="text-[15px]" />
-                      </div>
-                      <div>
-                        <Label htmlFor="assistant-tagline" className="mb-2 font-display text-sm font-semibold">Character tagline</Label>
-                        <p id="assistant-tagline-help" className="mb-2 text-sm text-muted-foreground">A short line shown in the chat header.</p>
-                        <Input id="assistant-tagline" name="assistant_tagline" type="text" value={tagline} maxLength={120} aria-describedby="assistant-tagline-help" onChange={(event) => { setTagline(event.target.value); setSaved(false); }} autoComplete="off" className="text-[15px]" />
-                      </div>
-                    </div>
-                  </AccordionContent>
-                </AccordionItem>
-              </Accordion>
-            </fieldset>
-          </Card>
-        </section>
-
-        <section
-          id="models"
-          role="tabpanel"
-          aria-labelledby="models-tab"
-          hidden={activeSection !== "models"}
-          className="flex flex-col gap-5"
-        >
-          <Card className="gap-0 overflow-hidden py-0">
-            <div className="border-b px-5 py-5 sm:px-6">
-              <h2 className="font-display text-xl font-semibold tracking-[-0.02em]">Models</h2>
-              <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-                Choose the default chat model and manage the local image and video models available to Jinx.
-              </p>
-            </div>
-
-            <div className="divide-y">
-              <section aria-labelledby="chat-model-heading" className="p-5 sm:p-6">
-                <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <h3 id="chat-model-heading" className="font-display text-lg font-semibold tracking-[-0.015em]">
-                      Chat
-                    </h3>
-                    <p className="mt-1 text-sm text-muted-foreground">Default model for new conversations.</p>
-                  </div>
-                </div>
-                <ChatModelSection
-                  chatModel={chatModel}
-                  savedChatModel={persisted.chatModel}
-                  setChatModel={(value) => {
-                    setChatModel(value);
-                    setSaved(false);
-                  }}
-                  initialInstalled={initialChatModelInstalled}
-                  installedChatModels={installedChatModels}
-                  disabled={!settingsAvailable}
-                />
-              </section>
-
-              <section aria-labelledby="media-defaults-heading" className="p-5 sm:p-6">
-                <div className="mb-4">
-                  <h3 id="media-defaults-heading" className="font-display text-lg font-semibold tracking-[-0.015em]">Image and video defaults</h3>
-                  <p className="mt-1 text-sm text-muted-foreground">Use the same installed-model menu in every workspace. Downloads are managed just below.</p>
-                </div>
-                <div className="grid gap-6 md:grid-cols-2">
-                  <SettingsModelSelector
-                    kind="image"
-                    models={imageModels}
-                    selectedKey={imageModel}
-                    onSelectionChange={(value) => { setImageModel(value); setSaved(false); }}
-                    available={imageModelsAvailable}
-                    disabled={!settingsAvailable}
-                  />
-                  <SettingsModelSelector
-                    kind="video"
-                    models={videoModels}
-                    selectedKey={videoModel}
-                    onSelectionChange={(value) => { setVideoModel(value); setSaved(false); }}
-                    available={videoModelsAvailable}
-                    disabled={!settingsAvailable}
-                  />
-                </div>
-              </section>
-
-              <section aria-labelledby="download-access-heading" className="px-5 py-5 sm:px-6">
-                <div className="max-w-2xl">
-                  <h3 id="download-access-heading" className="font-display text-base font-semibold">
-                    Download access
-                  </h3>
-                  <p id="hf-token-help" className="mt-1 text-sm text-muted-foreground">
-                    A Hugging Face token is only needed for gated downloads such as Flux. Save it before starting a gated download. Get one at{" "}
-                    <a
-                      href="https://huggingface.co/settings/tokens"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="font-medium text-primary hover:underline"
-                    >
-                      huggingface.co/settings/tokens
-                    </a>
-                    .
-                  </p>
-                  <Input
-                    id="hf-token"
-                    name="hf_token"
-                    type="password"
-                    value={hfToken}
+                  <Textarea
+                    id="system-prompt"
+                    name="system_prompt"
+                    value={systemPrompt}
                     onChange={(event) => {
-                      setHfToken(event.target.value);
+                      setSystemPrompt(event.target.value);
                       setSaved(false);
                     }}
-                    aria-describedby="hf-token-help"
+                    rows={9}
                     autoComplete="off"
                     spellCheck={false}
-                    placeholder="hf_…"
-                    className="mt-3 max-w-xl text-[15px]"
+                    aria-describedby="system-prompt-help"
+                    className="min-h-40 font-mono text-sm"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h4 className="text-sm font-semibold">Conversation context</h4>
+                    <p className="mt-1 max-w-xl text-sm leading-relaxed text-muted-foreground">
+                      Personas, memories, and lorebooks belong to each conversation, so different chats can keep different worlds and voices.
+                    </p>
+                  </div>
+                  <Button type="button" variant="outline" asChild className="shrink-0">
+                    <Link href="/chat">Open context panel</Link>
+                  </Button>
+                </div>
+
+                <div className="flex flex-col gap-3 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h4 className="text-sm font-semibold">Prompt status</h4>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      This setting is optional. A blank prompt keeps the selected model&rsquo;s default behavior.
+                    </p>
+                  </div>
+                  <Badge variant="secondary" className="w-fit font-mono text-xs">
+                    {systemPrompt.trim() ? "configured" : "using model default"}
+                  </Badge>
+                </div>
+              </div>
+            </fieldset>
+          </section>
+        )}
+
+        {activeSection === "models" && (
+          <section id="models" aria-labelledby="models-content-heading">
+            <h3 id="models-content-heading" className="sr-only">Model defaults and downloads</h3>
+            <fieldset disabled={!settingsAvailable} className="disabled:opacity-60">
+              <div className="divide-y rounded-xl border">
+                <div className="grid gap-4 px-5 py-6 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] lg:items-start">
+                  <div>
+                    <h4 className="text-sm font-semibold">Default chat model</h4>
+                    <p className="mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">Used for new conversations. Existing chats keep their selected model.</p>
+                  </div>
+                  <ChatModelSection
+                    chatModel={chatModel}
+                    savedChatModel={persisted.chatModel}
+                    setChatModel={(value) => {
+                      setChatModel(value);
+                      setSaved(false);
+                    }}
+                    initialInstalled={initialChatModelInstalled}
+                    installedChatModels={installedChatModels}
                     disabled={!settingsAvailable}
                   />
                 </div>
-              </section>
 
-              <Accordion
-                type="single"
-                collapsible
-                value={imageModelsOpen ? "image" : ""}
-                onValueChange={(value) => setImageModelsOpen(value === "image")}
-                className="px-5 sm:px-6"
-              >
-                <AccordionItem value="image" className="border-b-0">
-                  <AccordionTrigger className="py-4 hover:no-underline">
-                    <span className="flex w-full items-center justify-between gap-3">
-                      <span>
-                        <span className="block font-display text-base font-semibold">Image models</span>
-                        <span className="mt-1 block text-sm font-normal text-muted-foreground">Optional models for image generation.</span>
-                      </span>
-                      <Badge variant="secondary" className="rounded-full font-mono text-xs">
-                        {installedModelLabel(imageModels, imageModelsAvailable)}
-                      </Badge>
-                    </span>
-                  </AccordionTrigger>
-                  <AccordionContent>
-                    {!imageModelsAvailable ? (
-                      <p role="alert" className="py-3 text-sm text-destructive">
-                        Image models are unavailable. Check the local API, then refresh.
-                      </p>
-                    ) : (
-                      <div className="divide-y border-t">
-                        {imageModels.map((modelInfo) => (
-                          <ModelCard
-                            key={modelInfo.key}
-                            model={modelInfo}
-                            kind="image"
-                            hfTokenSaved={!!persisted.hfToken.trim()}
-                            highlighted={downloadKind === "image" && downloadKey === modelInfo.key}
-                            registerRef={(element) => {
-                              if (element) cardRefs.current.set(`image:${modelInfo.key}`, element);
-                              else cardRefs.current.delete(`image:${modelInfo.key}`);
-                            }}
-                          />
-                        ))}
-                        {imageModels.length === 0 && <p className="py-3 text-sm text-muted-foreground">No image models configured.</p>}
+                <div className="px-5 py-6">
+                  <div className="mb-4">
+                    <h4 className="text-sm font-semibold">Default image and video models</h4>
+                    <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">The same installed-model selector is used in each workspace. Downloadable models are listed below.</p>
+                  </div>
+                  <div className="divide-y border-t">
+                    <div className="grid gap-4 py-4 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] sm:items-center">
+                      <div>
+                        <h5 className="text-sm font-medium">Image model</h5>
+                        <p className="mt-1 text-sm text-muted-foreground">Used when you open Images.</p>
                       </div>
-                    )}
-                  </AccordionContent>
-                </AccordionItem>
-              </Accordion>
+                      <SettingsModelSelector
+                        kind="image"
+                        models={imageModels}
+                        selectedKey={imageModel}
+                        onSelectionChange={(value) => {
+                          setImageModel(value);
+                          setSaved(false);
+                        }}
+                        available={imageModelsAvailable}
+                        disabled={!settingsAvailable}
+                      />
+                    </div>
+                    <div className="grid gap-4 py-4 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] sm:items-center">
+                      <div>
+                        <h5 className="text-sm font-medium">Video model</h5>
+                        <p className="mt-1 text-sm text-muted-foreground">Used when you open Video.</p>
+                      </div>
+                      <SettingsModelSelector
+                        kind="video"
+                        models={videoModels}
+                        selectedKey={videoModel}
+                        onSelectionChange={(value) => {
+                          setVideoModel(value);
+                          setSaved(false);
+                        }}
+                        available={videoModelsAvailable}
+                        disabled={!settingsAvailable}
+                      />
+                    </div>
+                  </div>
+                </div>
 
-              <Accordion
-                type="single"
-                collapsible
-                value={videoModelsOpen ? "video" : ""}
-                onValueChange={(value) => setVideoModelsOpen(value === "video")}
-                className="px-5 sm:px-6"
-              >
-                <AccordionItem value="video" className="border-b-0">
-                  <AccordionTrigger className="py-4 hover:no-underline">
-                    <span className="flex w-full items-center justify-between gap-3">
-                      <span>
-                        <span className="block font-display text-base font-semibold">Video models</span>
-                        <span className="mt-1 block text-sm font-normal text-muted-foreground">Optional models for video generation.</span>
-                      </span>
-                      <Badge variant="secondary" className="rounded-full font-mono text-xs">
-                        {installedModelLabel(videoModels, videoModelsAvailable)}
-                      </Badge>
-                    </span>
-                  </AccordionTrigger>
-                  <AccordionContent>
-                    {!videoModelsAvailable ? (
-                      <p role="alert" className="py-3 text-sm text-destructive">
-                        Video models are unavailable. Check the local API, then refresh.
-                      </p>
-                    ) : (
-                      <div className="divide-y border-t">
-                        {videoModels.map((modelInfo) => (
-                          <ModelCard
-                            key={modelInfo.key}
-                            model={modelInfo}
-                            kind="video"
-                            hfTokenSaved={!!persisted.hfToken.trim()}
-                            highlighted={downloadKind === "video" && downloadKey === modelInfo.key}
-                            registerRef={(element) => {
-                              if (element) cardRefs.current.set(`video:${modelInfo.key}`, element);
-                              else cardRefs.current.delete(`video:${modelInfo.key}`);
-                            }}
-                          />
-                        ))}
-                        {videoModels.length === 0 && <p className="py-3 text-sm text-muted-foreground">No video models configured.</p>}
-                      </div>
-                    )}
-                  </AccordionContent>
-                </AccordionItem>
-              </Accordion>
+                <div className="grid gap-4 px-5 py-6 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] sm:items-start">
+                  <div>
+                    <h4 className="text-sm font-semibold">Download access</h4>
+                    <p id="hf-token-help" className="mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">Only gated Hugging Face downloads need a token. It stays on this computer.</p>
+                  </div>
+                  <div>
+                    <Input
+                      id="hf-token"
+                      name="hf_token"
+                      type="password"
+                      value={hfToken}
+                      onChange={(event) => {
+                        setHfToken(event.target.value);
+                        setSaved(false);
+                      }}
+                      aria-describedby="hf-token-help"
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="hf_…"
+                      className="text-sm"
+                      disabled={!settingsAvailable}
+                    />
+                    <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noreferrer" className="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-primary underline-offset-4 hover:underline">
+                      Manage Hugging Face tokens
+                    </a>
+                  </div>
+                </div>
+              </div>
+            </fieldset>
+
+            <div className="mt-10">
+              <div className="flex flex-wrap items-end justify-between gap-3 border-b pb-3">
+                <div>
+                  <h4 className="text-base font-semibold">Image models</h4>
+                  <p className="mt-1 text-sm text-muted-foreground">Installed and downloadable models for Images.</p>
+                </div>
+                <Badge variant="secondary" className="font-mono text-xs">{installedModelLabel(imageModels, imageModelsAvailable)}</Badge>
+              </div>
+              {!imageModelsAvailable ? (
+                <p role="alert" className="border-b py-4 text-sm text-destructive">Image models are unavailable. Check the local API, then refresh.</p>
+              ) : (
+                <div className="rounded-xl border px-5">
+                  {imageModels.map((modelInfo) => (
+                    <ModelCard
+                      key={modelInfo.key}
+                      model={modelInfo}
+                      kind="image"
+                      hfTokenSaved={!!persisted.hfToken.trim()}
+                      highlighted={downloadKind === "image" && downloadKey === modelInfo.key}
+                      registerRef={(element) => {
+                        if (element) cardRefs.current.set(`image:${modelInfo.key}`, element);
+                        else cardRefs.current.delete(`image:${modelInfo.key}`);
+                      }}
+                    />
+                  ))}
+                  {imageModels.length === 0 && <p className="border-b py-4 text-sm text-muted-foreground">No image models configured.</p>}
+                </div>
+              )}
             </div>
-          </Card>
-        </section>
+
+            <div className="mt-10">
+              <div className="flex flex-wrap items-end justify-between gap-3 border-b pb-3">
+                <div>
+                  <h4 className="text-base font-semibold">Video models</h4>
+                  <p className="mt-1 text-sm text-muted-foreground">Installed and downloadable models for Video.</p>
+                </div>
+                <Badge variant="secondary" className="font-mono text-xs">{installedModelLabel(videoModels, videoModelsAvailable)}</Badge>
+              </div>
+              {!videoModelsAvailable ? (
+                <p role="alert" className="border-b py-4 text-sm text-destructive">Video models are unavailable. Check the local API, then refresh.</p>
+              ) : (
+                <div className="rounded-xl border px-5">
+                  {videoModels.map((modelInfo) => (
+                    <ModelCard
+                      key={modelInfo.key}
+                      model={modelInfo}
+                      kind="video"
+                      hfTokenSaved={!!persisted.hfToken.trim()}
+                      highlighted={downloadKind === "video" && downloadKey === modelInfo.key}
+                      registerRef={(element) => {
+                        if (element) cardRefs.current.set(`video:${modelInfo.key}`, element);
+                        else cardRefs.current.delete(`video:${modelInfo.key}`);
+                      }}
+                    />
+                  ))}
+                  {videoModels.length === 0 && <p className="border-b py-4 text-sm text-muted-foreground">No video models configured.</p>}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
 
         {(isDirty || error || saved) && (
           <div className="sticky bottom-4 z-20 mt-5 flex flex-col gap-3 rounded-xl border bg-card p-3 shadow-md ring-1 ring-foreground/10 sm:flex-row sm:items-center sm:justify-between">
@@ -1146,25 +1114,29 @@ export function SettingsClient({
         )}
           </form>
 
-          <section
-            id="devices"
-            role="tabpanel"
-            aria-labelledby="devices-tab"
-            hidden={activeSection !== "devices"}
-            className="flex flex-col gap-5"
-          >
+          {activeSection === "devices" && (
+            <section id="devices" aria-labelledby="devices-heading" className="flex flex-col gap-5">
+              <h3 id="devices-heading" className="sr-only">Paired devices</h3>
             <PairedDevicesSection />
+            </section>
+          )}
+
+          {activeSection === "system" && (
+            <section aria-labelledby="system-heading">
+              <h3 id="system-heading" className="sr-only">Local system status</h3>
+              <SettingsSystemPanel
+                installedChatModels={installedChatModels.length}
+                imageModelCount={imageModels.length}
+                installedImageModels={imageModels.filter((model) => model.installed).length}
+                videoModelCount={videoModels.length}
+                installedVideoModels={videoModels.filter((model) => model.installed).length}
+              />
+            </section>
+          )}
+              </div>
           </section>
         </div>
-
-        <SettingsSystemPanel
-          installedChatModels={installedChatModels.length}
-          imageModelCount={imageModels.length}
-          installedImageModels={imageModels.filter((model) => model.installed).length}
-          videoModelCount={videoModels.length}
-          installedVideoModels={videoModels.filter((model) => model.installed).length}
-        />
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

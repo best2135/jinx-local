@@ -80,7 +80,7 @@ export function SettingsSystemPanel({
   const hasHealth = health !== null;
 
   return (
-    <Card className="gap-0 overflow-hidden py-0 lg:sticky lg:top-6">
+    <Card className="gap-0 overflow-hidden py-0">
       <div className="flex items-start justify-between gap-3 border-b px-4 py-4">
         <div>
           <h2 className="font-display text-base font-semibold tracking-[-0.015em]">Local system</h2>

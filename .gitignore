@@ -56,3 +56,6 @@ next-env.d.ts
 # or an existing ComfyUI models folder) — auto-merged by `docker compose`,
 # must stay out of the repo so a fresh clone works via plain compose.yaml.
 compose.override.yaml
+agent_docs/
+.codex_workflow_hidden_resources/
+AGENTS.md

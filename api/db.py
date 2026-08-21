@@ -720,7 +720,8 @@ def delete_generation(gen_id: str, user_id: str) -> dict | None:
     """Deletes the row and returns it (so the caller can remove the file too), or None if not found/owned."""
     with _connect() as conn:
         row = conn.execute(
-            "SELECT id, kind, model, prompt, file_name, created_at FROM generations WHERE id = ? AND user_id = ?",
+            "SELECT id, kind, model, prompt, file_name, created_at, params_json "
+            "FROM generations WHERE id = ? AND user_id = ?",
             (gen_id, user_id),
         ).fetchone()
         if row is None:

@@ -56,7 +56,25 @@ function shortModelLabel(model: ModelInfo) {
   const raw = model.label || model.key;
   const withoutHost = raw.replace(/^hf\.co\//, "");
   const slash = withoutHost.lastIndexOf("/");
-  return slash >= 0 ? withoutHost.slice(slash + 1) : withoutHost;
+  const leaf = slash >= 0 ? withoutHost.slice(slash + 1) : withoutHost;
+  const cleaned = leaf
+    .replace(/\.(?:gguf|safetensors?)$/i, "")
+    .replace(/(?:[-_:])?(?:q[2-8](?:_[kmxs]+)?|f(?:p|)16|bf16).*$/i, "")
+    .replace(/[-_](?:gguf|it|instruct|abliterated|uncensored)\b/gi, " ")
+    .replace(/([a-z])(?=\d)/gi, "$1 ")
+    .replace(/[:/_-]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  return words
+    .map((word) => {
+      if (/^(?:\d+(?:\.\d+)?b|qwen|llama|gemma|mistral|phi|deepseek)$/i.test(word)) {
+        return word.length <= 4 ? word.toUpperCase() : `${word[0].toUpperCase()}${word.slice(1).toLowerCase()}`;
+      }
+      return word[0] && word[0] === word[0].toLowerCase() ? `${word[0].toUpperCase()}${word.slice(1)}` : word;
+    })
+    .join(" ") || leaf;
 }
 
 function kindLabel(kind: InstalledModelPickerKind) {
@@ -140,15 +158,15 @@ export function InstalledModelPicker({
               <Button
                 id={controlId}
                 type="button"
-                variant="outline"
+                variant={compact ? "ghost" : "outline"}
                 aria-describedby={helperId}
                 aria-busy={updating}
                 aria-label={selectedModel ? `${label} model: ${shortLabel(selectedModel)}` : `Choose ${label} model`}
                 disabled={disabled || updating}
                 title={selectedModel?.label}
                 className={cn(
-                  "min-w-0 w-full justify-between gap-2 rounded-full font-normal",
-                  compact && "h-9 rounded-xl border-transparent bg-transparent px-2 text-[13px] shadow-none",
+                  "min-w-0 w-full cursor-pointer justify-between gap-2 rounded-lg font-normal transition-colors",
+                  compact && "h-9 rounded-md border-transparent bg-transparent px-1.5 text-[13px] shadow-none hover:bg-muted/70 focus-visible:bg-muted/70",
                 )}
               >
                 <span className="min-w-0 flex-1 truncate text-left">
@@ -175,7 +193,7 @@ export function InstalledModelPicker({
                       title={model.label}
                       onSelect={() => chooseModel(model)}
                     >
-                      <span className="min-w-0 flex-1 truncate">{shortModelLabel(model)}</span>
+                      <span className="min-w-0 flex-1 truncate">{shortLabel(model)}</span>
                     </CommandItem>
                   ))}
                 </CommandList>

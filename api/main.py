@@ -19,11 +19,12 @@ import queue
 import secrets
 import threading
 import uuid
+from typing import Literal
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from api import (
     chat_store,
@@ -38,6 +39,7 @@ from api import (
     workflows,
 )
 from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
+from api.image_intent import route_image_intent
 from api.image_models import MODEL_CHOICES
 from api.llm import _call_local, generate_title, stream_local
 from api.providers import comfyui
@@ -65,6 +67,13 @@ def _require_internal_secret(secret: str | None):
         raise HTTPException(status_code=401, detail="missing or invalid internal secret")
 
 
+class ChatImageInput(BaseModel):
+    data_base64: str
+    name: str = "image"
+    mime_type: str = "image/png"
+    source_generation_id: str | None = None
+
+
 class ChatRequest(BaseModel):
     user_id: str
     session_id: str
@@ -72,6 +81,8 @@ class ChatRequest(BaseModel):
     context: str | None = None
     allow_image_generation: bool = False
     image_model: str | None = None
+    image_mode: Literal["auto", "chat", "image_generate", "image_edit"] = "auto"
+    attachments: list[ChatImageInput] = Field(default_factory=list)
 
 
 class ChatAttachment(BaseModel):
@@ -79,6 +90,18 @@ class ChatAttachment(BaseModel):
     generation_id: str
     prompt: str
     model: str
+    mode: str = "text-to-image"
+
+
+class ChatInputImage(BaseModel):
+    name: str
+    mime_type: str
+    source_generation_id: str | None = None
+
+
+class ChatInputAttachments(BaseModel):
+    kind: Literal["input_images"] = "input_images"
+    images: list[ChatInputImage]
 
 
 class ChatImageResponse(BaseModel):
@@ -86,6 +109,7 @@ class ChatImageResponse(BaseModel):
     prompt: str
     model: str
     image_base64: str
+    mode: Literal["text-to-image", "image-to-image"] = "text-to-image"
 
 
 class ChatResponse(BaseModel):
@@ -95,6 +119,7 @@ class ChatResponse(BaseModel):
     image: ChatImageResponse | None = None
     image_error: str | None = None
     title: str | None = None
+    mode: Literal["chat", "image_generate", "image_edit"] = "chat"
 
 
 class ImageRequest(BaseModel):
@@ -246,7 +271,7 @@ class MessageInfo(BaseModel):
     role: str
     message: str
     created_at: str
-    attachment: ChatAttachment | None = None
+    attachment: ChatAttachment | ChatInputAttachments | None = None
 
 
 class MessagesResponse(BaseModel):
@@ -264,6 +289,8 @@ class GenerationInfo(BaseModel):
     job_id: str | None = None
     parent_id: str | None = None
     operation: str | None = None
+    params_json: str | None = None
+    session_id: str | None = None
 
 
 class ArchiveListResponse(BaseModel):
@@ -425,8 +452,8 @@ async def _prepare_workflow_prompt(
     )
 
 
-async def _select_installed_image_model(candidate: str | None) -> str | None:
-    """Return the requested image model or the first installed fallback."""
+async def _select_installed_image_model(candidate: str | None, *, require_edit: bool = False) -> str | None:
+    """Return an installed image model, optionally constrained to img2img."""
 
     requested = (candidate or "").strip()
     try:
@@ -436,10 +463,68 @@ async def _select_installed_image_model(candidate: str | None) -> str | None:
         return None
     installed = [model["key"] for model in models if model.get("installed")]
     if requested:
-        if requested not in MODEL_CHOICES:
+        if requested not in MODEL_CHOICES or requested not in installed:
             return None
-        return requested if requested in installed else None
+        if require_edit and "image_to_image" not in MODEL_CHOICES[requested].get("capabilities", []):
+            return None
+        return requested
+    if require_edit:
+        return next(
+            (key for key in installed if "image_to_image" in MODEL_CHOICES.get(key, {}).get("capabilities", [])),
+            None,
+        )
     return installed[0] if installed else None
+
+
+_MAX_CHAT_IMAGE_BYTES = 12 * 1024 * 1024
+
+
+def _decode_chat_image(attachment: ChatImageInput) -> bytes:
+    """Decode and bound one browser-provided image before it reaches ComfyUI."""
+    mime_type = attachment.mime_type.strip().lower()
+    if not mime_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="chat attachments must be images")
+    encoded = attachment.data_base64.strip()
+    if encoded.startswith("data:") and "," in encoded:
+        encoded = encoded.split(",", 1)[1]
+    if len(encoded) > ((_MAX_CHAT_IMAGE_BYTES * 4) // 3) + 4096:
+        raise HTTPException(status_code=413, detail="image attachment is too large")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=400, detail="invalid image attachment") from None
+    if not data:
+        raise HTTPException(status_code=400, detail="image attachment is empty")
+    if len(data) > _MAX_CHAT_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="image attachment is too large")
+    return data
+
+
+async def _prepare_chat_attachments(
+    attachments: list[ChatImageInput], user_id: str,
+) -> tuple[list[tuple[bytes, dict]], ChatInputAttachments | None]:
+    if len(attachments) > 4:
+        raise HTTPException(status_code=400, detail="attach up to four images per message")
+    sources: list[tuple[bytes, dict]] = []
+    metadata: list[ChatInputImage] = []
+    for attachment in attachments:
+        source_id = attachment.source_generation_id.strip() if attachment.source_generation_id else None
+        if source_id:
+            generation = await asyncio.to_thread(db.get_generation, source_id, user_id)
+            if generation is None or generation.get("kind") != "image":
+                raise HTTPException(status_code=400, detail="one attached library image is unavailable")
+        data = _decode_chat_image(attachment)
+        name = attachment.name.strip()[:120] or "image"
+        mime_type = attachment.mime_type.strip().lower() or "image/png"
+        source = {
+            "name": name,
+            "mime_type": mime_type,
+            "source_generation_id": source_id,
+        }
+        sources.append((data, source))
+        metadata.append(ChatInputImage(**source))
+    input_attachment = ChatInputAttachments(images=metadata) if metadata else None
+    return sources, input_attachment
 
 
 _IMAGE_JOB_POLL_INTERVAL = 0.5  # seconds — a tight in-process loop, not a client-facing poll
@@ -475,21 +560,132 @@ async def _await_image_job(job_id: str, user_id: str) -> bytes:
 
 
 async def _render_chat_image(
-    user_id: str, prompt: str, model: str, session_id: str | None = None,
+    user_id: str,
+    prompt: str,
+    model: str,
+    session_id: str | None = None,
+    *,
+    mode: Literal["text-to-image", "image-to-image"] = "text-to-image",
+    source_bytes: bytes | None = None,
+    parent_id: str | None = None,
+    source_metadata: list[dict] | None = None,
 ) -> tuple[ChatImageResponse, ChatAttachment]:
     generation_id = uuid.uuid4().hex
-    job_id = await asyncio.to_thread(
-        image_models.start_job, prompt, user_id, model, gen_id=generation_id, session_id=session_id,
-    )
+    if mode == "image-to-image":
+        if source_bytes is None:
+            raise ValueError("an image is required for editing")
+        job_id = await asyncio.to_thread(
+            image_models.start_edit_job,
+            source_bytes,
+            user_id,
+            model,
+            prompt,
+            parent_id,
+            session_id,
+            source_metadata,
+            generation_id,
+        )
+    else:
+        job_id = await asyncio.to_thread(
+            image_models.start_job,
+            prompt,
+            user_id,
+            model,
+            gen_id=generation_id,
+            session_id=session_id,
+            operation="chat_image",
+            params_extra={"mode": "text-to-image"},
+        )
     data = await _await_image_job(job_id, user_id)
-    attachment = ChatAttachment(kind="image", generation_id=generation_id, prompt=prompt, model=model)
+    attachment = ChatAttachment(kind="image", generation_id=generation_id, prompt=prompt, model=model, mode=mode)
     response = ChatImageResponse(
         generation_id=generation_id,
         prompt=prompt,
         model=model,
         image_base64=base64.b64encode(data).decode("ascii"),
+        mode=mode,
     )
     return response, attachment
+
+
+async def _handle_direct_image_chat(
+    req: ChatRequest,
+    session: dict,
+    settings: dict,
+    history: list[dict],
+    intent: Literal["image_generate", "image_edit"],
+    sources: list[tuple[bytes, dict]],
+    input_attachment: ChatInputAttachments | None,
+) -> ChatResponse:
+    """Handle an explicit or unambiguous image turn without asking Ollama to
+    roleplay a tool call. The normal chat route still owns persistence and
+    titles; only the provider selected for this turn changes."""
+    chat_model = str(session.get("model") or settings["chat_model"])
+    image_model = await _select_installed_image_model(req.image_model, require_edit=intent == "image_edit")
+    image_response = None
+    image_attachment = None
+    image_error = None
+
+    if image_model is None:
+        image_error = (
+            "No installed image model is available. Download one in Settings to create images."
+            if intent == "image_generate"
+            else "No installed SDXL image model is available for editing. Download one in Settings."
+        )
+        visible_reply = image_error
+    else:
+        try:
+            source_bytes = sources[0][0] if sources else None
+            if intent == "image_edit" and source_bytes is None:
+                raise ValueError("an image is required for editing")
+            image_response, image_attachment = await _render_chat_image(
+                req.user_id,
+                req.message.strip(),
+                image_model,
+                req.session_id,
+                mode="image-to-image" if intent == "image_edit" else "text-to-image",
+                source_bytes=source_bytes,
+                parent_id=(sources[0][1].get("source_generation_id") if sources else None),
+                source_metadata=[metadata for _, metadata in sources] or None,
+            )
+            visible_reply = "I created that image." if intent == "image_generate" else "I edited the image."
+        except TimeoutError:
+            image_error = "The local image render timed out."
+            visible_reply = image_error
+        except Exception as exc:
+            print(f"[api/chat] direct image render failed: {exc}")
+            image_error = "The local image model could not render that request."
+            visible_reply = image_error
+
+    is_first_turn = not history
+    await chat_store.append_turn(
+        req.session_id,
+        "USER",
+        req.message.strip(),
+        input_attachment.model_dump() if input_attachment else None,
+    )
+    await chat_store.append_turn(
+        req.session_id,
+        "CHATBOT",
+        visible_reply,
+        image_attachment.model_dump() if image_attachment else None,
+    )
+
+    title = None
+    if is_first_turn:
+        title = await asyncio.to_thread(generate_title, req.message.strip(), visible_reply, chat_model)
+        if title:
+            await chat_store.update_session_metadata(req.session_id, req.user_id, title=title)
+
+    return ChatResponse(
+        reply=visible_reply,
+        backend=f"local:image:{image_model or 'unavailable'}",
+        model=chat_model,
+        image=image_response,
+        image_error=image_error,
+        title=title,
+        mode=intent,
+    )
 
 
 @app.get("/health")
@@ -779,6 +975,17 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
         chat_store.recent_turns(req.session_id),
         settings_store.get_assistant_settings(),
     )
+    sources, input_attachment = await _prepare_chat_attachments(req.attachments, req.user_id)
+    intent = route_image_intent(
+        message,
+        has_attachments=bool(sources),
+        explicit_mode=req.image_mode,
+    )
+    if intent.route in ("image_generate", "image_edit"):
+        return await _handle_direct_image_chat(
+            req, session, settings, history, intent.route, sources, input_attachment
+        )
+
     system_prompt, workflow_model = await _prepare_workflow_prompt(
         session, settings, message, history, req.context or ""
     )
@@ -818,7 +1025,12 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
 
     backend = f"local:{chat_model}"
     is_first_turn = not history
-    await chat_store.append_turn(req.session_id, "USER", message)
+    await chat_store.append_turn(
+        req.session_id,
+        "USER",
+        message,
+        input_attachment.model_dump() if input_attachment else None,
+    )
     await chat_store.append_turn(req.session_id, "CHATBOT", visible_reply, image_attachment.model_dump() if image_attachment else None)
 
     title = None
@@ -858,6 +1070,24 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
         chat_store.recent_turns(req.session_id),
         settings_store.get_assistant_settings(),
     )
+    sources, input_attachment = await _prepare_chat_attachments(req.attachments, req.user_id)
+    intent = route_image_intent(
+        message,
+        has_attachments=bool(sources),
+        explicit_mode=req.image_mode,
+    )
+    if intent.route in ("image_generate", "image_edit"):
+        async def direct_stream():
+            try:
+                result = await _handle_direct_image_chat(
+                    req, session, settings, history, intent.route, sources, input_attachment
+                )
+                yield f"data: {json.dumps({'done': True, **result.model_dump()})}\n\n"
+            except HTTPException as exc:
+                yield f"data: {json.dumps({'error': str(exc.detail)})}\n\n"
+
+        return StreamingResponse(direct_stream(), media_type="text/event-stream")
+
     system_prompt, workflow_model = await _prepare_workflow_prompt(
         session, settings, message, history, req.context or ""
     )
@@ -921,7 +1151,12 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
         reply = reply or "I rendered the moment."
 
         is_first_turn = not history
-        await chat_store.append_turn(req.session_id, "USER", message)
+        await chat_store.append_turn(
+            req.session_id,
+            "USER",
+            message,
+            input_attachment.model_dump() if input_attachment else None,
+        )
         await chat_store.append_turn(
             req.session_id,
             "CHATBOT",
@@ -942,6 +1177,7 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
             done_payload["image_error"] = image_error
         if title:
             done_payload["title"] = title
+        done_payload["mode"] = "chat"
         yield f"data: {json.dumps(done_payload)}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
@@ -1149,6 +1385,17 @@ async def archive_delete(gen_id: str, user_id: str, x_internal_secret: str | Non
     directory = image_models.IMAGE_DIR if generation["kind"] == "image" else video_models.VIDEO_DIR
     path = directory / generation["file_name"]
     path.unlink(missing_ok=True)
+    if generation["kind"] == "image" and generation.get("params_json"):
+        try:
+            params = json.loads(generation["params_json"])
+        except (TypeError, json.JSONDecodeError):
+            params = {}
+        source_file = params.get("source_file")
+        if isinstance(source_file, str) and source_file.startswith("inputs/"):
+            source_path = (image_models.IMAGE_DIR / source_file).resolve()
+            inputs_root = (image_models.IMAGE_DIR / "inputs").resolve()
+            if source_path.parent == inputs_root:
+                source_path.unlink(missing_ok=True)
     return {"ok": True}
 
 
