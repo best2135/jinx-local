@@ -2,13 +2,14 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Code2, FileCode2, FilePlus2, Folder, FolderOpen, FolderPlus, PanelRight, Pencil, RefreshCw, Save, TerminalSquare, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Clipboard, Code2, FileCode2, FilePlus2, Folder, FolderOpen, FolderPlus, GitBranch, PanelRight, Pencil, Plus, RefreshCw, Save, SearchCode, TerminalSquare, Trash2, X } from "lucide-react";
 import type { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { chooseNativeWorkspace, type NativeWorkspace } from "./native-workspace";
 
 const Editor = dynamic(() => import("@monaco-editor/react"), {
   ssr: false,
@@ -54,6 +55,57 @@ interface WorkspaceSearchResult {
   path: string;
   line: number | null;
   preview: string;
+  kind?: "match" | "symbol";
+  symbols?: Array<{ name: string; line: number; kind: string }>;
+}
+
+interface WorkspaceIndexMeta {
+  workspace_id: string;
+  status: "idle" | "queued" | "running" | "ready" | "error";
+  scanned_files: number;
+  indexed_files: number;
+  symbol_count: number;
+  started_at: string | null;
+  completed_at: string | null;
+  error: string | null;
+}
+
+interface WorkspaceGitSnapshot {
+  available: boolean;
+  branch: string | null;
+  tracking: string | null;
+  ahead: number;
+  behind: number;
+  clean: boolean;
+  changes: Array<{ code: string; path: string }>;
+  diff: string;
+  commits: Array<{ sha: string; date: string; author: string; subject: string }>;
+}
+
+interface WorkspaceTask {
+  id: string;
+  label: string;
+  command: string;
+  kind: "script" | "make" | "test" | "check";
+  source: string;
+}
+
+interface TerminalTab {
+  id: string;
+  label: string;
+}
+
+interface WorkspaceDiagnostic {
+  severity?: number;
+  message?: string;
+  range?: { start?: { line?: number; character?: number }; end?: { line?: number; character?: number } };
+}
+
+interface WorkspaceCompletion {
+  label: string;
+  detail?: string;
+  insertText?: string;
+  kind?: number;
 }
 
 type OpenFile = WorkspaceFile & { dirty: boolean };
@@ -159,9 +211,11 @@ function fileIcon(entry: WorkspaceEntry) {
 type MonacoEditorInstance = {
   getSelection: () => { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number } | null;
   getModel: () => { getValueInRange: (range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }) => string } | null;
+  getPosition: () => { lineNumber: number; column: number } | null;
+  executeEdits: (source: string, edits: Array<{ range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }; text: string }>) => void;
 };
 
-type AssistantAction = "ask" | "explain" | "fix" | "refactor" | "tests" | "document";
+type AssistantAction = "ask" | "explain" | "fix" | "refactor" | "tests" | "document" | "plan";
 
 interface AssistantEdit {
   path: string;
@@ -176,6 +230,9 @@ interface AssistantResponse {
   action: AssistantAction;
   model: string;
   files_considered: string[];
+  retrieved_files: string[];
+  steps: string[];
+  commands: Array<{ command: string; purpose: string }>;
   edits: AssistantEdit[];
 }
 
@@ -183,6 +240,7 @@ export function CodeClient() {
   const [config, setConfig] = useState<WorkspaceConfig | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
   const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceInfo | null>(null);
+  const [nativeWorkspace, setNativeWorkspace] = useState<NativeWorkspace | null>(null);
   const [pathInput, setPathInput] = useState("");
   const [trees, setTrees] = useState<Record<string, WorkspaceEntry[]>>({});
   const [expanded, setExpanded] = useState<Set<string>>(new Set(["" ]));
@@ -190,13 +248,25 @@ export function CodeClient() {
   const [activePath, setActivePath] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [searchResults, setSearchResults] = useState<WorkspaceSearchResult[]>([]);
+  const [indexStatus, setIndexStatus] = useState<WorkspaceIndexMeta | null>(null);
+  const [indexBusy, setIndexBusy] = useState(false);
+  const [gitSnapshot, setGitSnapshot] = useState<WorkspaceGitSnapshot | null>(null);
+  const [gitOpen, setGitOpen] = useState(false);
+  const [tasks, setTasks] = useState<WorkspaceTask[]>([]);
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<WorkspaceDiagnostic[]>([]);
+  const [completionItems, setCompletionItems] = useState<WorkspaceCompletion[]>([]);
+  const [languageAvailable, setLanguageAvailable] = useState<boolean | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(true);
   const [terminalOpen, setTerminalOpen] = useState(true);
+  const [terminalTabs, setTerminalTabs] = useState<TerminalTab[]>([{ id: "terminal-1", label: "Terminal 1" }]);
+  const [activeTerminalId, setActiveTerminalId] = useState("terminal-1");
   const [assistantPrompt, setAssistantPrompt] = useState("");
   const [assistantAction, setAssistantAction] = useState<AssistantAction>("ask");
   const [assistantResult, setAssistantResult] = useState<AssistantResponse | null>(null);
   const [applyingEdit, setApplyingEdit] = useState<string | null>(null);
   const [terminalContext, setTerminalContext] = useState("");
+  const [includeProjectContext, setIncludeProjectContext] = useState(true);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -207,13 +277,15 @@ export function CodeClient() {
 
   const activeFile = activePath ? openFiles[activePath] ?? null : null;
   const workspaceRootLabel = config?.root_name ?? "workspace root";
+  const isNativeWorkspace = Boolean(nativeWorkspace && activeWorkspace?.id === nativeWorkspace.id);
 
   const fetchTree = useCallback(async (workspaceId: string, directory = "") => {
+    if (nativeWorkspace && workspaceId === nativeWorkspace.id) return nativeWorkspace.tree(directory);
     const params = new URLSearchParams({ path: directory });
     return jsonRequest<{ path: string; entries: WorkspaceEntry[]; truncated: boolean }>(
       `/api/workspaces/${encodeURIComponent(workspaceId)}/tree?${params.toString()}`,
     );
-  }, []);
+  }, [nativeWorkspace]);
 
   const loadTree = useCallback(async (directory = "") => {
     if (!activeWorkspace) return;
@@ -223,16 +295,36 @@ export function CodeClient() {
 
   const loadWorkspace = useCallback(async (workspace: WorkspaceInfo) => {
     setActiveWorkspace(workspace);
+    setNativeWorkspace(null);
     setTrees({});
     setExpanded(new Set([""]));
     setOpenFiles({});
     setActivePath(null);
     setSearch("");
     setSearchResults([]);
+    setIndexStatus(null);
+    setGitSnapshot(null);
+    setGitOpen(false);
+    setTasks([]);
+    setTasksOpen(false);
+    setDiagnostics([]);
+    setCompletionItems([]);
+    setLanguageAvailable(null);
+    setTerminalTabs([{ id: "terminal-1", label: "Terminal 1" }]);
+    setActiveTerminalId("terminal-1");
     setError(null);
     try {
       const payload = await fetchTree(workspace.id, "");
       setTrees({ "": payload.entries });
+      void jsonRequest<WorkspaceIndexMeta>(`/api/workspaces/${encodeURIComponent(workspace.id)}/index`)
+        .then(setIndexStatus)
+        .catch(() => setIndexStatus(null));
+      void jsonRequest<WorkspaceGitSnapshot>(`/api/workspaces/${encodeURIComponent(workspace.id)}/git`)
+        .then(setGitSnapshot)
+        .catch(() => setGitSnapshot({ available: false, branch: null, tracking: null, ahead: 0, behind: 0, clean: true, changes: [], diff: "", commits: [] }));
+      void jsonRequest<{ tasks: WorkspaceTask[] }>(`/api/workspaces/${encodeURIComponent(workspace.id)}/tasks`)
+        .then((payload) => setTasks(payload.tasks))
+        .catch(() => setTasks([]));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "couldn't load files");
     }
@@ -245,12 +337,21 @@ export function CodeClient() {
     let cancelled = false;
     const timer = window.setTimeout(() => {
       setSearchResults([]);
-      void jsonRequest<{ results: WorkspaceSearchResult[] }>(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/search?q=${encodeURIComponent(search.trim())}`)
+      if (nativeWorkspace && activeWorkspace.id === nativeWorkspace.id) {
+        void nativeWorkspace.search(search.trim())
+          .then((results) => { if (!cancelled) setSearchResults(results); })
+          .catch((reason) => { if (!cancelled) setError(reason instanceof Error ? reason.message : "couldn't search native folder"); });
+        return;
+      }
+      const endpoint = indexStatus?.status === "ready"
+        ? `/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/intelligence/search?q=${encodeURIComponent(search.trim())}&mode=all`
+        : `/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/search?q=${encodeURIComponent(search.trim())}`;
+      void jsonRequest<{ results: WorkspaceSearchResult[] }>(endpoint)
         .then((payload) => { if (!cancelled) setSearchResults(payload.results); })
         .catch((reason) => { if (!cancelled) setError(reason instanceof Error ? reason.message : "couldn't search workspace"); });
     }, 250);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [activeWorkspace, search]);
+  }, [activeWorkspace, indexStatus?.status, nativeWorkspace, search]);
 
   useEffect(() => {
     const observer = new MutationObserver(() => setTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light"));
@@ -301,6 +402,43 @@ export function CodeClient() {
     }
   }
 
+  async function openNativeFolder() {
+    setBusy(true);
+    setError(null);
+    try {
+      const native = await chooseNativeWorkspace();
+      const workspace: WorkspaceInfo = {
+        id: native.id,
+        relative_path: ".",
+        name: native.name,
+        created_at: new Date().toISOString(),
+        last_opened_at: new Date().toISOString(),
+        active: true,
+      };
+      setNativeWorkspace(native);
+      setActiveWorkspace(workspace);
+      setTrees({});
+      setExpanded(new Set([""]));
+      setOpenFiles({});
+      setActivePath(null);
+      setSearch("");
+      setSearchResults([]);
+      setIndexStatus(null);
+      setGitSnapshot(null);
+      setTasks([]);
+      setDiagnostics([]);
+      setCompletionItems([]);
+      setLanguageAvailable(null);
+      setError(null);
+      const tree = await native.tree("");
+      setTrees({ "": tree.entries });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "couldn't open a native folder");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function switchWorkspace(workspace: WorkspaceInfo) {
     setBusy(true);
     setError(null);
@@ -321,6 +459,20 @@ export function CodeClient() {
 
   async function closeWorkspace() {
     if (!activeWorkspace) return;
+    if (isNativeWorkspace) {
+      setNativeWorkspace(null);
+      setActiveWorkspace(null);
+      setTrees({});
+      setOpenFiles({});
+      setActivePath(null);
+      setDiagnostics([]);
+      setCompletionItems([]);
+      setLanguageAvailable(null);
+      setTasks([]);
+      setTerminalTabs([{ id: "terminal-1", label: "Terminal 1" }]);
+      setActiveTerminalId("terminal-1");
+      return;
+    }
     try {
       await jsonRequest(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}`, {
         method: "PATCH",
@@ -332,6 +484,9 @@ export function CodeClient() {
       setTrees({});
       setOpenFiles({});
       setActivePath(null);
+      setTasks([]);
+      setTerminalTabs([{ id: "terminal-1", label: "Terminal 1" }]);
+      setActiveTerminalId("terminal-1");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "couldn't close workspace");
     }
@@ -342,11 +497,45 @@ export function CodeClient() {
     setBusy(true);
     try {
       await loadTree("");
+      if (!isNativeWorkspace) {
+        const git = await jsonRequest<WorkspaceGitSnapshot>(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/git`);
+        setGitSnapshot(git);
+      }
       setExpanded((current) => new Set(current));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "couldn't refresh files");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function buildProjectIndex() {
+    if (!activeWorkspace) return;
+    setIndexBusy(true);
+    setError(null);
+    try {
+      const status = await jsonRequest<WorkspaceIndexMeta>(
+        `/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/index`,
+        { method: "POST" },
+      );
+      setIndexStatus(status);
+      const timer = window.setInterval(() => {
+        void jsonRequest<WorkspaceIndexMeta>(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/index`)
+          .then((next) => {
+            setIndexStatus(next);
+            if (next.status === "ready" || next.status === "error") {
+              window.clearInterval(timer);
+              setIndexBusy(false);
+            }
+          })
+          .catch(() => {
+            window.clearInterval(timer);
+            setIndexBusy(false);
+          });
+      }, 500);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "couldn't index workspace");
+      setIndexBusy(false);
     }
   }
 
@@ -374,9 +563,9 @@ export function CodeClient() {
     }
     if (!activeWorkspace) return;
     try {
-      const file = await jsonRequest<WorkspaceFile>(
-        `/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/file?path=${encodeURIComponent(path)}`,
-      );
+      const file = nativeWorkspace && activeWorkspace.id === nativeWorkspace.id
+        ? await nativeWorkspace.read(path)
+        : await jsonRequest<WorkspaceFile>(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/file?path=${encodeURIComponent(path)}`);
       setOpenFiles((current) => ({ ...current, [file.path]: { ...file, dirty: false } }));
       setActivePath(file.path);
     } catch (reason) {
@@ -402,15 +591,13 @@ export function CodeClient() {
     setBusy(true);
     setError(null);
     try {
-      const saved = await jsonRequest<WorkspaceFile>(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/file`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          path: activeFile.path,
-          content: activeFile.content,
-          expectedSha256: activeFile.sha256,
-        }),
-      });
+      const saved = nativeWorkspace && activeWorkspace.id === nativeWorkspace.id
+        ? await nativeWorkspace.write(activeFile.path, activeFile.content, activeFile.sha256)
+        : await jsonRequest<WorkspaceFile>(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/file`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: activeFile.path, content: activeFile.content, expectedSha256: activeFile.sha256 }),
+          });
       setOpenFiles((current) => ({ ...current, [saved.path]: { ...saved, dirty: false } }));
       await loadTree("");
     } catch (reason) {
@@ -420,9 +607,87 @@ export function CodeClient() {
     }
   }
 
+  async function checkDiagnostics() {
+    if (!activeWorkspace || !activeFile) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await jsonRequest<{ available: boolean; diagnostics: WorkspaceDiagnostic[] }>(
+        `/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/language`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ operation: "diagnostics", path: activeFile.path, language: activeFile.language }),
+        },
+      );
+      setLanguageAvailable(result.available);
+      setDiagnostics(result.diagnostics ?? []);
+      setCompletionItems([]);
+      if (!result.available) setError("No local language server is configured for this file.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "couldn't check diagnostics");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function requestCompletions() {
+    if (!activeWorkspace || !activeFile || isNativeWorkspace) return;
+    const position = editorRef.current?.getPosition();
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await jsonRequest<{ available: boolean; items: WorkspaceCompletion[] }>(
+        `/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/language`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            operation: "completion",
+            path: activeFile.path,
+            language: activeFile.language,
+            line: position?.lineNumber ?? 1,
+            column: position?.column ?? 1,
+          }),
+        },
+      );
+      setLanguageAvailable(result.available);
+      setCompletionItems((result.items ?? []).slice(0, 24));
+      if (!result.available) setError("No local language server is configured for this file.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "couldn't request completions");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function insertCompletion(item: WorkspaceCompletion) {
+    const editor = editorRef.current;
+    const selection = editor?.getSelection();
+    if (!editor || !selection) return;
+    editor.executeEdits("jinx-language-completion", [{ range: selection, text: item.insertText || item.label }]);
+    setCompletionItems([]);
+    setOpenFiles((current) => activePath && current[activePath] ? { ...current, [activePath]: { ...current[activePath], dirty: true } } : current);
+  }
+
   const captureTerminalOutput = useCallback((data: string) => {
     setTerminalContext((current) => `${current}${data}`.slice(-8_000));
   }, []);
+
+  function addTerminal() {
+    const number = terminalTabs.length + 1;
+    const tab = { id: `terminal-${Date.now()}`, label: `Terminal ${number}` };
+    setTerminalTabs((current) => [...current, tab]);
+    setActiveTerminalId(tab.id);
+    setTerminalOpen(true);
+  }
+
+  function closeTerminal(id: string) {
+    if (terminalTabs.length === 1) return;
+    const next = terminalTabs.filter((tab) => tab.id !== id);
+    setTerminalTabs(next);
+    if (activeTerminalId === id) setActiveTerminalId(next[next.length - 1].id);
+  }
 
   function selectedCode() {
     const editor = editorRef.current;
@@ -434,11 +699,15 @@ export function CodeClient() {
 
   async function askAssistant() {
     if (!activeWorkspace || !assistantPrompt.trim()) return;
+    if (isNativeWorkspace && !activeFile) {
+      setError("Open a file before asking Jinx about a browser-native folder.");
+      return;
+    }
     setBusy(true);
     setError(null);
     setAssistantResult(null);
     try {
-      const result = await jsonRequest<AssistantResponse>(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/assist`, {
+      const result = await jsonRequest<AssistantResponse>(isNativeWorkspace ? "/api/workspaces/assist-inline" : `/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/assist`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -448,6 +717,9 @@ export function CodeClient() {
           selectedText: selectedCode() || null,
           referencedFiles: activeFile ? [activeFile.path] : [],
           terminalContext: terminalContext || null,
+          contextQuery: assistantPrompt.trim(),
+          includeProjectContext,
+          ...(isNativeWorkspace ? { files: activeFile ? [{ path: activeFile.path, content: activeFile.content }] : [] } : {}),
         }),
       });
       setAssistantResult(result);
@@ -463,11 +735,17 @@ export function CodeClient() {
     setApplyingEdit(edit.path);
     setError(null);
     try {
-      const saved = await jsonRequest<WorkspaceFile>(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/edits/apply`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: edit.path, content: edit.proposed_content, expectedSha256: edit.original_sha256 }),
-      });
+      const saved = nativeWorkspace && activeWorkspace.id === nativeWorkspace.id
+        ? await (async () => {
+            const current = await nativeWorkspace.read(edit.path);
+            if (current.sha256 !== edit.original_sha256) throw new Error("the file changed; reopen it before applying this proposal");
+            return nativeWorkspace.write(edit.path, edit.proposed_content, edit.original_sha256);
+          })()
+        : await jsonRequest<WorkspaceFile>(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/edits/apply`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: edit.path, content: edit.proposed_content, expectedSha256: edit.original_sha256 }),
+          });
       setOpenFiles((current) => ({ ...current, [saved.path]: { ...saved, dirty: false } }));
       setActivePath(saved.path);
       setAssistantResult((current) => current ? { ...current, edits: current.edits.filter((item) => item.path !== edit.path) } : current);
@@ -479,6 +757,10 @@ export function CodeClient() {
     }
   }
 
+  function discardAssistantEdit(path: string) {
+    setAssistantResult((current) => current ? { ...current, edits: current.edits.filter((item) => item.path !== path) } : current);
+  }
+
   async function createWorkspaceEntry(kind: "file" | "directory") {
     if (!activeWorkspace) return;
     const name = window.prompt(kind === "file" ? "New file name" : "New folder name", kind === "file" ? "untitled.txt" : "new-folder");
@@ -486,11 +768,12 @@ export function CodeClient() {
     setBusy(true);
     setError(null);
     try {
-      await jsonRequest(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/entries`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ operation: "create", parentPath: "", name: name.trim(), kind }),
-      });
+      if (nativeWorkspace && activeWorkspace.id === nativeWorkspace.id) await nativeWorkspace.create("", name.trim(), kind);
+      else await jsonRequest(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/entries`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ operation: "create", parentPath: "", name: name.trim(), kind }),
+        });
       await loadTree("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "couldn't create workspace entry");
@@ -506,11 +789,13 @@ export function CodeClient() {
     setBusy(true);
     setError(null);
     try {
-      const payload = await jsonRequest<{ entry: WorkspaceEntry }>(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/entries`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ operation: "rename", path: activeFile.path, name: name.trim() }),
-      });
+      const payload = nativeWorkspace && activeWorkspace.id === nativeWorkspace.id
+        ? { entry: await nativeWorkspace.rename(activeFile.path, name.trim()) }
+        : await jsonRequest<{ entry: WorkspaceEntry }>(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/entries`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ operation: "rename", path: activeFile.path, name: name.trim() }),
+          });
       const nextPath = payload.entry.path;
       setOpenFiles((current) => {
         const next = { ...current };
@@ -532,11 +817,12 @@ export function CodeClient() {
     setBusy(true);
     setError(null);
     try {
-      await jsonRequest(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/entries`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ operation: "delete", path: activeFile.path }),
-      });
+      if (nativeWorkspace && activeWorkspace.id === nativeWorkspace.id) await nativeWorkspace.delete(activeFile.path);
+      else await jsonRequest(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/entries`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ operation: "delete", path: activeFile.path }),
+        });
       setOpenFiles((current) => { const next = { ...current }; delete next[activeFile.path]; return next; });
       setActivePath(null);
       await loadTree("");
@@ -587,10 +873,18 @@ export function CodeClient() {
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium">{activeWorkspace?.name ?? "Code workspace"}</p>
           <p className="truncate text-xs text-muted-foreground">
-            {activeWorkspace ? `${workspaceRootLabel}/${activeWorkspace.relative_path || ""}` : `Projects inside ${workspaceRootLabel}`}
+            {activeWorkspace ? (isNativeWorkspace ? "Browser-native folder" : `${workspaceRootLabel}/${activeWorkspace.relative_path || ""}`) : `Projects inside ${workspaceRootLabel}`}
           </p>
         </div>
-        {activeWorkspace && <Button variant="ghost" size="icon" aria-label="Refresh files" onClick={() => void refresh()} disabled={busy}><RefreshCw className={cn("size-4", busy && "animate-spin")} /></Button>}
+        {activeWorkspace && <div className="ml-auto flex items-center gap-1.5">
+          {!isNativeWorkspace && <span className="hidden text-[11px] text-muted-foreground sm:inline">
+            {indexStatus?.status === "ready" ? `${indexStatus.indexed_files} files indexed` : indexStatus?.status === "running" || indexStatus?.status === "queued" ? "Indexing…" : "Project index off"}
+          </span>}
+          {!isNativeWorkspace && <Button variant="ghost" size="sm" className="h-8 gap-1.5 px-2 text-xs" onClick={() => void buildProjectIndex()} disabled={indexBusy} title="Build local project index"><SearchCode className={cn("size-3.5", indexBusy && "animate-pulse")} />{indexBusy ? "Indexing…" : "Index"}</Button>}
+          {gitSnapshot?.available && <Button variant="ghost" size="sm" className="h-8 gap-1.5 px-2 text-xs" onClick={() => setGitOpen((value) => !value)} title="Show local Git status"><GitBranch className="size-3.5" />{gitSnapshot.branch ?? "Git"}{gitSnapshot.changes.length > 0 && <span className="rounded-full bg-muted px-1.5 text-[10px]">{gitSnapshot.changes.length}</span>}</Button>}
+          {tasks.length > 0 && <Button variant="ghost" size="sm" className="h-8 gap-1.5 px-2 text-xs" onClick={() => setTasksOpen((value) => !value)} title="Show discovered project tasks"><TerminalSquare className="size-3.5" />Tasks</Button>}
+          <Button variant="ghost" size="icon" aria-label="Refresh files" onClick={() => void refresh()} disabled={busy}><RefreshCw className={cn("size-4", busy && "animate-spin")} /></Button>
+        </div>}
         {activeWorkspace && <Button variant="ghost" size="icon" aria-label="Close workspace" onClick={() => void closeWorkspace()}><X className="size-4" /></Button>}
       </div>
 
@@ -609,6 +903,7 @@ export function CodeClient() {
             <Input value={pathInput} onChange={(event) => setPathInput(event.target.value)} placeholder="project or path inside the workspace root" aria-label="Workspace relative path" />
             <Button type="submit" disabled={busy}>{busy ? "Opening…" : "Open workspace"}</Button>
           </form>
+          <div className="flex flex-wrap items-center gap-3 text-sm"><Button type="button" variant="outline" onClick={() => void openNativeFolder()} disabled={busy}>Choose folder on this computer</Button><span className="text-xs text-muted-foreground">Browser-native fallback; terminal and project indexing require the configured mount.</span></div>
           {!config?.configured && <p className="text-sm text-destructive">{config?.error ?? "Configure JINX_WORKSPACE_ROOT before opening a project."}</p>}
           <div className="space-y-3">
             <p className="text-sm font-medium">Recent workspaces</p>
@@ -636,7 +931,9 @@ export function CodeClient() {
                     <Button variant="ghost" size="icon" className="size-7" aria-label="Refresh files" onClick={() => void refresh()}><RefreshCw className="size-3.5" /></Button>
                   </div>
                 </div>
-                <div className="border-b border-border p-2"><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Filter files" className="h-8 text-xs" aria-label="Filter files" /></div>
+                <div className="border-b border-border p-2"><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={indexStatus?.status === "ready" ? "Search project and symbols" : "Filter files"} className="h-8 text-xs" aria-label="Filter files" /></div>
+                {gitOpen && gitSnapshot?.available && <div className="max-h-64 overflow-y-auto border-b border-border bg-background p-2 text-[11px]"><div className="flex items-center justify-between gap-2"><span className="font-medium">{gitSnapshot.branch}</span><span className={gitSnapshot.clean ? "text-muted-foreground" : "text-foreground"}>{gitSnapshot.clean ? "clean" : `${gitSnapshot.changes.length} change${gitSnapshot.changes.length === 1 ? "" : "s"}`}</span></div>{gitSnapshot.changes.length > 0 && <div className="mt-2 space-y-1">{gitSnapshot.changes.slice(0, 20).map((change) => <div key={`${change.code}:${change.path}`} className="flex gap-2"><code className="w-5 text-muted-foreground">{change.code}</code><span className="truncate">{change.path}</span></div>)}</div>}{gitSnapshot.commits.length > 0 && <div className="mt-3 border-t border-border pt-2"><p className="mb-1 text-muted-foreground">Recent commits</p>{gitSnapshot.commits.slice(0, 3).map((commit) => <p key={commit.sha} className="truncate">{commit.subject}</p>)}</div>}</div>}
+                {tasksOpen && tasks.length > 0 && <div className="max-h-64 overflow-y-auto border-b border-border bg-background p-2 text-[11px]"><p className="mb-2 text-muted-foreground">Detected commands (copy into a terminal to run)</p><div className="space-y-1.5">{tasks.map((task) => <div key={task.id} className="flex items-center gap-2"><span className="min-w-0 flex-1 truncate">{task.label}</span><code className="max-w-[55%] truncate text-muted-foreground">{task.command}</code><Button variant="ghost" size="icon" className="size-6 shrink-0" aria-label={`Copy ${task.command}`} onClick={() => void navigator.clipboard?.writeText(task.command)}><Clipboard className="size-3" /></Button></div>)}</div></div>}
                 <div className="min-h-0 flex-1 overflow-y-auto p-2">{search.trim().length >= 2 ? searchResults.map((result) => <button key={`${result.path}:${result.line ?? 0}`} type="button" className="w-full rounded-md px-2 py-2 text-left hover:bg-accent" onClick={() => void openFilePath(result.path)}><span className="block truncate text-xs font-medium">{result.path}{result.line ? `:${result.line}` : ""}</span><span className="mt-1 block line-clamp-2 text-[11px] text-muted-foreground">{result.preview || "match"}</span></button>) : renderEntries(visibleRootEntries)}{search.trim().length >= 2 && searchResults.length === 0 && <p className="px-2 py-4 text-center text-xs text-muted-foreground">No matches.</p>}</div>
               </aside>
 
@@ -652,26 +949,31 @@ export function CodeClient() {
                       <Button variant="ghost" size="icon" className="mr-1 size-6" onClick={() => { setOpenFiles((current) => { const next = { ...current }; delete next[file.path]; return next; }); if (activePath === file.path) setActivePath(null); }} aria-label={`Close ${file.name}`}><X className="size-3" /></Button>
                     </div>
                   ))}
-                  {activeFile && <div className="ml-auto mr-2 flex items-center gap-1"><Button variant="ghost" size="icon" className="size-7" aria-label="Rename active file" title="Rename active file" onClick={() => void renameActiveFile()} disabled={busy}><Pencil className="size-3.5" /></Button><Button variant="ghost" size="icon" className="size-7 text-destructive hover:text-destructive" aria-label="Delete active file" title="Delete active file" onClick={() => void deleteActiveFile()} disabled={busy}><Trash2 className="size-3.5" /></Button>{activeFile.dirty && <Button variant="ghost" size="sm" className="gap-2" onClick={() => void saveFile()} disabled={busy}><Save className="size-3.5" />Save</Button>}</div>}
+                  {activeFile && <div className="ml-auto mr-2 flex items-center gap-1"><Button variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={() => void checkDiagnostics()} disabled={busy} title="Check with configured local language server">Check{languageAvailable === true && diagnostics.length > 0 ? ` · ${diagnostics.length}` : ""}</Button>{!isNativeWorkspace && <Button variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={() => void requestCompletions()} disabled={busy} title="Request completions from the configured local language server">Suggest</Button>}<Button variant="ghost" size="icon" className="size-7" aria-label="Rename active file" title="Rename active file" onClick={() => void renameActiveFile()} disabled={busy}><Pencil className="size-3.5" /></Button><Button variant="ghost" size="icon" className="size-7 text-destructive hover:text-destructive" aria-label="Delete active file" title="Delete active file" onClick={() => void deleteActiveFile()} disabled={busy}><Trash2 className="size-3.5" /></Button>{activeFile.dirty && <Button variant="ghost" size="sm" className="gap-2" onClick={() => void saveFile()} disabled={busy}><Save className="size-3.5" />Save</Button>}</div>}
                 </div>
                 <div className="min-h-0 flex-1">
-                  {activeFile ? <Editor height="100%" theme={theme === "dark" ? "vs-dark" : "light"} language={activeFile.language} path={activeFile.path} value={activeFile.content} onMount={(editor) => { editorRef.current = editor as unknown as MonacoEditorInstance; }} onChange={updateFile} options={{ automaticLayout: true, minimap: { enabled: false }, fontSize: 13, lineNumbers: "on", padding: { top: 12 }, scrollBeyondLastLine: false }} /> : <div className="grid h-full place-items-center text-sm text-muted-foreground"><div className="text-center"><Code2 className="mx-auto mb-3 size-8 opacity-40" /><p>Choose a file to start editing.</p></div></div>}
+                  {activeFile ? <div className="flex h-full min-h-0 flex-col">{completionItems.length > 0 && <div className="max-h-28 shrink-0 overflow-y-auto border-b border-border bg-muted/20 px-2 py-1">{completionItems.map((item, index) => <button key={`${item.label}:${index}`} type="button" className="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[11px] hover:bg-accent" onClick={() => insertCompletion(item)}><span className="truncate font-medium">{item.label}</span>{item.detail && <span className="truncate text-muted-foreground">{item.detail}</span>}</button>)}</div>}<div className="min-h-0 flex-1"><Editor height="100%" theme={theme === "dark" ? "vs-dark" : "light"} language={activeFile.language} path={activeFile.path} value={activeFile.content} onMount={(editor) => { editorRef.current = editor as unknown as MonacoEditorInstance; }} onChange={updateFile} options={{ automaticLayout: true, minimap: { enabled: false }, fontSize: 13, lineNumbers: "on", padding: { top: 12 }, scrollBeyondLastLine: false }} /></div>{diagnostics.length > 0 && <div className="max-h-24 shrink-0 overflow-y-auto border-t border-border bg-destructive/5 px-3 py-2 text-[11px] text-destructive">{diagnostics.slice(0, 20).map((diagnostic, index) => <p key={`${diagnostic.message}:${index}`}>{diagnostic.range?.start?.line !== undefined ? `${diagnostic.range.start.line + 1}: ` : ""}{diagnostic.message ?? "Language-server diagnostic"}</p>)}</div>}</div> : <div className="grid h-full place-items-center text-sm text-muted-foreground"><div className="text-center"><Code2 className="mx-auto mb-3 size-8 opacity-40" /><p>Choose a file to start editing.</p></div></div>}
                 </div>
               </div>
             {assistantOpen ? <aside className="hidden min-h-0 flex-col border-l border-border bg-muted/10 xl:flex">
               <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3 text-xs font-medium"><Code2 className="size-3.5" />Jinx assistant<span className="ml-auto text-muted-foreground">local</span><Button variant="ghost" size="icon" className="size-7" aria-label="Hide Jinx assistant" onClick={() => setAssistantOpen(false)}><PanelRight className="size-3.5" /></Button></div>
               <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
-                <div className="flex flex-wrap gap-1.5">{([ ["ask", "Ask Jinx"], ["explain", "Explain"], ["fix", "Fix"], ["refactor", "Refactor"], ["tests", "Add tests"], ["document", "Document"] ] as const).map(([action, label]) => <Button key={action} type="button" variant={assistantAction === action ? "secondary" : "ghost"} size="sm" className="h-7 px-2 text-xs" onClick={() => setAssistantAction(action)}>{label}</Button>)}</div>
+                <div className="flex flex-wrap gap-1.5">{([ ["ask", "Ask Jinx"], ["explain", "Explain"], ["fix", "Fix"], ["refactor", "Refactor"], ["tests", "Add tests"], ["document", "Document"], ["plan", "Plan"] ] as const).map(([action, label]) => <Button key={action} type="button" variant={assistantAction === action ? "secondary" : "ghost"} size="sm" className="h-7 px-2 text-xs" onClick={() => setAssistantAction(action)}>{label}</Button>)}</div>
                 {!assistantResult && <p className="mt-6 text-center text-xs leading-5 text-muted-foreground">Select code or open a file, then ask Jinx for an explanation or a proposed change.</p>}
-                {assistantResult && <div className="space-y-3 text-sm"><p className="whitespace-pre-wrap leading-5">{assistantResult.answer}</p><p className="text-[11px] text-muted-foreground">{assistantResult.model} · context: {assistantResult.files_considered.length ? assistantResult.files_considered.join(", ") : "none"}</p>{assistantResult.edits.map((edit) => <div key={edit.path} className="space-y-2 rounded-md border border-border bg-background p-2"><div className="flex items-center gap-2"><FileCode2 className="size-3.5" /><span className="min-w-0 flex-1 truncate text-xs font-medium">{edit.path}</span><Button size="sm" className="h-7 px-2 text-xs" onClick={() => void applyAssistantEdit(edit)} disabled={applyingEdit === edit.path}>{applyingEdit === edit.path ? "Applying…" : "Apply"}</Button></div><p className="text-xs text-muted-foreground">{edit.rationale || "Proposed change"}</p><pre className="max-h-48 overflow-auto rounded bg-muted p-2 text-[10px] leading-4"><code>{edit.diff}</code></pre></div>)}</div>}
+                {assistantResult && <div className="space-y-3 text-sm"><p className="whitespace-pre-wrap leading-5">{assistantResult.answer}</p><p className="text-[11px] text-muted-foreground">{assistantResult.model} · context: {assistantResult.files_considered.length ? assistantResult.files_considered.join(", ") : "none"}</p>{assistantResult.retrieved_files?.length > 0 && <p className="text-[11px] text-muted-foreground">Project context: {assistantResult.retrieved_files.join(", ")}</p>}{assistantResult.steps?.length > 0 && <div><p className="mb-1 text-xs font-medium">Proposed steps</p><ol className="list-decimal space-y-1 pl-4 text-xs text-muted-foreground">{assistantResult.steps.map((step, index) => <li key={`${step}:${index}`}>{step}</li>)}</ol></div>}{assistantResult.commands?.length > 0 && <div><p className="mb-1 text-xs font-medium">Suggested commands · review before running</p><div className="space-y-1">{assistantResult.commands.map((item) => <div key={item.command} className="flex items-center gap-2"><code className="min-w-0 flex-1 truncate rounded bg-muted px-1.5 py-1 text-[10px]">{item.command}</code><Button variant="ghost" size="icon" className="size-6" aria-label={`Copy ${item.command}`} onClick={() => void navigator.clipboard?.writeText(item.command)}><Clipboard className="size-3" /></Button></div>)}</div></div>}{assistantResult.edits.map((edit) => <div key={edit.path} className="space-y-2 rounded-md border border-border bg-background p-2"><div className="flex items-center gap-2"><FileCode2 className="size-3.5" /><span className="min-w-0 flex-1 truncate text-xs font-medium">{edit.path}</span><Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => discardAssistantEdit(edit.path)}>Discard</Button><Button size="sm" className="h-7 px-2 text-xs" onClick={() => void applyAssistantEdit(edit)} disabled={applyingEdit === edit.path}>{applyingEdit === edit.path ? "Applying…" : "Apply"}</Button></div><p className="text-xs text-muted-foreground">{edit.rationale || "Proposed change"}</p><pre className="max-h-48 overflow-auto rounded bg-muted p-2 text-[10px] leading-4"><code>{edit.diff}</code></pre></div>)}</div>}
               </div>
-              <form className="shrink-0 space-y-2 border-t border-border p-3" onSubmit={(event) => { event.preventDefault(); void askAssistant(); }}><Input value={assistantPrompt} onChange={(event) => setAssistantPrompt(event.target.value)} placeholder="Ask about this workspace…" aria-label="Ask Jinx about this workspace" /><Button type="submit" className="w-full" disabled={busy || !assistantPrompt.trim()}>{busy ? "Thinking…" : "Ask Jinx"}</Button></form>
+              <form className="shrink-0 space-y-2 border-t border-border p-3" onSubmit={(event) => { event.preventDefault(); void askAssistant(); }}><Input value={assistantPrompt} onChange={(event) => setAssistantPrompt(event.target.value)} placeholder={isNativeWorkspace ? "Ask Jinx about the open file…" : "Ask about this workspace…"} aria-label="Ask Jinx about this workspace" /><label className="flex items-center gap-2 text-[11px] text-muted-foreground"><input type="checkbox" checked={includeProjectContext} onChange={(event) => setIncludeProjectContext(event.target.checked)} disabled={isNativeWorkspace || indexStatus?.status !== "ready"} />Use indexed project context</label><Button type="submit" className="w-full" disabled={busy || !assistantPrompt.trim()}>{busy ? "Thinking…" : "Ask Jinx"}</Button></form>
             </aside> : <Button variant="outline" size="sm" className="absolute bottom-14 right-4 z-10 hidden xl:flex" onClick={() => setAssistantOpen(true)}>Show Jinx</Button>}
           </div>
 
-          <div className={cn("shrink-0 border-t border-border bg-muted/10", terminalOpen ? "h-40" : "h-10")}>
-            <button type="button" onClick={() => setTerminalOpen((value) => !value)} className="flex h-10 w-full items-center gap-2 px-4 text-left text-xs font-medium text-muted-foreground hover:bg-accent/50"><TerminalSquare className="size-3.5" />Terminal<span className="ml-auto">{terminalOpen ? "Hide" : "Show"}</span></button>
-            {terminalOpen && <WorkspaceTerminal workspaceId={activeWorkspace.id} onError={setError} onOutput={captureTerminalOutput} />}
+          <div className={cn("shrink-0 border-t border-border bg-muted/10", terminalOpen ? "h-44" : "h-10")}>
+            <div className="flex h-10 items-center gap-1 border-b border-border px-3">
+              <button type="button" onClick={() => setTerminalOpen((value) => !value)} className="flex h-10 items-center gap-2 px-1 text-left text-xs font-medium text-muted-foreground hover:text-foreground"><TerminalSquare className="size-3.5" />Terminal</button>
+              {terminalOpen && terminalTabs.map((tab) => <div key={tab.id} className={cn("group flex h-7 items-center gap-1 rounded px-2 text-[11px]", activeTerminalId === tab.id ? "bg-background text-foreground" : "text-muted-foreground hover:bg-accent/50")}><button type="button" onClick={() => setActiveTerminalId(tab.id)}>{tab.label}</button>{terminalTabs.length > 1 && <button type="button" className="opacity-60 hover:opacity-100" aria-label={`Close ${tab.label}`} onClick={() => closeTerminal(tab.id)}><X className="size-3" /></button>}</div>)}
+              {terminalOpen && <Button variant="ghost" size="icon" className="ml-1 size-7" aria-label="New terminal" title="New terminal" onClick={addTerminal}><Plus className="size-3.5" /></Button>}
+              <button type="button" onClick={() => setTerminalOpen((value) => !value)} className="ml-auto px-1 text-[11px] text-muted-foreground hover:text-foreground">{terminalOpen ? "Hide" : "Show"}</button>
+            </div>
+            {terminalOpen && (isNativeWorkspace ? <div className="grid h-[calc(100%-2.5rem)] place-items-center px-4 text-center text-[11px] text-muted-foreground">Terminal sessions require a configured workspace mount. Close this folder and open a mounted workspace to run local commands.</div> : terminalTabs.map((tab) => <div key={tab.id} className={cn("h-[calc(100%-2.5rem)]", activeTerminalId === tab.id ? "block" : "hidden")}><WorkspaceTerminal workspaceId={activeWorkspace.id} onError={setError} onOutput={captureTerminalOutput} /></div>))}
           </div>
         </div>
       )}

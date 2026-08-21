@@ -30,16 +30,20 @@ from api import (
     chat_store,
     code_assistant,
     db,
+    git_service,
     image_models,
     job_states,
+    language_services,
     models_download,
     operations,
+    project_tasks,
     settings_store,
     system_health,
     terminal_sessions,
     video_models,
     workflows,
     workspace_fs,
+    workspace_index,
     workspaces,
 )
 from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
@@ -404,14 +408,64 @@ class WorkspaceSearchResponse(BaseModel):
     results: list[dict]
 
 
+class WorkspaceIndexMeta(BaseModel):
+    workspace_id: str
+    status: Literal["idle", "queued", "running", "ready", "error"]
+    scanned_files: int
+    indexed_files: int
+    symbol_count: int
+    started_at: str | None = None
+    completed_at: str | None = None
+    error: str | None = None
+
+
+class WorkspaceIndexSearchResponse(BaseModel):
+    status: WorkspaceIndexMeta
+    results: list[dict]
+
+
+class WorkspaceGitResponse(BaseModel):
+    available: bool
+    branch: str | None = None
+    tracking: str | None = None
+    ahead: int = 0
+    behind: int = 0
+    clean: bool = True
+    changes: list[dict] = Field(default_factory=list)
+    diff: str = ""
+    commits: list[dict] = Field(default_factory=list)
+
+
+class WorkspaceTasksResponse(BaseModel):
+    tasks: list[dict]
+
+
+class WorkspaceLanguageRequest(BaseModel):
+    user_id: str = "local"
+    operation: Literal["diagnostics", "completion"] = "diagnostics"
+    path: str = Field(min_length=1, max_length=400)
+    language: str = Field(min_length=1, max_length=80)
+    line: int = 1
+    column: int = 1
+
+
+class WorkspaceLanguageResponse(BaseModel):
+    available: bool
+    language: str
+    diagnostics: list[dict] = Field(default_factory=list)
+    items: list[dict] = Field(default_factory=list)
+
+
 class CodeAssistRequest(BaseModel):
     user_id: str = "local"
-    action: Literal["ask", "explain", "fix", "refactor", "tests", "document"] = "ask"
+    action: Literal["ask", "explain", "fix", "refactor", "tests", "document", "plan"] = "ask"
     prompt: str
     active_file: str | None = None
     selected_text: str | None = None
     referenced_files: list[str] = Field(default_factory=list)
     terminal_context: str | None = None
+    context_query: str | None = None
+    include_project_context: bool = False
 
 
 class CodeAssistEdit(BaseModel):
@@ -427,6 +481,9 @@ class CodeAssistResponse(BaseModel):
     action: str
     model: str
     files_considered: list[str]
+    retrieved_files: list[str] = Field(default_factory=list)
+    steps: list[str] = Field(default_factory=list)
+    commands: list[dict] = Field(default_factory=list)
     edits: list[CodeAssistEdit]
 
 
@@ -435,6 +492,21 @@ class CodeApplyEditRequest(BaseModel):
     path: str
     content: str
     expected_sha256: str
+
+
+class CodeInlineFile(BaseModel):
+    path: str = Field(min_length=1, max_length=400)
+    content: str = Field(max_length=512 * 1024)
+
+
+class CodeInlineAssistRequest(BaseModel):
+    user_id: str = "local"
+    action: Literal["ask", "explain", "fix", "refactor", "tests", "document", "plan"] = "ask"
+    prompt: str = Field(min_length=1, max_length=4_000)
+    files: list[CodeInlineFile] = Field(default_factory=list, max_length=9)
+    active_file: str | None = None
+    selected_text: str | None = None
+    terminal_context: str | None = None
 
 
 class TerminalStartResponse(BaseModel):
@@ -998,6 +1070,149 @@ async def workspace_search(
     return WorkspaceSearchResponse(results=result)
 
 
+@app.post("/workspaces/{workspace_id}/index", response_model=WorkspaceIndexMeta)
+async def workspace_index_start(
+    workspace_id: str,
+    user_id: str = "local",
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    owner = user_id.strip() or "local"
+    try:
+        await asyncio.to_thread(workspaces.row_for_fs, workspace_id, owner)
+        result = await asyncio.to_thread(workspace_index.index_manager.start, workspace_id, owner)
+    except workspace_fs.WorkspaceError as exc:
+        raise _workspace_error(exc) from exc
+    return WorkspaceIndexMeta(**result)
+
+
+@app.get("/workspaces/{workspace_id}/index", response_model=WorkspaceIndexMeta)
+async def workspace_index_status(
+    workspace_id: str,
+    user_id: str = "local",
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        result = await asyncio.to_thread(
+            workspace_index.index_manager.status,
+            workspace_id,
+            user_id.strip() or "local",
+        )
+    except workspace_fs.WorkspaceError as exc:
+        raise _workspace_error(exc) from exc
+    return WorkspaceIndexMeta(**result)
+
+
+@app.get("/workspaces/{workspace_id}/intelligence/search", response_model=WorkspaceIndexSearchResponse)
+async def workspace_intelligence_search(
+    workspace_id: str,
+    q: str,
+    mode: Literal["all", "symbols", "references"] = "all",
+    user_id: str = "local",
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    if len(q.strip()) > 120:
+        raise HTTPException(status_code=400, detail="search query must be 120 characters or fewer")
+    try:
+        owner = user_id.strip() or "local"
+        await asyncio.to_thread(workspaces.row_for_fs, workspace_id, owner)
+        result = await asyncio.to_thread(workspace_index.search_workspace, workspace_id, owner, q, mode)
+        status = await asyncio.to_thread(workspace_index.index_manager.status, workspace_id, owner)
+    except workspace_index.WorkspaceIndexError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except workspace_fs.WorkspaceError as exc:
+        raise _workspace_error(exc) from exc
+    return WorkspaceIndexSearchResponse(status=WorkspaceIndexMeta(**status), results=result)
+
+
+@app.get("/workspaces/{workspace_id}/git", response_model=WorkspaceGitResponse)
+async def workspace_git(
+    workspace_id: str,
+    user_id: str = "local",
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        row = await asyncio.to_thread(workspaces.row_for_fs, workspace_id, user_id.strip() or "local")
+        cwd, _ = await asyncio.to_thread(workspace_fs.workspace_directory, row["relative_path"])
+        result = await asyncio.to_thread(git_service.snapshot, cwd)
+    except (workspace_fs.WorkspaceError, git_service.GitError) as exc:
+        if isinstance(exc, workspace_fs.WorkspaceError):
+            raise _workspace_error(exc) from exc
+        return WorkspaceGitResponse(available=False)
+    return WorkspaceGitResponse(**result)
+
+
+@app.get("/workspaces/{workspace_id}/tasks", response_model=WorkspaceTasksResponse)
+async def workspace_tasks(
+    workspace_id: str,
+    user_id: str = "local",
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        row = await asyncio.to_thread(workspaces.row_for_fs, workspace_id, user_id.strip() or "local")
+        result = await asyncio.to_thread(project_tasks.discover, row["relative_path"])
+    except workspace_fs.WorkspaceError as exc:
+        raise _workspace_error(exc) from exc
+    return WorkspaceTasksResponse(tasks=result)
+
+
+@app.post("/workspaces/{workspace_id}/language", response_model=WorkspaceLanguageResponse)
+async def workspace_language(
+    workspace_id: str,
+    req: WorkspaceLanguageRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        row = await asyncio.to_thread(workspaces.row_for_fs, workspace_id, req.user_id.strip() or "local")
+        result = await asyncio.to_thread(
+            language_services.request,
+            row["relative_path"],
+            req.path,
+            req.language,
+            req.operation,
+            req.line,
+            req.column,
+        )
+    except (workspace_fs.WorkspaceError, language_services.LanguageServiceError) as exc:
+        if isinstance(exc, workspace_fs.WorkspaceError):
+            raise _workspace_error(exc) from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return WorkspaceLanguageResponse(**result)
+
+
+@app.post("/workspaces/assist-inline", response_model=CodeAssistResponse)
+async def workspace_assist_inline(
+    req: CodeInlineAssistRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    if len(req.files) > code_assistant.MAX_REFERENCED_FILES + 1:
+        raise HTTPException(status_code=400, detail="too many native context files")
+    try:
+        settings = await settings_store.get_assistant_settings()
+        result = await asyncio.to_thread(
+            code_assistant.run_assistant_inline,
+            files=[item.model_dump() for item in req.files],
+            action=req.action,
+            user_prompt=req.prompt,
+            active_file=req.active_file,
+            selected_text=req.selected_text,
+            terminal_context=req.terminal_context,
+            model=str(settings["chat_model"]),
+        )
+    except code_assistant.CodeAssistantError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        print(f"[api/workspaces] inline coding assistant failed: {exc}")
+        raise HTTPException(status_code=502, detail="local coding assistant is unavailable") from exc
+    return CodeAssistResponse(**result)
+
+
 @app.post("/workspaces/{workspace_id}/assist", response_model=CodeAssistResponse)
 async def workspace_assist(
     workspace_id: str,
@@ -1024,6 +1239,10 @@ async def workspace_assist(
             referenced_files=req.referenced_files,
             terminal_context=req.terminal_context,
             model=str(settings["chat_model"]),
+            workspace_id=workspace_id,
+            user_id=owner,
+            context_query=req.context_query,
+            include_project_context=req.include_project_context,
         )
     except code_assistant.CodeAssistantError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

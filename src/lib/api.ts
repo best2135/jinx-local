@@ -431,7 +431,104 @@ export function searchWorkspace(
   );
 }
 
-export type CodeAction = "ask" | "explain" | "fix" | "refactor" | "tests" | "document";
+export type WorkspaceIndexStatus = "idle" | "queued" | "running" | "ready" | "error";
+
+export interface WorkspaceIndexMeta {
+  workspace_id: string;
+  status: WorkspaceIndexStatus;
+  scanned_files: number;
+  indexed_files: number;
+  symbol_count: number;
+  started_at: string | null;
+  completed_at: string | null;
+  error: string | null;
+}
+
+export interface WorkspaceIndexResult {
+  path: string;
+  line: number | null;
+  preview: string;
+  kind: "match" | "symbol";
+  score: number;
+  symbols: Array<{ name: string; line: number; kind: string }>;
+}
+
+export function startWorkspaceIndex(workspaceId: string, userId = "local"): Promise<WorkspaceIndexMeta> {
+  return callBackend<WorkspaceIndexMeta>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/index?user_id=${encodeURIComponent(userId)}`,
+    {},
+  );
+}
+
+export function getWorkspaceIndexStatus(workspaceId: string, userId = "local"): Promise<WorkspaceIndexMeta> {
+  return callBackendGet<WorkspaceIndexMeta>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/index?user_id=${encodeURIComponent(userId)}`,
+  );
+}
+
+export function searchWorkspaceIndex(
+  workspaceId: string,
+  query: string,
+  mode: "all" | "symbols" | "references" = "all",
+  userId = "local",
+): Promise<{ status: WorkspaceIndexMeta; results: WorkspaceIndexResult[] }> {
+  const params = new URLSearchParams({ user_id: userId, q: query, mode });
+  return callBackendGet<{ status: WorkspaceIndexMeta; results: WorkspaceIndexResult[] }>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/intelligence/search?${params.toString()}`,
+  );
+}
+
+export interface WorkspaceGitSnapshot {
+  available: boolean;
+  branch: string | null;
+  tracking: string | null;
+  ahead: number;
+  behind: number;
+  clean: boolean;
+  changes: Array<{ code: string; path: string }>;
+  diff: string;
+  commits: Array<{ sha: string; date: string; author: string; subject: string }>;
+}
+
+export function getWorkspaceGit(workspaceId: string, userId = "local"): Promise<WorkspaceGitSnapshot> {
+  return callBackendGet<WorkspaceGitSnapshot>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/git?user_id=${encodeURIComponent(userId)}`,
+  );
+}
+
+export interface WorkspaceTask {
+  id: string;
+  label: string;
+  command: string;
+  kind: "script" | "make" | "test" | "check";
+  source: string;
+}
+
+export function listWorkspaceTasks(workspaceId: string, userId = "local"): Promise<{ tasks: WorkspaceTask[] }> {
+  return callBackendGet<{ tasks: WorkspaceTask[] }>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/tasks?user_id=${encodeURIComponent(userId)}`,
+  );
+}
+
+export interface WorkspaceLanguageResponse {
+  available: boolean;
+  language: string;
+  diagnostics: Array<{ severity?: number; message?: string; range?: { start?: { line?: number; character?: number }; end?: { line?: number; character?: number } } }>;
+  items: Array<{ label?: string; kind?: number; detail?: string; insertText?: string }>;
+}
+
+export function requestWorkspaceLanguage(
+  workspaceId: string,
+  request: { operation: "diagnostics" | "completion"; path: string; language: string; line?: number; column?: number },
+  userId = "local",
+): Promise<WorkspaceLanguageResponse> {
+  return callBackend<WorkspaceLanguageResponse>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/language`,
+    { user_id: userId, ...request },
+  );
+}
+
+export type CodeAction = "ask" | "explain" | "fix" | "refactor" | "tests" | "document" | "plan";
 
 export interface CodeAssistEdit {
   path: string;
@@ -446,6 +543,9 @@ export interface CodeAssistResponse {
   action: CodeAction;
   model: string;
   files_considered: string[];
+  retrieved_files: string[];
+  steps: string[];
+  commands: Array<{ command: string; purpose: string }>;
   edits: CodeAssistEdit[];
 }
 
@@ -456,6 +556,8 @@ export interface CodeAssistRequest {
   selectedText?: string | null;
   referencedFiles?: string[];
   terminalContext?: string | null;
+  contextQuery?: string | null;
+  includeProjectContext?: boolean;
 }
 
 export function askWorkspaceAssistant(
@@ -473,8 +575,23 @@ export function askWorkspaceAssistant(
       ...(request.selectedText ? { selected_text: request.selectedText } : {}),
       ...(request.referencedFiles?.length ? { referenced_files: request.referencedFiles } : {}),
       ...(request.terminalContext ? { terminal_context: request.terminalContext } : {}),
+      ...(request.contextQuery ? { context_query: request.contextQuery } : {}),
+      ...(request.includeProjectContext ? { include_project_context: true } : {}),
     },
   );
+}
+
+export function askNativeWorkspaceAssistant(
+  request: CodeAssistRequest & { files: Array<{ path: string; content: string }> },
+): Promise<CodeAssistResponse> {
+  return callBackend<CodeAssistResponse>("/workspaces/assist-inline", {
+    action: request.action,
+    prompt: request.prompt,
+    files: request.files,
+    ...(request.activeFile ? { active_file: request.activeFile } : {}),
+    ...(request.selectedText ? { selected_text: request.selectedText } : {}),
+    ...(request.terminalContext ? { terminal_context: request.terminalContext } : {}),
+  });
 }
 
 export function applyWorkspaceEdit(

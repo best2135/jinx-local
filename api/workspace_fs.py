@@ -20,6 +20,8 @@ MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_DIRECTORY_ENTRIES = 500
 MAX_SEARCH_FILES = 5000
 MAX_SEARCH_RESULTS = 100
+MAX_INDEX_FILES = 10000
+MAX_INDEX_FILE_BYTES = 512 * 1024
 IGNORED_DIRECTORIES = frozenset(
     {
         ".git",
@@ -347,3 +349,43 @@ def search_files(workspace_relative_path: str, query: str) -> list[dict]:
             preview = " ".join(text.split())[0:180] if index < 0 else " ".join(text[max(0, index - 80): index + 140].split())
             results.append({"path": relative, "line": line, "preview": preview})
     return results
+
+
+def iter_text_files(workspace_relative_path: str, *, max_files: int = MAX_INDEX_FILES):
+    """Yield bounded, workspace-relative text files for project intelligence.
+
+    This is intentionally a generator: indexing and future providers can stop
+    after a budget without loading a whole repository into memory. Symlinks,
+    ignored/generated directories, binary files, and oversized files are
+    skipped before their contents leave the configured workspace.
+    """
+    workspace, _ = workspace_directory(workspace_relative_path)
+    yielded = 0
+    for directory, dir_names, file_names in os.walk(workspace, topdown=True, followlinks=False):
+        dir_names[:] = [name for name in dir_names if name not in IGNORED_DIRECTORIES]
+        for filename in sorted(file_names, key=str.casefold):
+            if yielded >= max_files:
+                return
+            path = Path(directory) / filename
+            try:
+                resolved = path.resolve()
+                _under(workspace, resolved)
+                stat = path.stat()
+                if stat.st_size > MAX_INDEX_FILE_BYTES:
+                    continue
+                data = path.read_bytes()
+                if b"\x00" in data:
+                    continue
+                content = data.decode("utf-8", errors="replace")
+            except (OSError, WorkspacePathError):
+                continue
+            yielded += 1
+            yield {
+                "path": path.relative_to(workspace).as_posix(),
+                "name": path.name,
+                "language": _language(path),
+                "size": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "content": content,
+                "modified_at": stat.st_mtime,
+            }

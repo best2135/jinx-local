@@ -8,7 +8,7 @@ interface RouteContext {
   params: Promise<{ workspaceId: string }>;
 }
 
-const ACTIONS = new Set<CodeAction>(["ask", "explain", "fix", "refactor", "tests", "document"]);
+const ACTIONS = new Set<CodeAction>(["ask", "explain", "fix", "refactor", "tests", "document", "plan"]);
 
 export async function POST(request: Request, context: RouteContext) {
   const denied = await requireDeviceOrLocal(request);
@@ -27,6 +27,8 @@ export async function POST(request: Request, context: RouteContext) {
     (candidate.activeFile !== undefined && candidate.activeFile !== null && typeof candidate.activeFile !== "string") ||
     (candidate.selectedText !== undefined && candidate.selectedText !== null && typeof candidate.selectedText !== "string") ||
     (candidate.terminalContext !== undefined && candidate.terminalContext !== null && typeof candidate.terminalContext !== "string") ||
+    (candidate.contextQuery !== undefined && candidate.contextQuery !== null && typeof candidate.contextQuery !== "string") ||
+    (candidate.includeProjectContext !== undefined && typeof candidate.includeProjectContext !== "boolean") ||
     (candidate.referencedFiles !== undefined &&
       (!Array.isArray(candidate.referencedFiles) || candidate.referencedFiles.length > 8 || candidate.referencedFiles.some((item) => typeof item !== "string")))
   ) {
@@ -42,6 +44,8 @@ export async function POST(request: Request, context: RouteContext) {
         selectedText: typeof candidate.selectedText === "string" ? candidate.selectedText : null,
         referencedFiles: Array.isArray(candidate.referencedFiles) ? candidate.referencedFiles as string[] : [],
         terminalContext: typeof candidate.terminalContext === "string" ? candidate.terminalContext : null,
+        contextQuery: typeof candidate.contextQuery === "string" ? candidate.contextQuery : null,
+        includeProjectContext: candidate.includeProjectContext === true,
       }),
     );
   } catch (error) {

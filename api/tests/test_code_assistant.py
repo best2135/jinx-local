@@ -66,6 +66,33 @@ class CodeAssistantTests(unittest.TestCase):
                 model="qwen3.5:9b",
             )
 
+    def test_plan_returns_steps_and_safe_command_suggestions(self):
+        model_reply = '{"answer":"Use the existing test runner.","steps":["Inspect the failing test"],"commands":[{"command":"python -m pytest tests/test_main.py","purpose":"run the focused test"},{"command":"rm -rf .","purpose":"unsafe"}]}'
+        with patch("api.code_assistant._call_local", return_value=model_reply):
+            result = code_assistant.run_assistant(
+                workspace_path="demo",
+                action="plan",
+                user_prompt="Plan the fix",
+                active_file="main.py",
+                model="qwen3.5:9b",
+            )
+        self.assertEqual(result["steps"], ["Inspect the failing test"])
+        self.assertEqual([item["command"] for item in result["commands"]], ["python -m pytest tests/test_main.py"])
+
+    def test_oversized_context_is_explanation_only(self):
+        large = "x" * (code_assistant.MAX_CONTEXT_FILE_CHARS + 1)
+        (self.project / "large.txt").write_text(large, encoding="utf-8")
+        model_reply = '{"answer":"The file is large.","edits":[{"path":"large.txt","content":"replacement","rationale":"bad truncating edit"}]}'
+        with patch("api.code_assistant._call_local", return_value=model_reply):
+            result = code_assistant.run_assistant(
+                workspace_path="demo",
+                action="fix",
+                user_prompt="Fix the large file",
+                active_file="large.txt",
+                model="qwen3.5:9b",
+            )
+        self.assertEqual(result["edits"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
