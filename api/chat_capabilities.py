@@ -8,7 +8,6 @@ the workflow router still has a safe fallback when a tag is unfamiliar.
 
 from __future__ import annotations
 
-
 CHAT_MODEL_MARKERS: dict[str, tuple[str, ...]] = {
     "coding": (
         "coder",

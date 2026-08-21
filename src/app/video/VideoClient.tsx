@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { Video as VideoIcon } from "lucide-react";
 
 import { ProgressBar } from "@/components/ProgressBar";
@@ -171,10 +172,13 @@ export function VideoClient({ models, modelLoadError, preferredModelKey }: Video
           )}
 
           {needsImageToVideoModel && (
-            <p role="alert" className="rounded-full border border-destructive/40 px-4 py-2.5 text-sm text-destructive">
-              Pick an installed image-to-video model (e.g. Wan 2.2 image-to-video) to animate this image — a
-              text-to-video model would just ignore it.
-            </p>
+            <div role="alert" className="flex min-w-0 items-start gap-2 py-1 text-sm text-destructive">
+              <span aria-hidden className="mt-1.5 size-1.5 shrink-0 rounded-full bg-destructive" />
+              <p className="min-w-0 flex-1">Install an image-to-video model to animate this image.</p>
+              <Link href="/settings?section=models" className="shrink-0 text-xs font-medium underline underline-offset-4 hover:text-foreground">
+                Manage models
+              </Link>
+            </div>
           )}
 
           <div>
@@ -224,10 +228,13 @@ export function VideoClient({ models, modelLoadError, preferredModelKey }: Video
           </div>
 
           {chainNotReady && (
-            <p role="alert" className="rounded-full border border-destructive/40 px-4 py-2.5 text-sm text-destructive">
-              Joining clips needs the Wan 2.2 image-to-video model installed (and the text-to-video model too, unless
-              you&rsquo;re starting from an existing image) — download them in Settings first.
-            </p>
+            <div role="alert" className="flex min-w-0 items-start gap-2 py-1 text-sm text-destructive">
+              <span aria-hidden className="mt-1.5 size-1.5 shrink-0 rounded-full bg-destructive" />
+              <p className="min-w-0 flex-1">Install the Wan 2.2 video models to join clips.</p>
+              <Link href="/settings?section=models" className="shrink-0 text-xs font-medium underline underline-offset-4 hover:text-foreground">
+                Manage models
+              </Link>
+            </div>
           )}
 
           {!joinClips && (

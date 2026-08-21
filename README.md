@@ -110,6 +110,40 @@ between the frontend and backend so the API can trust that a request came
 from the frontend and not directly from the internet. This is unrelated to
 user authentication; the app is single-tenant and has no login.
 
+### Code workspace mount
+
+The Code workspace is deliberately scoped to one configured directory. In
+Docker, set `JINX_WORKSPACE_HOST_ROOT` in `.env.docker`; Compose mounts that
+host directory at `/workspaces` inside FastAPI and sets
+`JINX_WORKSPACE_ROOT=/workspaces`. If it is omitted, the repository's
+`./workspaces` directory is used. The browser can select folders only inside
+this mount and sends workspace-relative paths, never arbitrary host paths.
+
+For non-Docker development, set `JINX_WORKSPACE_ROOT` to the host directory
+you want to expose before starting `scripts/dev.sh`.
+
+The Code workspace also supports optional local language servers. Configure a
+machine-owned command map (the browser cannot provide commands) with
+`JINX_LSP_COMMANDS`, for example:
+
+```text
+{"python":["pyright-langserver","--stdio"],"typescript":["typescript-language-server","--stdio"]}
+```
+
+Diagnostics and completion are best-effort and stay disabled when no matching
+server is configured. The workspace UI never starts a language server from an
+AI response.
+
+Mounted workspaces can also build a bounded incremental project index for
+symbol/reference search and assistant context, inspect local Git status and
+history (read-only), discover npm/Make/Python tasks, and open multiple
+explicit PTY tabs. The assistant can return a plan and copyable command
+suggestions, but never executes those commands or applies an edit without an
+explicit review. Chromium browsers may use a native-folder fallback for
+browsing and hash-guarded editing; indexing, terminals, and language services
+require the configured mount. See `CODE_WORKSPACE_ROADMAP.md` for the full
+boundary and future extension points.
+
 ### Local chat workflows (opt-in)
 
 The experimental Coding, Roleplay, and Education workflow engine is disabled

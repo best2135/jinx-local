@@ -10,6 +10,7 @@ const LINKS = [
   { href: "/image", label: "Images" },
   { href: "/video", label: "Video" },
   { href: "/archive", label: "Archive" },
+  { href: "/code", label: "Code" },
   { href: "/settings", label: "Settings" },
 ] as const;
 

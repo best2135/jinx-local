@@ -206,6 +206,39 @@ unless a future decision explicitly changes the tap-target policy.
   navigation strip and a scrollable selected section while the same close and
   deep-link behavior remains intact. Do not add fake settings for capabilities
   that have no existing handler or API.
+- `/code` is a focused local coding workspace, not a dashboard or a VS Code
+  clone. Its layout is an editor grid: a lazy file explorer on the left, the
+  Monaco editor in the center, an optional Jinx assistant on the right, and a
+  collapsible PTY terminal along the bottom. The assistant receives only the
+  active/selected/referenced files and an intentional tail of terminal output;
+  it proposes hash-guarded diffs that the user explicitly applies. It never
+  runs AI-generated commands or writes files behind the user's back.
+
+  Workspace paths are always relative to the configured `JINX_WORKSPACE_ROOT`
+  mount. Docker maps `JINX_WORKSPACE_HOST_ROOT` to `/workspaces`; SQLite stores
+  only the relative project path, never an arbitrary host path. Every file
+  operation normalizes and re-checks the path under that selected project.
+  The terminal is upgraded with a short-lived, one-time WebSocket token so
+  the browser does not receive the internal FastAPI secret. Keep the Code
+  screen compact, use separators instead of nested cards, and preserve the
+  collapsible assistant/terminal states on narrow layouts. On narrow screens,
+  Jinx opens in a bounded assistant drawer rather than removing the assistant
+  entirely. Terminal output is captured locally but is sent to the assistant
+  only when the user explicitly enables its context option. The explorer may
+  switch to the bounded local project index for symbol/reference search; the
+  index is opt-in, incremental, and never an embedding or cloud service.
+  Git status/history is read-only. Detected package/Make/Python tasks are
+  copyable suggestions, never commands executed by Jinx. Multiple terminal
+  tabs remain explicit user-owned PTY sessions. Optional diagnostics and
+  completions use only owner-configured local language servers; a missing
+  server is a quiet unavailable state, not a reason to block editing.
+
+  Chromium's File System Access API may provide a native-folder fallback when
+  the configured mount is unavailable. Native editing remains hash-guarded,
+  but server-side indexing, PTY sessions, and language services stay disabled
+  until the project is opened inside the configured mount. Assistant plans and
+  command suggestions are display-only, and every proposed edit still needs
+  an explicit user review and apply action.
 - The shared shell uses a compact desktop rail (`AppRail.tsx`) for route
   navigation and keeps the existing horizontal `HeaderNav.tsx` links as a
   small-screen fallback. Do not re-add a persistent footer that reduces the

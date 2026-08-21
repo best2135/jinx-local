@@ -5,8 +5,8 @@ The chat model remains responsible for conversation; this module only decides
 whether a clearly visual request should enter the existing local image job.
 """
 
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 from typing import Literal
 
 ImageIntentRoute = Literal["chat", "image_generate", "image_edit"]

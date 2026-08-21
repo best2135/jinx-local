@@ -8,6 +8,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
+import "@xterm/xterm/css/xterm.css";
 import "./globals.css";
 
 const geistSans = Geist({

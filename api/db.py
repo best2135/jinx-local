@@ -85,11 +85,43 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
   applied_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  relative_path TEXT NOT NULL,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_opened_at TEXT NOT NULL,
+  UNIQUE(user_id, relative_path)
+);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON chat_sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_session ON chat_messages(session_id);
 CREATE INDEX IF NOT EXISTS idx_generations_user ON generations(user_id);
 CREATE INDEX IF NOT EXISTS idx_devices_token_hash ON devices(token_hash);
 CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_workspaces_user_opened ON workspaces(user_id, last_opened_at DESC);
+CREATE TABLE IF NOT EXISTS workspace_index_meta (
+  workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'idle',
+  scanned_files INTEGER NOT NULL DEFAULT 0,
+  indexed_files INTEGER NOT NULL DEFAULT 0,
+  symbol_count INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT,
+  completed_at TEXT,
+  error TEXT
+);
+CREATE TABLE IF NOT EXISTS workspace_index_files (
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  language TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  symbols_json TEXT NOT NULL DEFAULT '[]',
+  indexed_at TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_index_files_workspace
+  ON workspace_index_files(workspace_id, path);
 """
 
 
@@ -180,6 +212,61 @@ def _migration_chat_workflows(conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE chat_sessions SET workflow = 'general' WHERE workflow IS NULL OR trim(workflow) = ''")
 
 
+def _migration_workspaces(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS workspaces (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          relative_path TEXT NOT NULL,
+          name TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          last_opened_at TEXT NOT NULL,
+          UNIQUE(user_id, relative_path)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_workspaces_user_opened "
+        "ON workspaces(user_id, last_opened_at DESC)"
+    )
+
+
+def _migration_workspace_index(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS workspace_index_meta (
+          workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+          status TEXT NOT NULL DEFAULT 'idle',
+          scanned_files INTEGER NOT NULL DEFAULT 0,
+          indexed_files INTEGER NOT NULL DEFAULT 0,
+          symbol_count INTEGER NOT NULL DEFAULT 0,
+          started_at TEXT,
+          completed_at TEXT,
+          error TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS workspace_index_files (
+          workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+          path TEXT NOT NULL,
+          sha256 TEXT NOT NULL,
+          language TEXT NOT NULL,
+          size INTEGER NOT NULL,
+          symbols_json TEXT NOT NULL DEFAULT '[]',
+          indexed_at TEXT NOT NULL,
+          PRIMARY KEY (workspace_id, path)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_workspace_index_files_workspace "
+        "ON workspace_index_files(workspace_id, path)"
+    )
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
@@ -187,6 +274,8 @@ _MIGRATIONS = (
     (4, _migration_job_control),
     (5, _migration_generation_provenance),
     (6, _migration_chat_workflows),
+    (7, _migration_workspaces),
+    (8, _migration_workspace_index),
 )
 
 
@@ -372,6 +461,229 @@ def set_settings(values: dict[str, str]):
             "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             list(values.items()),
         )
+
+
+# --- local workspaces -------------------------------------------------------
+
+def create_or_touch_workspace(user_id: str, relative_path: str, name: str) -> dict:
+    now = _now()
+    workspace_id = uuid.uuid4().hex
+    with _connect() as conn:
+        existing = conn.execute(
+            "SELECT id FROM workspaces WHERE user_id = ? AND relative_path = ?",
+            (user_id, relative_path),
+        ).fetchone()
+        if existing is None:
+            conn.execute(
+                "INSERT INTO workspaces "
+                "(id, user_id, relative_path, name, created_at, last_opened_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (workspace_id, user_id, relative_path, name, now, now),
+            )
+        else:
+            workspace_id = str(existing["id"])
+            conn.execute(
+                "UPDATE workspaces SET name = ?, last_opened_at = ? "
+                "WHERE id = ? AND user_id = ?",
+                (name, now, workspace_id, user_id),
+            )
+        row = conn.execute(
+            "SELECT id, user_id, relative_path, name, created_at, last_opened_at "
+            "FROM workspaces WHERE id = ? AND user_id = ?",
+            (workspace_id, user_id),
+        ).fetchone()
+        return dict(row)
+
+
+def list_workspaces(user_id: str) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, user_id, relative_path, name, created_at, last_opened_at "
+            "FROM workspaces WHERE user_id = ? ORDER BY last_opened_at DESC",
+            (user_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def get_workspace(workspace_id: str, user_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT id, user_id, relative_path, name, created_at, last_opened_at "
+            "FROM workspaces WHERE id = ? AND user_id = ?",
+            (workspace_id, user_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def touch_workspace(workspace_id: str, user_id: str) -> bool:
+    with _connect() as conn:
+        cursor = conn.execute(
+            "UPDATE workspaces SET last_opened_at = ? WHERE id = ? AND user_id = ?",
+            (_now(), workspace_id, user_id),
+        )
+        return cursor.rowcount == 1
+
+
+def delete_workspace(workspace_id: str, user_id: str) -> bool:
+    with _connect() as conn:
+        cursor = conn.execute(
+            "DELETE FROM workspaces WHERE id = ? AND user_id = ?",
+            (workspace_id, user_id),
+        )
+        return cursor.rowcount == 1
+
+
+def get_active_workspace_id(user_id: str) -> str | None:
+    key = f"workspace.active.{user_id}"
+    return get_settings([key]).get(key)
+
+
+def set_active_workspace_id(user_id: str, workspace_id: str | None) -> None:
+    key = f"workspace.active.{user_id}"
+    set_settings({key: workspace_id or ""})
+
+
+# --- workspace intelligence index ----------------------------------------
+
+def get_workspace_index_meta(workspace_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT workspace_id, status, scanned_files, indexed_files, symbol_count, "
+            "started_at, completed_at, error FROM workspace_index_meta WHERE workspace_id = ?",
+            (workspace_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def set_workspace_index_meta(workspace_id: str, **values: object) -> dict:
+    allowed = {
+        "status", "scanned_files", "indexed_files", "symbol_count",
+        "started_at", "completed_at", "error",
+    }
+    update = {key: value for key, value in values.items() if key in allowed}
+    if not update:
+        current = get_workspace_index_meta(workspace_id)
+        return current or {
+            "workspace_id": workspace_id,
+            "status": "idle",
+            "scanned_files": 0,
+            "indexed_files": 0,
+            "symbol_count": 0,
+            "started_at": None,
+            "completed_at": None,
+            "error": None,
+        }
+    with _connect() as conn:
+        existing = conn.execute(
+            "SELECT workspace_id FROM workspace_index_meta WHERE workspace_id = ?",
+            (workspace_id,),
+        ).fetchone()
+        if existing is None:
+            defaults: dict[str, object] = {
+                "status": "idle",
+                "scanned_files": 0,
+                "indexed_files": 0,
+                "symbol_count": 0,
+                "started_at": None,
+                "completed_at": None,
+                "error": None,
+            }
+            defaults.update(update)
+            conn.execute(
+                "INSERT INTO workspace_index_meta "
+                "(workspace_id, status, scanned_files, indexed_files, symbol_count, started_at, completed_at, error) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    workspace_id,
+                    defaults["status"],
+                    defaults["scanned_files"],
+                    defaults["indexed_files"],
+                    defaults["symbol_count"],
+                    defaults["started_at"],
+                    defaults["completed_at"],
+                    defaults["error"],
+                ),
+            )
+        else:
+            assignments = ", ".join(f"{key} = ?" for key in update)
+            conn.execute(
+                f"UPDATE workspace_index_meta SET {assignments} WHERE workspace_id = ?",
+                (*update.values(), workspace_id),
+            )
+        row = conn.execute(
+            "SELECT workspace_id, status, scanned_files, indexed_files, symbol_count, "
+            "started_at, completed_at, error FROM workspace_index_meta WHERE workspace_id = ?",
+            (workspace_id,),
+        ).fetchone()
+        return dict(row)
+
+
+def clear_workspace_index_files(workspace_id: str) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM workspace_index_files WHERE workspace_id = ?", (workspace_id,))
+
+
+def upsert_workspace_index_file(
+    workspace_id: str,
+    path: str,
+    sha256: str,
+    language: str,
+    size: int,
+    symbols_json: str,
+) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO workspace_index_files "
+            "(workspace_id, path, sha256, language, size, symbols_json, indexed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(workspace_id, path) DO UPDATE SET "
+            "sha256 = excluded.sha256, language = excluded.language, size = excluded.size, "
+            "symbols_json = excluded.symbols_json, indexed_at = excluded.indexed_at",
+            (workspace_id, path, sha256, language, size, symbols_json, _now()),
+        )
+
+
+def get_workspace_index_file(workspace_id: str, path: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT workspace_id, path, sha256, language, size, symbols_json, indexed_at "
+            "FROM workspace_index_files WHERE workspace_id = ? AND path = ?",
+            (workspace_id, path),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+
+def delete_missing_workspace_index_files(workspace_id: str, paths: list[str]) -> None:
+    with _connect() as conn:
+        if not paths:
+            conn.execute("DELETE FROM workspace_index_files WHERE workspace_id = ?", (workspace_id,))
+            return
+        keep = set(paths)
+        existing = [
+            row["path"]
+            for row in conn.execute(
+                "SELECT path FROM workspace_index_files WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchall()
+        ]
+        stale = [path for path in existing if path not in keep]
+        for offset in range(0, len(stale), 500):
+            batch = stale[offset : offset + 500]
+            placeholders = ",".join("?" for _ in batch)
+            conn.execute(
+                f"DELETE FROM workspace_index_files WHERE workspace_id = ? AND path IN ({placeholders})",
+                (workspace_id, *batch),
+            )
+
+
+def list_workspace_index_files(workspace_id: str) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT workspace_id, path, sha256, language, size, symbols_json, indexed_at "
+            "FROM workspace_index_files WHERE workspace_id = ? ORDER BY path",
+            (workspace_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
 
 # --- chat sessions ---------------------------------------------------------

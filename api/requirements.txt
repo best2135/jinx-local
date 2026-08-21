@@ -12,3 +12,6 @@ pydantic==2.13.4
 # LANGFLOW_BASE_URL/LANGFLOW_FLOW_IDS.
 langchain-core>=0.3,<2
 langgraph>=0.2,<2
+# Native Windows PTY support for the Code workspace terminal. POSIX hosts use
+# the standard-library pty module instead.
+pywinpty>=2.0,<4; sys_platform == "win32"
