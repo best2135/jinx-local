@@ -26,6 +26,13 @@ same boundaries and adds the deferred capabilities in reversible slices.
    editing, search, rename, and delete in the browser; terminal, indexing, and
    server-side AI remain intentionally unavailable until the folder is placed
    under the configured mount.
+7. **Interaction hardening** — the assistant is reachable through a responsive
+   narrow-screen drawer, terminal output is included only through an explicit
+   opt-in, explorer actions work for files and folders, Cmd/Ctrl+S saves the
+   active editor, and workspace/file navigation guards against discarding
+   unsaved edits. These safeguards remain client-side presentation behavior;
+   hash checks and local path validation stay enforced by the backend/native
+   filesystem boundary.
 
 ## Deliberately not automatic
 

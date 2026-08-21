@@ -221,7 +221,10 @@ unless a future decision explicitly changes the tap-target policy.
   The terminal is upgraded with a short-lived, one-time WebSocket token so
   the browser does not receive the internal FastAPI secret. Keep the Code
   screen compact, use separators instead of nested cards, and preserve the
-  collapsible assistant/terminal states on narrow layouts. The explorer may
+  collapsible assistant/terminal states on narrow layouts. On narrow screens,
+  Jinx opens in a bounded assistant drawer rather than removing the assistant
+  entirely. Terminal output is captured locally but is sent to the assistant
+  only when the user explicitly enables its context option. The explorer may
   switch to the bounded local project index for symbol/reference search; the
   index is opt-in, incremental, and never an embedding or cloud service.
   Git status/history is read-only. Detected package/Make/Python tasks are

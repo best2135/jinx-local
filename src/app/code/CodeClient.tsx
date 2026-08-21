@@ -213,6 +213,7 @@ type MonacoEditorInstance = {
   getModel: () => { getValueInRange: (range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }) => string } | null;
   getPosition: () => { lineNumber: number; column: number } | null;
   executeEdits: (source: string, edits: Array<{ range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }; text: string }>) => void;
+  addCommand: (keybinding: number, handler: () => void) => void;
 };
 
 type AssistantAction = "ask" | "explain" | "fix" | "refactor" | "tests" | "document" | "plan";
@@ -258,6 +259,7 @@ export function CodeClient() {
   const [completionItems, setCompletionItems] = useState<WorkspaceCompletion[]>([]);
   const [languageAvailable, setLanguageAvailable] = useState<boolean | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(true);
+  const [assistantDrawerOpen, setAssistantDrawerOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(true);
   const [terminalTabs, setTerminalTabs] = useState<TerminalTab[]>([{ id: "terminal-1", label: "Terminal 1" }]);
   const [activeTerminalId, setActiveTerminalId] = useState("terminal-1");
@@ -266,7 +268,9 @@ export function CodeClient() {
   const [assistantResult, setAssistantResult] = useState<AssistantResponse | null>(null);
   const [applyingEdit, setApplyingEdit] = useState<string | null>(null);
   const [terminalContext, setTerminalContext] = useState("");
+  const [includeTerminalContext, setIncludeTerminalContext] = useState(false);
   const [includeProjectContext, setIncludeProjectContext] = useState(true);
+  const [selectedDirectory, setSelectedDirectory] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -274,6 +278,7 @@ export function CodeClient() {
     typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",
   );
   const editorRef = useRef<MonacoEditorInstance | null>(null);
+  const saveFileRef = useRef<() => Promise<void>>(() => Promise.resolve());
 
   const activeFile = activePath ? openFiles[activePath] ?? null : null;
   const workspaceRootLabel = config?.root_name ?? "workspace root";
@@ -310,6 +315,10 @@ export function CodeClient() {
     setDiagnostics([]);
     setCompletionItems([]);
     setLanguageAvailable(null);
+    setSelectedDirectory("");
+    setAssistantDrawerOpen(false);
+    setTerminalContext("");
+    setIncludeTerminalContext(false);
     setTerminalTabs([{ id: "terminal-1", label: "Terminal 1" }]);
     setActiveTerminalId("terminal-1");
     setError(null);
@@ -384,6 +393,7 @@ export function CodeClient() {
 
   async function openFolder(event: React.FormEvent) {
     event.preventDefault();
+    if (!confirmDiscardUnsaved("open another workspace")) return;
     setBusy(true);
     setError(null);
     try {
@@ -403,6 +413,7 @@ export function CodeClient() {
   }
 
   async function openNativeFolder() {
+    if (!confirmDiscardUnsaved("open a browser folder")) return;
     setBusy(true);
     setError(null);
     try {
@@ -429,6 +440,10 @@ export function CodeClient() {
       setDiagnostics([]);
       setCompletionItems([]);
       setLanguageAvailable(null);
+      setSelectedDirectory("");
+      setAssistantDrawerOpen(false);
+      setTerminalContext("");
+      setIncludeTerminalContext(false);
       setError(null);
       const tree = await native.tree("");
       setTrees({ "": tree.entries });
@@ -440,6 +455,7 @@ export function CodeClient() {
   }
 
   async function switchWorkspace(workspace: WorkspaceInfo) {
+    if (!confirmDiscardUnsaved("switch workspaces")) return;
     setBusy(true);
     setError(null);
     try {
@@ -459,6 +475,7 @@ export function CodeClient() {
 
   async function closeWorkspace() {
     if (!activeWorkspace) return;
+    if (!confirmDiscardUnsaved("close this workspace")) return;
     if (isNativeWorkspace) {
       setNativeWorkspace(null);
       setActiveWorkspace(null);
@@ -468,6 +485,10 @@ export function CodeClient() {
       setDiagnostics([]);
       setCompletionItems([]);
       setLanguageAvailable(null);
+      setSelectedDirectory("");
+      setAssistantDrawerOpen(false);
+      setTerminalContext("");
+      setIncludeTerminalContext(false);
       setTasks([]);
       setTerminalTabs([{ id: "terminal-1", label: "Terminal 1" }]);
       setActiveTerminalId("terminal-1");
@@ -485,11 +506,33 @@ export function CodeClient() {
       setOpenFiles({});
       setActivePath(null);
       setTasks([]);
+      setSelectedDirectory("");
+      setAssistantDrawerOpen(false);
+      setTerminalContext("");
+      setIncludeTerminalContext(false);
       setTerminalTabs([{ id: "terminal-1", label: "Terminal 1" }]);
       setActiveTerminalId("terminal-1");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "couldn't close workspace");
     }
+  }
+
+  function confirmDiscardUnsaved(action: string, prefix = "") {
+    const dirty = Object.values(openFiles).filter((file) => file.dirty && (!prefix || file.path === prefix || file.path.startsWith(`${prefix}/`)));
+    if (dirty.length === 0) return true;
+    const first = dirty[0].name;
+    return window.confirm(`${first}${dirty.length > 1 ? ` and ${dirty.length - 1} other file${dirty.length === 2 ? "" : "s"}` : ""} has unsaved changes. Discard them and ${action}?`);
+  }
+
+  function closeFile(path: string) {
+    const file = openFiles[path];
+    if (!file || (file.dirty && !window.confirm(`Discard unsaved changes in ${file.name}?`))) return;
+    setOpenFiles((current) => {
+      const next = { ...current };
+      delete next[path];
+      return next;
+    });
+    if (activePath === path) setActivePath(null);
   }
 
   async function refresh() {
@@ -607,6 +650,10 @@ export function CodeClient() {
     }
   }
 
+  useEffect(() => {
+    saveFileRef.current = saveFile;
+  });
+
   async function checkDiagnostics() {
     if (!activeWorkspace || !activeFile) return;
     setBusy(true);
@@ -716,7 +763,7 @@ export function CodeClient() {
           activeFile: activeFile?.path ?? null,
           selectedText: selectedCode() || null,
           referencedFiles: activeFile ? [activeFile.path] : [],
-          terminalContext: terminalContext || null,
+          terminalContext: includeTerminalContext && terminalContext ? terminalContext : null,
           contextQuery: assistantPrompt.trim(),
           includeProjectContext,
           ...(isNativeWorkspace ? { files: activeFile ? [{ path: activeFile.path, content: activeFile.content }] : [] } : {}),
@@ -761,20 +808,21 @@ export function CodeClient() {
     setAssistantResult((current) => current ? { ...current, edits: current.edits.filter((item) => item.path !== path) } : current);
   }
 
-  async function createWorkspaceEntry(kind: "file" | "directory") {
+  async function createWorkspaceEntry(kind: "file" | "directory", parentPath = selectedDirectory) {
     if (!activeWorkspace) return;
     const name = window.prompt(kind === "file" ? "New file name" : "New folder name", kind === "file" ? "untitled.txt" : "new-folder");
     if (!name?.trim()) return;
     setBusy(true);
     setError(null);
     try {
-      if (nativeWorkspace && activeWorkspace.id === nativeWorkspace.id) await nativeWorkspace.create("", name.trim(), kind);
+      if (nativeWorkspace && activeWorkspace.id === nativeWorkspace.id) await nativeWorkspace.create(parentPath, name.trim(), kind);
       else await jsonRequest(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/entries`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ operation: "create", parentPath: "", name: name.trim(), kind }),
+          body: JSON.stringify({ operation: "create", parentPath, name: name.trim(), kind }),
         });
-      await loadTree("");
+      setExpanded((current) => new Set(current).add(parentPath));
+      await loadTree(parentPath);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "couldn't create workspace entry");
     } finally {
@@ -782,55 +830,82 @@ export function CodeClient() {
     }
   }
 
-  async function renameActiveFile() {
-    if (!activeWorkspace || !activeFile) return;
-    const name = window.prompt("Rename file", activeFile.name);
-    if (!name?.trim() || name.trim() === activeFile.name) return;
+  function remapOpenFiles(oldPath: string, newPath: string) {
+    setOpenFiles((current) => {
+      const next: Record<string, OpenFile> = {};
+      for (const [path, file] of Object.entries(current)) {
+        const suffix = path === oldPath ? "" : path.startsWith(`${oldPath}/`) ? path.slice(oldPath.length) : null;
+        if (suffix === null) next[path] = file;
+        else {
+          const nextPath = `${newPath}${suffix}`;
+          next[nextPath] = { ...file, path: nextPath, name: nextPath.split("/").at(-1) ?? file.name };
+        }
+      }
+      return next;
+    });
+    if (activePath === oldPath || activePath?.startsWith(`${oldPath}/`)) {
+      setActivePath(`${newPath}${activePath.slice(oldPath.length)}`);
+    }
+  }
+
+  async function renameWorkspaceEntry(entry: WorkspaceEntry) {
+    if (!activeWorkspace || !confirmDiscardUnsaved("rename it", entry.path)) return;
+    const name = window.prompt(`Rename ${entry.kind === "directory" ? "folder" : "file"}`, entry.name);
+    if (!name?.trim() || name.trim() === entry.name) return;
     setBusy(true);
     setError(null);
     try {
       const payload = nativeWorkspace && activeWorkspace.id === nativeWorkspace.id
-        ? { entry: await nativeWorkspace.rename(activeFile.path, name.trim()) }
+        ? { entry: await nativeWorkspace.rename(entry.path, name.trim()) }
         : await jsonRequest<{ entry: WorkspaceEntry }>(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/entries`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ operation: "rename", path: activeFile.path, name: name.trim() }),
+            body: JSON.stringify({ operation: "rename", path: entry.path, name: name.trim() }),
           });
-      const nextPath = payload.entry.path;
-      setOpenFiles((current) => {
-        const next = { ...current };
-        delete next[activeFile.path];
-        next[nextPath] = { ...activeFile, ...payload.entry, path: nextPath, name: payload.entry.name, language: payload.entry.language ?? activeFile.language, size: payload.entry.size ?? activeFile.size };
-        return next;
-      });
-      setActivePath(nextPath);
+      remapOpenFiles(entry.path, payload.entry.path);
+      setSelectedDirectory((current) => current === entry.path ? payload.entry.path : current.startsWith(`${entry.path}/`) ? `${payload.entry.path}${current.slice(entry.path.length)}` : current);
+      setTrees({});
+      setExpanded(new Set([""]));
       await loadTree("");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "couldn't rename file");
+      setError(reason instanceof Error ? reason.message : "couldn't rename workspace entry");
     } finally {
       setBusy(false);
     }
   }
 
-  async function deleteActiveFile() {
-    if (!activeWorkspace || !activeFile || !window.confirm(`Delete ${activeFile.name}?`)) return;
+  async function deleteWorkspaceEntry(entry: WorkspaceEntry) {
+    if (!activeWorkspace || !confirmDiscardUnsaved("delete it", entry.path)) return;
+    const prompt = entry.kind === "directory" ? `Delete folder ${entry.name} and everything inside it?` : `Delete ${entry.name}?`;
+    if (!window.confirm(prompt)) return;
     setBusy(true);
     setError(null);
     try {
-      if (nativeWorkspace && activeWorkspace.id === nativeWorkspace.id) await nativeWorkspace.delete(activeFile.path);
+      if (nativeWorkspace && activeWorkspace.id === nativeWorkspace.id) await nativeWorkspace.delete(entry.path);
       else await jsonRequest(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/entries`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ operation: "delete", path: activeFile.path }),
+          body: JSON.stringify({ operation: "delete", path: entry.path }),
         });
-      setOpenFiles((current) => { const next = { ...current }; delete next[activeFile.path]; return next; });
-      setActivePath(null);
+      setOpenFiles((current) => Object.fromEntries(Object.entries(current).filter(([path]) => path !== entry.path && !path.startsWith(`${entry.path}/`))));
+      if (activePath === entry.path || activePath?.startsWith(`${entry.path}/`)) setActivePath(null);
+      if (selectedDirectory === entry.path || selectedDirectory.startsWith(`${entry.path}/`)) setSelectedDirectory("");
+      setTrees({});
+      setExpanded(new Set([""]));
       await loadTree("");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "couldn't delete file");
+      setError(reason instanceof Error ? reason.message : "couldn't delete workspace entry");
     } finally {
       setBusy(false);
     }
+  }
+
+  async function renameActiveFile() {
+    if (activeFile) await renameWorkspaceEntry({ name: activeFile.name, path: activeFile.path, kind: "file", size: activeFile.size, modified_at: activeFile.modified_at, language: activeFile.language });
+  }
+
+  async function deleteActiveFile() {
+    if (activeFile) await deleteWorkspaceEntry({ name: activeFile.name, path: activeFile.path, kind: "file", size: activeFile.size, modified_at: activeFile.modified_at, language: activeFile.language });
   }
 
   const visibleRootEntries = useMemo(() => {
@@ -847,24 +922,47 @@ export function CodeClient() {
       const nested = isDirectory && isOpen ? trees[entry.path] ?? [] : [];
       return (
         <div key={entry.path}>
+          <div className="group flex min-h-8 items-center rounded-md hover:bg-accent">
           <button
             type="button"
             className={cn(
-              "flex min-h-8 w-full items-center gap-1.5 rounded-md px-2 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground",
+              "flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left text-sm text-muted-foreground transition-colors hover:text-accent-foreground",
               activePath === entry.path && "bg-accent text-accent-foreground",
             )}
             style={{ paddingLeft: `${8 + depth * 14}px` }}
-            onClick={() => void openFile(entry)}
+            onClick={() => { if (isDirectory) setSelectedDirectory(entry.path); void openFile(entry); }}
           >
             {isDirectory ? (isOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />) : <span className="size-3.5" />}
             {isDirectory ? (isOpen ? <FolderOpen className="size-4 text-muted-foreground" /> : <Folder className="size-4 text-muted-foreground" />) : fileIcon(entry)}
             <span className="truncate">{entry.name}</span>
           </button>
+          <div className="mr-1 hidden items-center gap-0.5 group-hover:flex group-focus-within:flex">
+            <Button variant="ghost" size="icon" className="size-6" aria-label={`Rename ${entry.name}`} title={`Rename ${entry.name}`} onClick={() => void renameWorkspaceEntry(entry)}><Pencil className="size-3" /></Button>
+            <Button variant="ghost" size="icon" className="size-6 text-destructive hover:text-destructive" aria-label={`Delete ${entry.name}`} title={`Delete ${entry.name}`} onClick={() => void deleteWorkspaceEntry(entry)}><Trash2 className="size-3" /></Button>
+          </div>
+          </div>
           {isOpen && nested.length > 0 && renderEntries(nested, depth + 1)}
         </div>
       );
     });
   }
+
+  const assistantPanelBody = (
+    <>
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
+        <div className="flex flex-wrap gap-1.5">{([ ["ask", "Ask Jinx"], ["explain", "Explain"], ["fix", "Fix"], ["refactor", "Refactor"], ["tests", "Add tests"], ["document", "Document"], ["plan", "Plan"] ] as const).map(([action, label]) => <Button key={action} type="button" variant={assistantAction === action ? "secondary" : "ghost"} size="sm" className="h-7 px-2 text-xs" onClick={() => setAssistantAction(action)}>{label}</Button>)}</div>
+        {!assistantResult && <p className="mt-6 text-center text-xs leading-5 text-muted-foreground">Select code or open a file, then ask Jinx for an explanation or a proposed change.</p>}
+        {assistantResult && <div className="space-y-3 text-sm"><p className="whitespace-pre-wrap leading-5">{assistantResult.answer}</p><p className="text-[11px] text-muted-foreground">{assistantResult.model} · context: {assistantResult.files_considered.length ? assistantResult.files_considered.join(", ") : "none"}</p>{assistantResult.retrieved_files?.length > 0 && <p className="text-[11px] text-muted-foreground">Project context: {assistantResult.retrieved_files.join(", ")}</p>}{assistantResult.steps?.length > 0 && <div><p className="mb-1 text-xs font-medium">Proposed steps</p><ol className="list-decimal space-y-1 pl-4 text-xs text-muted-foreground">{assistantResult.steps.map((step, index) => <li key={`${step}:${index}`}>{step}</li>)}</ol></div>}{assistantResult.commands?.length > 0 && <div><p className="mb-1 text-xs font-medium">Suggested commands · review before running</p><div className="space-y-1">{assistantResult.commands.map((item) => <div key={item.command} className="flex items-center gap-2"><code className="min-w-0 flex-1 truncate rounded bg-muted px-1.5 py-1 text-[10px]">{item.command}</code><Button variant="ghost" size="icon" className="size-6" aria-label={`Copy ${item.command}`} onClick={() => void navigator.clipboard?.writeText(item.command)}><Clipboard className="size-3" /></Button></div>)}</div></div>}{assistantResult.edits.map((edit) => <div key={edit.path} className="space-y-2 rounded-md border border-border bg-background p-2"><div className="flex items-center gap-2"><FileCode2 className="size-3.5" /><span className="min-w-0 flex-1 truncate text-xs font-medium">{edit.path}</span><Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => discardAssistantEdit(edit.path)}>Discard</Button><Button size="sm" className="h-7 px-2 text-xs" onClick={() => void applyAssistantEdit(edit)} disabled={applyingEdit === edit.path}>{applyingEdit === edit.path ? "Applying…" : "Apply"}</Button></div><p className="text-xs text-muted-foreground">{edit.rationale || "Proposed change"}</p><pre className="max-h-48 overflow-auto rounded bg-muted p-2 text-[10px] leading-4"><code>{edit.diff}</code></pre></div>)}</div>}
+      </div>
+      <form className="shrink-0 space-y-2 border-t border-border p-3" onSubmit={(event) => { event.preventDefault(); void askAssistant(); }}>
+        <Input value={assistantPrompt} onChange={(event) => setAssistantPrompt(event.target.value)} placeholder={isNativeWorkspace ? "Ask Jinx about the open file…" : "Ask about this workspace…"} aria-label="Ask Jinx about this workspace" />
+        <label className="flex items-center gap-2 text-[11px] text-muted-foreground"><input type="checkbox" checked={includeProjectContext} onChange={(event) => setIncludeProjectContext(event.target.checked)} disabled={isNativeWorkspace || indexStatus?.status !== "ready"} />Use indexed project context</label>
+        <label className="flex items-center gap-2 text-[11px] text-muted-foreground"><input type="checkbox" checked={includeTerminalContext} onChange={(event) => setIncludeTerminalContext(event.target.checked)} disabled={isNativeWorkspace || !terminalContext} />Include recent terminal output</label>
+        {terminalContext && <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground"><span>Captured terminal output is opt-in.</span><button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => { setTerminalContext(""); setIncludeTerminalContext(false); }}>Clear</button></div>}
+        <Button type="submit" className="w-full" disabled={busy || !assistantPrompt.trim()}>{busy ? "Thinking…" : "Ask Jinx"}</Button>
+      </form>
+    </>
+  );
 
   return (
     <section className="flex min-h-[calc(100dvh-3rem)] min-w-0 flex-1 flex-col bg-background">
@@ -883,6 +981,7 @@ export function CodeClient() {
           {!isNativeWorkspace && <Button variant="ghost" size="sm" className="h-8 gap-1.5 px-2 text-xs" onClick={() => void buildProjectIndex()} disabled={indexBusy} title="Build local project index"><SearchCode className={cn("size-3.5", indexBusy && "animate-pulse")} />{indexBusy ? "Indexing…" : "Index"}</Button>}
           {gitSnapshot?.available && <Button variant="ghost" size="sm" className="h-8 gap-1.5 px-2 text-xs" onClick={() => setGitOpen((value) => !value)} title="Show local Git status"><GitBranch className="size-3.5" />{gitSnapshot.branch ?? "Git"}{gitSnapshot.changes.length > 0 && <span className="rounded-full bg-muted px-1.5 text-[10px]">{gitSnapshot.changes.length}</span>}</Button>}
           {tasks.length > 0 && <Button variant="ghost" size="sm" className="h-8 gap-1.5 px-2 text-xs" onClick={() => setTasksOpen((value) => !value)} title="Show discovered project tasks"><TerminalSquare className="size-3.5" />Tasks</Button>}
+          <Button variant="ghost" size="sm" className="h-8 gap-1.5 px-2 text-xs xl:hidden" onClick={() => setAssistantDrawerOpen(true)}><Code2 className="size-3.5" />Jinx</Button>
           <Button variant="ghost" size="icon" aria-label="Refresh files" onClick={() => void refresh()} disabled={busy}><RefreshCw className={cn("size-4", busy && "animate-spin")} /></Button>
         </div>}
         {activeWorkspace && <Button variant="ghost" size="icon" aria-label="Close workspace" onClick={() => void closeWorkspace()}><X className="size-4" /></Button>}
@@ -920,8 +1019,8 @@ export function CodeClient() {
           </div>
         </div>
       ) : (
-      <div className="flex min-h-0 flex-1 flex-col">
-          <div className="grid min-h-0 flex-1 grid-cols-[minmax(180px,220px)_minmax(0,1fr)] xl:grid-cols-[minmax(180px,220px)_minmax(0,1fr)_minmax(280px,360px)]">
+          <div className="flex min-h-0 flex-1 flex-col">
+          <div className="relative grid min-h-0 flex-1 grid-cols-[minmax(180px,220px)_minmax(0,1fr)] xl:grid-cols-[minmax(180px,220px)_minmax(0,1fr)_minmax(280px,360px)]">
               <aside className="flex min-h-0 flex-col border-r border-border bg-muted/20">
                 <div className="flex min-h-11 items-center gap-2 border-b border-border px-3">
                   <span className="text-xs font-medium text-muted-foreground">Files</span>
@@ -946,24 +1045,23 @@ export function CodeClient() {
                         <span>{file.name}</span>
                         {file.dirty && <span className="size-1.5 rounded-full bg-foreground" aria-label="Unsaved changes" />}
                       </button>
-                      <Button variant="ghost" size="icon" className="mr-1 size-6" onClick={() => { setOpenFiles((current) => { const next = { ...current }; delete next[file.path]; return next; }); if (activePath === file.path) setActivePath(null); }} aria-label={`Close ${file.name}`}><X className="size-3" /></Button>
+                      <Button variant="ghost" size="icon" className="mr-1 size-6" onClick={() => closeFile(file.path)} aria-label={`Close ${file.name}`}><X className="size-3" /></Button>
                     </div>
                   ))}
                   {activeFile && <div className="ml-auto mr-2 flex items-center gap-1"><Button variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={() => void checkDiagnostics()} disabled={busy} title="Check with configured local language server">Check{languageAvailable === true && diagnostics.length > 0 ? ` · ${diagnostics.length}` : ""}</Button>{!isNativeWorkspace && <Button variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={() => void requestCompletions()} disabled={busy} title="Request completions from the configured local language server">Suggest</Button>}<Button variant="ghost" size="icon" className="size-7" aria-label="Rename active file" title="Rename active file" onClick={() => void renameActiveFile()} disabled={busy}><Pencil className="size-3.5" /></Button><Button variant="ghost" size="icon" className="size-7 text-destructive hover:text-destructive" aria-label="Delete active file" title="Delete active file" onClick={() => void deleteActiveFile()} disabled={busy}><Trash2 className="size-3.5" /></Button>{activeFile.dirty && <Button variant="ghost" size="sm" className="gap-2" onClick={() => void saveFile()} disabled={busy}><Save className="size-3.5" />Save</Button>}</div>}
                 </div>
                 <div className="min-h-0 flex-1">
-                  {activeFile ? <div className="flex h-full min-h-0 flex-col">{completionItems.length > 0 && <div className="max-h-28 shrink-0 overflow-y-auto border-b border-border bg-muted/20 px-2 py-1">{completionItems.map((item, index) => <button key={`${item.label}:${index}`} type="button" className="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[11px] hover:bg-accent" onClick={() => insertCompletion(item)}><span className="truncate font-medium">{item.label}</span>{item.detail && <span className="truncate text-muted-foreground">{item.detail}</span>}</button>)}</div>}<div className="min-h-0 flex-1"><Editor height="100%" theme={theme === "dark" ? "vs-dark" : "light"} language={activeFile.language} path={activeFile.path} value={activeFile.content} onMount={(editor) => { editorRef.current = editor as unknown as MonacoEditorInstance; }} onChange={updateFile} options={{ automaticLayout: true, minimap: { enabled: false }, fontSize: 13, lineNumbers: "on", padding: { top: 12 }, scrollBeyondLastLine: false }} /></div>{diagnostics.length > 0 && <div className="max-h-24 shrink-0 overflow-y-auto border-t border-border bg-destructive/5 px-3 py-2 text-[11px] text-destructive">{diagnostics.slice(0, 20).map((diagnostic, index) => <p key={`${diagnostic.message}:${index}`}>{diagnostic.range?.start?.line !== undefined ? `${diagnostic.range.start.line + 1}: ` : ""}{diagnostic.message ?? "Language-server diagnostic"}</p>)}</div>}</div> : <div className="grid h-full place-items-center text-sm text-muted-foreground"><div className="text-center"><Code2 className="mx-auto mb-3 size-8 opacity-40" /><p>Choose a file to start editing.</p></div></div>}
+                  {activeFile ? <div className="flex h-full min-h-0 flex-col">{completionItems.length > 0 && <div className="max-h-28 shrink-0 overflow-y-auto border-b border-border bg-muted/20 px-2 py-1">{completionItems.map((item, index) => <button key={`${item.label}:${index}`} type="button" className="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[11px] hover:bg-accent" onClick={() => insertCompletion(item)}><span className="truncate font-medium">{item.label}</span>{item.detail && <span className="truncate text-muted-foreground">{item.detail}</span>}</button>)}</div>}<div className="min-h-0 flex-1"><Editor height="100%" theme={theme === "dark" ? "vs-dark" : "light"} language={activeFile.language} path={activeFile.path} value={activeFile.content} onMount={(editor, monaco) => { const instance = editor as unknown as MonacoEditorInstance; editorRef.current = instance; instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { void saveFileRef.current(); }); }} onChange={updateFile} options={{ automaticLayout: true, minimap: { enabled: false }, fontSize: 13, lineNumbers: "on", padding: { top: 12 }, scrollBeyondLastLine: false }} /></div>{diagnostics.length > 0 && <div className="max-h-24 shrink-0 overflow-y-auto border-t border-border bg-destructive/5 px-3 py-2 text-[11px] text-destructive">{diagnostics.slice(0, 20).map((diagnostic, index) => <p key={`${diagnostic.message}:${index}`}>{diagnostic.range?.start?.line !== undefined ? `${diagnostic.range.start.line + 1}: ` : ""}{diagnostic.message ?? "Language-server diagnostic"}</p>)}</div>}</div> : <div className="grid h-full place-items-center text-sm text-muted-foreground"><div className="text-center"><Code2 className="mx-auto mb-3 size-8 opacity-40" /><p>Choose a file to start editing.</p></div></div>}
                 </div>
               </div>
-            {assistantOpen ? <aside className="hidden min-h-0 flex-col border-l border-border bg-muted/10 xl:flex">
+          {assistantOpen ? <aside className="hidden min-h-0 flex-col border-l border-border bg-muted/10 xl:flex">
               <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3 text-xs font-medium"><Code2 className="size-3.5" />Jinx assistant<span className="ml-auto text-muted-foreground">local</span><Button variant="ghost" size="icon" className="size-7" aria-label="Hide Jinx assistant" onClick={() => setAssistantOpen(false)}><PanelRight className="size-3.5" /></Button></div>
-              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
-                <div className="flex flex-wrap gap-1.5">{([ ["ask", "Ask Jinx"], ["explain", "Explain"], ["fix", "Fix"], ["refactor", "Refactor"], ["tests", "Add tests"], ["document", "Document"], ["plan", "Plan"] ] as const).map(([action, label]) => <Button key={action} type="button" variant={assistantAction === action ? "secondary" : "ghost"} size="sm" className="h-7 px-2 text-xs" onClick={() => setAssistantAction(action)}>{label}</Button>)}</div>
-                {!assistantResult && <p className="mt-6 text-center text-xs leading-5 text-muted-foreground">Select code or open a file, then ask Jinx for an explanation or a proposed change.</p>}
-                {assistantResult && <div className="space-y-3 text-sm"><p className="whitespace-pre-wrap leading-5">{assistantResult.answer}</p><p className="text-[11px] text-muted-foreground">{assistantResult.model} · context: {assistantResult.files_considered.length ? assistantResult.files_considered.join(", ") : "none"}</p>{assistantResult.retrieved_files?.length > 0 && <p className="text-[11px] text-muted-foreground">Project context: {assistantResult.retrieved_files.join(", ")}</p>}{assistantResult.steps?.length > 0 && <div><p className="mb-1 text-xs font-medium">Proposed steps</p><ol className="list-decimal space-y-1 pl-4 text-xs text-muted-foreground">{assistantResult.steps.map((step, index) => <li key={`${step}:${index}`}>{step}</li>)}</ol></div>}{assistantResult.commands?.length > 0 && <div><p className="mb-1 text-xs font-medium">Suggested commands · review before running</p><div className="space-y-1">{assistantResult.commands.map((item) => <div key={item.command} className="flex items-center gap-2"><code className="min-w-0 flex-1 truncate rounded bg-muted px-1.5 py-1 text-[10px]">{item.command}</code><Button variant="ghost" size="icon" className="size-6" aria-label={`Copy ${item.command}`} onClick={() => void navigator.clipboard?.writeText(item.command)}><Clipboard className="size-3" /></Button></div>)}</div></div>}{assistantResult.edits.map((edit) => <div key={edit.path} className="space-y-2 rounded-md border border-border bg-background p-2"><div className="flex items-center gap-2"><FileCode2 className="size-3.5" /><span className="min-w-0 flex-1 truncate text-xs font-medium">{edit.path}</span><Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => discardAssistantEdit(edit.path)}>Discard</Button><Button size="sm" className="h-7 px-2 text-xs" onClick={() => void applyAssistantEdit(edit)} disabled={applyingEdit === edit.path}>{applyingEdit === edit.path ? "Applying…" : "Apply"}</Button></div><p className="text-xs text-muted-foreground">{edit.rationale || "Proposed change"}</p><pre className="max-h-48 overflow-auto rounded bg-muted p-2 text-[10px] leading-4"><code>{edit.diff}</code></pre></div>)}</div>}
-              </div>
-              <form className="shrink-0 space-y-2 border-t border-border p-3" onSubmit={(event) => { event.preventDefault(); void askAssistant(); }}><Input value={assistantPrompt} onChange={(event) => setAssistantPrompt(event.target.value)} placeholder={isNativeWorkspace ? "Ask Jinx about the open file…" : "Ask about this workspace…"} aria-label="Ask Jinx about this workspace" /><label className="flex items-center gap-2 text-[11px] text-muted-foreground"><input type="checkbox" checked={includeProjectContext} onChange={(event) => setIncludeProjectContext(event.target.checked)} disabled={isNativeWorkspace || indexStatus?.status !== "ready"} />Use indexed project context</label><Button type="submit" className="w-full" disabled={busy || !assistantPrompt.trim()}>{busy ? "Thinking…" : "Ask Jinx"}</Button></form>
+              {assistantPanelBody}
             </aside> : <Button variant="outline" size="sm" className="absolute bottom-14 right-4 z-10 hidden xl:flex" onClick={() => setAssistantOpen(true)}>Show Jinx</Button>}
+          {assistantDrawerOpen && <aside className="absolute inset-2 z-20 flex min-h-0 flex-col border border-border bg-background shadow-lg xl:hidden" aria-label="Jinx assistant">
+            <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3 text-xs font-medium"><Code2 className="size-3.5" />Jinx assistant<span className="ml-auto text-muted-foreground">local</span><Button variant="ghost" size="icon" className="size-7" aria-label="Close Jinx assistant" onClick={() => setAssistantDrawerOpen(false)}><X className="size-3.5" /></Button></div>
+            {assistantPanelBody}
+          </aside>}
           </div>
 
           <div className={cn("shrink-0 border-t border-border bg-muted/10", terminalOpen ? "h-44" : "h-10")}>
