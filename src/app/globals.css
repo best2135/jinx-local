@@ -12,6 +12,15 @@
   --font-label: var(--font-geist-mono), ui-monospace, monospace;
   --font-reply: var(--font-inter), var(--font-body);
 
+  --code-foreground: oklch(0.28 0 0);
+  --code-comment: oklch(0.48 0.025 255);
+  --code-keyword: oklch(0.5 0.12 230);
+  --code-string: oklch(0.48 0.12 150);
+  --code-number: oklch(0.56 0.13 75);
+  --code-function: oklch(0.5 0.12 255);
+  --code-type: oklch(0.52 0.12 305);
+  --code-operator: oklch(0.52 0.12 345);
+
   --control-min-size: 2.75rem;
   --dur-short: 140ms;
   --dur-medium: 220ms;
@@ -84,6 +93,14 @@
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
+  --code-foreground: oklch(0.9 0 0);
+  --code-comment: oklch(0.68 0.035 255);
+  --code-keyword: oklch(0.78 0.12 230);
+  --code-string: oklch(0.8 0.12 150);
+  --code-number: oklch(0.82 0.13 80);
+  --code-function: oklch(0.78 0.12 255);
+  --code-type: oklch(0.8 0.12 305);
+  --code-operator: oklch(0.78 0.12 345);
 }
 
 @theme inline {
@@ -201,6 +218,16 @@ button,
   min-width: 0;
 }
 
+.app-horizontal-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  overscroll-behavior-inline: contain;
+}
+
+.app-horizontal-scroll::-webkit-scrollbar {
+  display: none;
+}
+
 .app-main > .app-page {
   min-height: 100%;
 }
@@ -214,13 +241,25 @@ button,
 }
 
 .chat-composer {
-  box-shadow: 0 8px 28px color-mix(in oklch, var(--foreground) 7%, transparent);
+  box-shadow: 0 8px 28px color-mix(in oklch, black 10%, transparent);
   transition: border-color var(--dur-short) var(--ease-out), box-shadow var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out);
 }
 
 .chat-composer:focus-within {
-  border-color: color-mix(in oklch, var(--foreground) 50%, var(--border));
-  box-shadow: 0 10px 34px color-mix(in oklch, var(--foreground) 10%, transparent);
+  border-color: var(--ring);
+  box-shadow: 0 10px 34px color-mix(in oklch, black 14%, transparent);
+}
+
+:root[data-theme="dark"] .chat-composer {
+  box-shadow: 0 8px 28px color-mix(in oklch, black 28%, transparent);
+}
+
+:root[data-theme="dark"] .chat-composer:focus-within {
+  box-shadow: 0 10px 34px color-mix(in oklch, black 34%, transparent);
+}
+
+:root[data-theme="dark"] .chat-composer__input {
+  background-color: transparent;
 }
 
 .chat-composer__input {
@@ -327,10 +366,19 @@ button,
 }
 
 .chat-markdown pre code {
+  color: var(--code-foreground);
   font-family: var(--font-label);
   font-size: 0.82em;
   line-height: 1.6;
 }
+
+.chat-code-token--comment { color: var(--code-comment); }
+.chat-code-token--keyword { color: var(--code-keyword); font-weight: 600; }
+.chat-code-token--string { color: var(--code-string); }
+.chat-code-token--number { color: var(--code-number); }
+.chat-code-token--function { color: var(--code-function); }
+.chat-code-token--type { color: var(--code-type); }
+.chat-code-token--operator { color: var(--code-operator); }
 
 .chat-markdown hr {
   margin: 1rem 0;

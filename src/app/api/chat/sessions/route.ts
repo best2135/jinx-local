@@ -26,15 +26,22 @@ export async function POST(request: Request) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
 
-  const body = (await request.json().catch(() => ({}))) as { model?: unknown };
+  const body = (await request.json().catch(() => ({}))) as { model?: unknown; workflow?: unknown };
   if (body.model !== undefined && typeof body.model !== "string") {
     return NextResponse.json({ error: "model must be a string" }, { status: 400 });
   }
+  if (body.workflow !== undefined && typeof body.workflow !== "string") {
+    return NextResponse.json({ error: "workflow must be a string" }, { status: 400 });
+  }
 
   const model = typeof body.model === "string" ? body.model.trim() : undefined;
+  const workflow = typeof body.workflow === "string" ? body.workflow.trim() : undefined;
+  if (workflow && !["general", "coding", "roleplay", "education"].includes(workflow)) {
+    return NextResponse.json({ error: "unknown chat workflow" }, { status: 400 });
+  }
 
   try {
-    const result = await createChatSession(LOCAL_USER_ID, model || undefined);
+    const result = await createChatSession(LOCAL_USER_ID, model || undefined, workflow || undefined);
     return NextResponse.json(result);
   } catch (err) {
     return backendErrorResponse(err, "chat backend unreachable, try again in a sec");

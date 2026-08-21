@@ -2,13 +2,14 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Download, Images, Loader2, X } from "lucide-react";
+import { Download, Images, Loader2, Pencil, RotateCcw, X } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useGeneration } from "@/components/GenerationProvider";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { saveChatImageDraft } from "@/lib/chat-storage";
 
 interface GenerationInfo {
   id: string;
@@ -33,6 +34,7 @@ function downloadName(g: GenerationInfo) {
 /** Human label for a derived artifact's `operation` field (see api/operations.py) — null for an ordinary generation. */
 function operationLabel(g: GenerationInfo): string | null {
   if (g.operation === "upscale_image") return "upscaled";
+  if (g.operation === "image_edit") return "edited";
   if (g.operation === "image_to_video") return "animated";
   return null;
 }
@@ -137,6 +139,15 @@ export function ArchiveClient() {
     } finally {
       setAnimatingId(null);
     }
+  }
+
+  function sendImageToChat(g: GenerationInfo, mode: "image_generate" | "image_edit") {
+    saveChatImageDraft({
+      prompt: g.prompt,
+      mode,
+      ...(mode === "image_edit" ? { generationId: g.id } : {}),
+    });
+    router.push("/chat");
   }
 
   useEffect(() => {
@@ -311,6 +322,24 @@ export function ArchiveClient() {
                   </Button>
                   {active.kind === "image" && (
                     <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => sendImageToChat(active, "image_generate")}
+                      >
+                        <RotateCcw />
+                        reuse prompt
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => sendImageToChat(active, "image_edit")}
+                      >
+                        <Pencil />
+                        edit in chat
+                      </Button>
                       <Button
                         type="button"
                         variant="outline"

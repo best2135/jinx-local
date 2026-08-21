@@ -7,8 +7,8 @@ from api import db
 from api.config import HISTORY_SENT_TO_MODEL
 
 
-async def create_session(user_id: str, model: str | None = None) -> str:
-    return await asyncio.to_thread(db.create_session, user_id, model)
+async def create_session(user_id: str, model: str | None = None, workflow: str = "general") -> str:
+    return await asyncio.to_thread(db.create_session, user_id, model, workflow)
 
 
 async def list_sessions(
@@ -33,6 +33,7 @@ async def update_session_metadata(
     *,
     title: str | None = None,
     pinned: bool | None = None,
+    workflow: str | None = None,
 ) -> bool:
     return await asyncio.to_thread(
         db.update_session_metadata,
@@ -40,6 +41,7 @@ async def update_session_metadata(
         user_id,
         title=title,
         pinned=pinned,
+        workflow=workflow,
     )
 
 

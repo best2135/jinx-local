@@ -14,6 +14,7 @@ from pathlib import Path
 import requests
 
 from api import db, image_models, job_runner, job_states, video_models
+from api.chat_capabilities import infer_chat_capabilities
 from api.config import COMFYUI_MODELS_DIR, LOCAL_LLM_URL
 from api.providers.ollama import OllamaProvider
 
@@ -153,10 +154,11 @@ def list_chat_models() -> list[dict]:
             "license_note": None,
             "source_url": None,
             "downloadable": False,
-            # Every installed Ollama tag is implicitly chat-capable — Ollama
-            # doesn't expose finer-grained per-model task capabilities this
-            # app uses (see api/capabilities.py).
-            "capabilities": ["chat"],
+            # Ollama only guarantees chat support. The additional advisory
+            # labels are inferred from the tag so workflow routing can prefer
+            # coding, education, or open-roleplay models without changing the
+            # explicit model picker contract.
+            "capabilities": infer_chat_capabilities(tag),
         }
     return sorted(models_by_tag.values(), key=lambda model: model["key"].casefold())
 

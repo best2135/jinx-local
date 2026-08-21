@@ -2,6 +2,7 @@ import type { LoreEntry } from "@/components/CharacterContextPanel";
 
 export const CHAT_CONTEXT_STORAGE_KEY = "jinx.chat-context.v1";
 export const VISUALS_STORAGE_KEY = "jinx.chat-visuals.v1";
+export const CHAT_IMAGE_DRAFT_STORAGE_KEY = "jinx.chat-image-draft.v1";
 
 const STORAGE_VERSION = 1;
 
@@ -9,6 +10,12 @@ export interface StoredChatContext {
   persona: string;
   memories: string[];
   lore: LoreEntry[];
+}
+
+export interface ChatImageDraft {
+  prompt: string;
+  mode: "image_generate" | "image_edit";
+  generationId?: string;
 }
 
 const EMPTY_CONTEXT: StoredChatContext = { persona: "", memories: [], lore: [] };
@@ -102,5 +109,37 @@ export function saveVisualPreference(enabled: boolean) {
     );
   } catch {
     // Local persistence is optional; blocked storage must not break chat.
+  }
+}
+
+/** Pass a local archive prompt into the chat composer without putting image
+ * bytes in storage. The composer resolves generationId through the protected
+ * archive route after navigation. */
+export function saveChatImageDraft(draft: ChatImageDraft) {
+  try {
+    window.sessionStorage.setItem(
+      CHAT_IMAGE_DRAFT_STORAGE_KEY,
+      JSON.stringify({ version: STORAGE_VERSION, value: draft }),
+    );
+  } catch {
+    // Session persistence is optional; the archive remains usable without it.
+  }
+}
+
+export function consumeChatImageDraft(): ChatImageDraft | null {
+  try {
+    const raw = window.sessionStorage.getItem(CHAT_IMAGE_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    window.sessionStorage.removeItem(CHAT_IMAGE_DRAFT_STORAGE_KEY);
+    const value = readEnvelope<ChatImageDraft>(raw);
+    if (!value || typeof value.prompt !== "string" || !value.prompt.trim()) return null;
+    if (value.mode !== "image_generate" && value.mode !== "image_edit") return null;
+    return {
+      prompt: value.prompt.slice(0, 4000),
+      mode: value.mode,
+      ...(typeof value.generationId === "string" && value.generationId ? { generationId: value.generationId } : {}),
+    };
+  } catch {
+    return null;
   }
 }

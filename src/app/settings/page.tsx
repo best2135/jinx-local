@@ -37,6 +37,8 @@ export default async function SettingsPage() {
     system_prompt: "",
     hf_token: "",
     chat_model: "",
+    image_model: "",
+    video_model: "",
   };
   const remoteSettings = settingsResult.status === "fulfilled" ? settingsResult.value : null;
   const settings = {
@@ -48,6 +50,8 @@ export default async function SettingsPage() {
     system_prompt: typeof remoteSettings?.system_prompt === "string" ? remoteSettings.system_prompt : fallbackSettings.system_prompt,
     hf_token: typeof remoteSettings?.hf_token === "string" ? remoteSettings.hf_token : fallbackSettings.hf_token,
     chat_model: typeof remoteSettings?.chat_model === "string" ? remoteSettings.chat_model : fallbackSettings.chat_model,
+    image_model: typeof remoteSettings?.image_model === "string" ? remoteSettings.image_model : fallbackSettings.image_model,
+    video_model: typeof remoteSettings?.video_model === "string" ? remoteSettings.video_model : fallbackSettings.video_model,
   };
   const imageModels =
     imageModelsResult.status === "fulfilled" ? imageModelsResult.value.models : [];
@@ -64,7 +68,7 @@ export default async function SettingsPage() {
     // which Next requires to sit under a Suspense boundary.
     <Suspense
       fallback={
-        <div className="app-page mx-auto w-full max-w-[1040px] px-4 py-7 sm:px-7 sm:py-8">
+        <div className="app-page mx-auto w-full max-w-[1180px] px-4 py-7 sm:px-7 sm:py-8">
           <p role="status" className="text-sm text-muted-foreground">
             loading settings…
           </p>
@@ -77,6 +81,8 @@ export default async function SettingsPage() {
         initialSystemPrompt={settings.system_prompt}
         initialHfToken={settings.hf_token}
         initialChatModel={settings.chat_model}
+        initialImageModel={settings.image_model}
+        initialVideoModel={settings.video_model}
         initialChatModelInstalled={chatModelInstalled}
         installedChatModels={installedChatModels}
         settingsAvailable={settingsAvailable}

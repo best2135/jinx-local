@@ -73,6 +73,7 @@ export interface ChatReply {
   image?: ChatImageResult | null;
   image_error?: string | null;
   title?: string | null;
+  mode?: "chat" | "image_generate" | "image_edit";
 }
 
 export interface ChatImageResult {
@@ -80,6 +81,7 @@ export interface ChatImageResult {
   prompt: string;
   model: string;
   image_base64: string;
+  mode?: "text-to-image" | "image-to-image";
 }
 
 export interface ChatAttachment {
@@ -87,11 +89,30 @@ export interface ChatAttachment {
   generation_id: string;
   prompt: string;
   model: string;
+  mode?: "text-to-image" | "image-to-image";
+}
+
+export interface ChatInputImage {
+  name: string;
+  mime_type: string;
+  source_generation_id?: string;
+}
+
+export interface ChatInputAttachments {
+  kind: "input_images";
+  images: ChatInputImage[];
 }
 
 export interface ChatRequestOptions {
   allowImageGeneration?: boolean;
   imageModel?: string;
+  imageMode?: "auto" | "chat" | "image_generate" | "image_edit";
+  attachments?: Array<{
+    dataBase64: string;
+    name?: string;
+    mimeType?: string;
+    sourceGenerationId?: string;
+  }>;
 }
 
 export function sendChatMessage(
@@ -108,6 +129,17 @@ export function sendChatMessage(
     ...(context ? { context } : {}),
     ...(options.allowImageGeneration ? { allow_image_generation: true } : {}),
     ...(options.imageModel ? { image_model: options.imageModel } : {}),
+    ...(options.imageMode && options.imageMode !== "auto" ? { image_mode: options.imageMode } : {}),
+    ...(options.attachments?.length
+      ? {
+          attachments: options.attachments.map((attachment) => ({
+            data_base64: attachment.dataBase64,
+            ...(attachment.name ? { name: attachment.name } : {}),
+            ...(attachment.mimeType ? { mime_type: attachment.mimeType } : {}),
+            ...(attachment.sourceGenerationId ? { source_generation_id: attachment.sourceGenerationId } : {}),
+          })),
+        }
+      : {}),
   });
 }
 
@@ -136,6 +168,17 @@ export function streamChatMessage(
       ...(context ? { context } : {}),
       ...(options.allowImageGeneration ? { allow_image_generation: true } : {}),
       ...(options.imageModel ? { image_model: options.imageModel } : {}),
+      ...(options.imageMode && options.imageMode !== "auto" ? { image_mode: options.imageMode } : {}),
+      ...(options.attachments?.length
+        ? {
+            attachments: options.attachments.map((attachment) => ({
+              data_base64: attachment.dataBase64,
+              ...(attachment.name ? { name: attachment.name } : {}),
+              ...(attachment.mimeType ? { mime_type: attachment.mimeType } : {}),
+              ...(attachment.sourceGenerationId ? { source_generation_id: attachment.sourceGenerationId } : {}),
+            })),
+          }
+        : {}),
     }),
   });
 }
@@ -145,6 +188,7 @@ export interface ChatSession {
   title: string;
   updated_at: string;
   model: string;
+  workflow: string;
   pinned: boolean;
   snippet?: string | null;
 }
@@ -155,10 +199,15 @@ export function listChatSessions(userId: string, query?: string): Promise<{ sess
   return callBackendGet<{ sessions: ChatSession[] }>(`/chat/sessions?${params.toString()}`);
 }
 
-export function createChatSession(userId: string, model?: string): Promise<{ session_id: string; model: string }> {
-  return callBackend<{ session_id: string; model: string }>("/chat/sessions", {
+export function createChatSession(
+  userId: string,
+  model?: string,
+  workflow?: string,
+): Promise<{ session_id: string; model: string; workflow: string }> {
+  return callBackend<{ session_id: string; model: string; workflow: string }>("/chat/sessions", {
     user_id: userId,
     ...(model ? { model } : {}),
+    ...(workflow ? { workflow } : {}),
   });
 }
 
@@ -166,14 +215,14 @@ export interface ChatMessage {
   role: string;
   message: string;
   created_at: string;
-  attachment?: ChatAttachment | null;
+  attachment?: ChatAttachment | ChatInputAttachments | null;
 }
 
 export function getSessionMessages(
   sessionId: string,
   userId: string,
-): Promise<{ messages: ChatMessage[]; model: string }> {
-  return callBackendGet<{ messages: ChatMessage[]; model: string }>(
+): Promise<{ messages: ChatMessage[]; model: string; workflow?: string }> {
+  return callBackendGet<{ messages: ChatMessage[]; model: string; workflow?: string }>(
     `/chat/sessions/${sessionId}/messages?user_id=${encodeURIComponent(userId)}`,
   );
 }
@@ -182,6 +231,7 @@ export interface ChatSessionUpdate {
   model?: string;
   title?: string;
   pinned?: boolean;
+  workflow?: string;
 }
 
 export function updateChatSession(
@@ -425,6 +475,11 @@ export interface GenerationInfo {
   model: string;
   prompt: string;
   created_at: string;
+  job_id?: string | null;
+  parent_id?: string | null;
+  operation?: string | null;
+  params_json?: string | null;
+  session_id?: string | null;
 }
 
 export function listArchive(userId: string): Promise<{ generations: GenerationInfo[] }> {
@@ -455,6 +510,8 @@ export interface AssistantSettings {
   system_prompt: string;
   hf_token: string;
   chat_model: string;
+  image_model: string;
+  video_model: string;
 }
 
 export function getAssistantSettings(): Promise<AssistantSettings> {
@@ -467,6 +524,8 @@ export async function updateAssistantSettings(
   systemPrompt: string,
   hfToken: string,
   chatModel: string,
+  imageModel = "",
+  videoModel = "",
 ): Promise<AssistantSettings> {
   const res = await fetch(`${FASTAPI_URL}/settings`, {
     method: "PUT",
@@ -480,6 +539,8 @@ export async function updateAssistantSettings(
       system_prompt: systemPrompt,
       hf_token: hfToken,
       chat_model: chatModel,
+      image_model: imageModel,
+      video_model: videoModel,
     }),
   });
   return handleResponse<AssistantSettings>(res);

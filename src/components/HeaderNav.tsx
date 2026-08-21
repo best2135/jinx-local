@@ -19,7 +19,7 @@ export function HeaderNav() {
   return (
     <nav
       aria-label="Primary"
-      className="flex min-w-0 items-center gap-1 overflow-x-auto border-l border-border pl-2 md:hidden"
+      className="app-horizontal-scroll flex min-w-0 items-center gap-1 overflow-x-auto border-l border-border pl-2 md:hidden"
     >
       {LINKS.map((l) => {
         const active = pathname === l.href || pathname.startsWith(`${l.href}/`);

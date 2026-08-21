@@ -109,3 +109,22 @@ Environment variables are set in `.env.local` (local dev) or `.env.docker`
 between the frontend and backend so the API can trust that a request came
 from the frontend and not directly from the internet. This is unrelated to
 user authentication; the app is single-tenant and has no login.
+
+### Local chat workflows
+
+New chats can start in Coding, Roleplay, or Education mode. The selected mode
+is stored on the conversation, composes its own local system guidance through
+LangChain, and routes to a matching installed Ollama tag through a small
+LangGraph state graph. Existing chats remain in General mode and keep their
+saved model.
+
+LangFlow is an optional local visual override. Run LangFlow separately and
+set `LANGFLOW_BASE_URL` plus `LANGFLOW_FLOW_IDS` in `.env.local`, for example:
+
+```text
+LANGFLOW_BASE_URL=http://127.0.0.1:7860
+LANGFLOW_FLOW_IDS={"coding":"your-coding-flow-id","education":"your-education-flow-id"}
+```
+
+Only configured flows are called, and failures fall back to the in-process
+LangGraph workflow. No prompt is sent to a hosted service.

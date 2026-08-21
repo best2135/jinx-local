@@ -46,6 +46,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     model?: unknown;
     title?: unknown;
     pinned?: unknown;
+    workflow?: unknown;
   };
   if (body.model !== undefined && typeof body.model !== "string") {
     return NextResponse.json({ error: "model must be a string" }, { status: 400 });
@@ -56,19 +57,26 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (body.pinned !== undefined && typeof body.pinned !== "boolean") {
     return NextResponse.json({ error: "pinned must be a boolean" }, { status: 400 });
   }
+  if (body.workflow !== undefined && typeof body.workflow !== "string") {
+    return NextResponse.json({ error: "workflow must be a string" }, { status: 400 });
+  }
 
   const model = typeof body.model === "string" ? body.model.trim() : undefined;
   const title = typeof body.title === "string" ? body.title.trim() : undefined;
+  const workflow = typeof body.workflow === "string" ? body.workflow.trim() : undefined;
   if (body.model !== undefined && !model) {
     return NextResponse.json({ error: "model cannot be empty" }, { status: 400 });
   }
   if (body.title !== undefined && !title) {
     return NextResponse.json({ error: "title cannot be empty" }, { status: 400 });
   }
+  if (body.workflow !== undefined && !["general", "coding", "roleplay", "education"].includes(workflow ?? "")) {
+    return NextResponse.json({ error: "unknown chat workflow" }, { status: 400 });
+  }
   if (title && title.length > 120) {
     return NextResponse.json({ error: "title must be 120 characters or fewer" }, { status: 400 });
   }
-  if (model === undefined && title === undefined && body.pinned === undefined) {
+  if (model === undefined && title === undefined && body.pinned === undefined && workflow === undefined) {
     return NextResponse.json({ error: "at least one session field is required" }, { status: 400 });
   }
 
@@ -79,6 +87,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       ...(model !== undefined ? { model } : {}),
       ...(title !== undefined ? { title } : {}),
       ...(typeof body.pinned === "boolean" ? { pinned: body.pinned } : {}),
+      ...(workflow !== undefined ? { workflow } : {}),
     });
     return NextResponse.json(result);
   } catch (err) {

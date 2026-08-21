@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
   user_id TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT 'New chat',
   model TEXT,
+  workflow TEXT NOT NULL DEFAULT 'general',
   pinned INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -174,12 +175,18 @@ def _migration_generation_provenance(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "generations", "session_id", "TEXT REFERENCES chat_sessions(id)")
 
 
+def _migration_chat_workflows(conn: sqlite3.Connection) -> None:
+    _add_column_if_missing(conn, "chat_sessions", "workflow", "TEXT NOT NULL DEFAULT 'general'")
+    conn.execute("UPDATE chat_sessions SET workflow = 'general' WHERE workflow IS NULL OR trim(workflow) = ''")
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
     (3, _migration_jobs),
     (4, _migration_job_control),
     (5, _migration_generation_provenance),
+    (6, _migration_chat_workflows),
 )
 
 
@@ -369,14 +376,14 @@ def set_settings(values: dict[str, str]):
 
 # --- chat sessions ---------------------------------------------------------
 
-def create_session(user_id: str, model: str | None = None) -> str:
+def create_session(user_id: str, model: str | None = None, workflow: str = "general") -> str:
     session_id = uuid.uuid4().hex
     now = _now()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO chat_sessions (id, user_id, title, model, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (session_id, user_id, "New chat", model, now, now),
+            "INSERT INTO chat_sessions (id, user_id, title, model, workflow, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (session_id, user_id, "New chat", model, workflow, now, now),
         )
     return session_id
 
@@ -416,7 +423,8 @@ def list_sessions(
     with _connect() as conn:
         if normalized_query:
             rows = conn.execute(
-                "SELECT s.id, s.title, s.updated_at, COALESCE(s.model, ?) AS model, s.pinned "
+                "SELECT s.id, s.title, s.updated_at, COALESCE(s.model, ?) AS model, "
+                "COALESCE(s.workflow, 'general') AS workflow, s.pinned "
                 "FROM chat_sessions AS s "
                 "WHERE s.user_id = ? AND ("
                 "instr(lower(s.title), lower(?)) > 0 OR EXISTS ("
@@ -427,7 +435,8 @@ def list_sessions(
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT id, title, updated_at, COALESCE(model, ?) AS model, pinned "
+                "SELECT id, title, updated_at, COALESCE(model, ?) AS model, "
+                "COALESCE(workflow, 'general') AS workflow, pinned "
                 "FROM chat_sessions WHERE user_id = ? ORDER BY pinned DESC, updated_at DESC",
                 (fallback_model, user_id),
             ).fetchall()
@@ -448,7 +457,8 @@ def list_sessions(
 def get_session(session_id: str, user_id: str, fallback_model: str | None = None) -> dict | None:
     with _connect() as conn:
         row = conn.execute(
-            "SELECT id, title, updated_at, COALESCE(model, ?) AS model, pinned "
+            "SELECT id, title, updated_at, COALESCE(model, ?) AS model, "
+            "COALESCE(workflow, 'general') AS workflow, pinned "
             "FROM chat_sessions WHERE id = ? AND user_id = ?",
             (fallback_model, session_id, user_id),
         ).fetchone()
@@ -475,6 +485,7 @@ def update_session_metadata(
     *,
     title: str | None = None,
     pinned: bool | None = None,
+    workflow: str | None = None,
 ) -> bool:
     assignments: list[str] = []
     values: list[object] = []
@@ -489,6 +500,12 @@ def update_session_metadata(
     if pinned is not None:
         assignments.append("pinned = ?")
         values.append(1 if pinned else 0)
+    if workflow is not None:
+        workflow = workflow.strip()
+        if not workflow:
+            raise ValueError("workflow cannot be empty")
+        assignments.append("workflow = ?")
+        values.append(workflow)
     if not assignments:
         return False
 
@@ -601,7 +618,7 @@ def branch_session(
     """
     with _connect() as conn:
         source = conn.execute(
-            "SELECT id, user_id, title, model FROM chat_sessions WHERE id = ? AND user_id = ?",
+            "SELECT id, user_id, title, model, workflow FROM chat_sessions WHERE id = ? AND user_id = ?",
             (session_id, user_id),
         ).fetchone()
         if source is None:
@@ -620,8 +637,8 @@ def branch_session(
         branch_title = f"{title} · branch"
         effective_model = model or source["model"]
         conn.execute(
-            "INSERT INTO chat_sessions (id, user_id, title, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (new_id, user_id, branch_title[:120], effective_model, now, now),
+            "INSERT INTO chat_sessions (id, user_id, title, model, workflow, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (new_id, user_id, branch_title[:120], effective_model, source["workflow"] or "general", now, now),
         )
         conn.executemany(
             "INSERT INTO chat_messages (session_id, role, message, attachment, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -641,6 +658,7 @@ def branch_session(
         "title": branch_title[:120],
         "updated_at": now,
         "model": effective_model,
+        "workflow": source["workflow"] or "general",
         "pinned": False,
         "snippet": None,
     }
@@ -702,7 +720,8 @@ def delete_generation(gen_id: str, user_id: str) -> dict | None:
     """Deletes the row and returns it (so the caller can remove the file too), or None if not found/owned."""
     with _connect() as conn:
         row = conn.execute(
-            "SELECT id, kind, model, prompt, file_name, created_at FROM generations WHERE id = ? AND user_id = ?",
+            "SELECT id, kind, model, prompt, file_name, created_at, params_json "
+            "FROM generations WHERE id = ? AND user_id = ?",
             (gen_id, user_id),
         ).fetchone()
         if row is None:

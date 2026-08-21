@@ -17,5 +17,5 @@ interface ChatModelPickerProps {
 }
 
 export function ChatModelPicker(props: ChatModelPickerProps) {
-  return <InstalledModelPicker kind="chat" menuPlacement="auto" {...props} />;
+  return <InstalledModelPicker kind="chat" menuPlacement="above" {...props} />;
 }

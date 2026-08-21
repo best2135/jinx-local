@@ -8,7 +8,7 @@ export async function POST(request: Request) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
 
-  const { message, sessionId, context, allowImageGeneration, imageModel } = await request.json();
+  const { message, sessionId, context, allowImageGeneration, imageModel, imageMode, attachments } = await request.json();
   if (typeof message !== "string" || !message.trim()) {
     return NextResponse.json({ error: "empty message" }, { status: 400 });
   }
@@ -24,10 +24,36 @@ export async function POST(request: Request) {
   if (imageModel !== undefined && (typeof imageModel !== "string" || imageModel.length > 160)) {
     return NextResponse.json({ error: "imageModel must be a short string" }, { status: 400 });
   }
+  if (
+    imageMode !== undefined &&
+    !["auto", "chat", "image_generate", "image_edit"].includes(imageMode)
+  ) {
+    return NextResponse.json({ error: "imageMode is invalid" }, { status: 400 });
+  }
+  if (attachments !== undefined) {
+    if (!Array.isArray(attachments) || attachments.length > 4) {
+      return NextResponse.json({ error: "attach up to four images per message" }, { status: 400 });
+    }
+    for (const attachment of attachments) {
+      if (
+        !attachment ||
+        typeof attachment !== "object" ||
+        typeof attachment.dataBase64 !== "string" ||
+        attachment.dataBase64.length > 17_000_000 ||
+        (attachment.name !== undefined && typeof attachment.name !== "string") ||
+        (attachment.mimeType !== undefined && typeof attachment.mimeType !== "string") ||
+        (attachment.sourceGenerationId !== undefined && typeof attachment.sourceGenerationId !== "string")
+      ) {
+        return NextResponse.json({ error: "invalid image attachment" }, { status: 400 });
+      }
+    }
+  }
 
   const upstream = await streamChatMessage(LOCAL_USER_ID, sessionId, message.trim(), context?.slice(0, 8000), {
     allowImageGeneration,
     imageModel: imageModel?.trim() || undefined,
+    imageMode,
+    attachments,
   });
   if (!upstream.ok || !upstream.body) {
     const detail = await upstream.json().catch(() => ({ detail: "chat backend unreachable, try again in a sec" }));

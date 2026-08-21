@@ -19,6 +19,8 @@ export async function PUT(request: Request) {
     system_prompt: systemPrompt,
     hf_token: hfToken,
     chat_model: chatModel,
+    image_model: imageModel,
+    video_model: videoModel,
   } = await request.json();
   if (typeof name !== "string" || !name.trim()) {
     return NextResponse.json({ error: "name can't be empty" }, { status: 400 });
@@ -34,6 +36,8 @@ export async function PUT(request: Request) {
       systemPrompt.trim(),
       typeof hfToken === "string" ? hfToken.trim() : "",
       typeof chatModel === "string" ? chatModel.trim() : "",
+      typeof imageModel === "string" ? imageModel.trim() : "",
+      typeof videoModel === "string" ? videoModel.trim() : "",
     );
     return NextResponse.json(result);
   } catch (err) {

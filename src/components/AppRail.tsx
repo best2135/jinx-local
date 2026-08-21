@@ -6,7 +6,6 @@ import { useEffect, useState, ViewTransition } from "react";
 import { Archive, Image as ImageIcon, MessageSquare, PanelLeftClose, PanelLeftOpen, Settings, Video } from "lucide-react";
 
 import { useChatRailSlot } from "@/components/ChatRailSlot";
-import { Logomark } from "@/components/Logomark";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
@@ -108,23 +107,13 @@ export function AppRail() {
       )}
       aria-label="Workspace navigation"
     >
-      <div className="flex h-14 shrink-0 items-center justify-center border-b border-sidebar-border">
-        <Link
-          href="/"
-          aria-label="Jinx AI home"
-          className="grid h-9 w-9 place-items-center rounded-lg text-sidebar-foreground transition-colors hover:bg-sidebar-accent"
-        >
-          <Logomark size={19} />
-        </Link>
-      </div>
-
       <button
         type="button"
         onClick={toggleExpanded}
         aria-label={expanded ? "Collapse navigation" : "Expand navigation"}
         aria-expanded={expanded}
         className={cn(
-          "flex shrink-0 items-center gap-2 border-b border-sidebar-border px-3 py-2 text-xs font-medium text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+          "flex shrink-0 items-center gap-2 px-3 py-2 text-xs font-medium text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
           expanded ? "justify-between" : "justify-center",
         )}
       >
@@ -140,7 +129,7 @@ export function AppRail() {
           // same vertical icon-only nav every other route uses below.
           <div key="chat" className="flex min-h-0 flex-1 flex-col">
             <nav
-              className="flex shrink-0 items-center justify-start gap-1.5 border-b border-sidebar-border px-2 py-2.5"
+              className="flex shrink-0 items-center justify-start gap-1.5 px-2 py-2.5"
               aria-label="Primary"
             >
               {NAV_ITEMS.map(({ href, label, Icon }) => (
@@ -179,7 +168,7 @@ export function AppRail() {
 
       <div
         className={cn(
-          "flex shrink-0 flex-col border-t border-sidebar-border px-2 py-3",
+          "flex shrink-0 flex-col px-2 py-3",
           expanded ? "items-stretch" : "items-center",
         )}
       >

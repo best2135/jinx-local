@@ -55,9 +55,10 @@ function deriveStage(params: {
 interface VideoClientProps {
   models: ModelInfo[];
   modelLoadError: string | null;
+  preferredModelKey: string;
 }
 
-export function VideoClient({ models, modelLoadError }: VideoClientProps) {
+export function VideoClient({ models, modelLoadError, preferredModelKey }: VideoClientProps) {
   const {
     prompt,
     setPrompt,
@@ -238,6 +239,7 @@ export function VideoClient({ models, modelLoadError }: VideoClientProps) {
                 kind="video"
                 models={models}
                 selectedKey={model}
+                preferredKey={preferredModelKey}
                 onSelectionChange={setModel}
                 loadError={modelLoadError}
               />
