@@ -110,21 +110,30 @@ between the frontend and backend so the API can trust that a request came
 from the frontend and not directly from the internet. This is unrelated to
 user authentication; the app is single-tenant and has no login.
 
-### Local chat workflows
+### Local chat workflows (opt-in)
 
-New chats can start in Coding, Roleplay, or Education mode. The selected mode
-is stored on the conversation, composes its own local system guidance through
-LangChain, and routes to a matching installed Ollama tag through a small
-LangGraph state graph. Existing chats remain in General mode and keep their
+The experimental Coding, Roleplay, and Education workflow engine is disabled
+in live chat by default. Normal chat goes directly to the saved system prompt
+and the selected Ollama model. The workflow implementation remains in the
+repository so it can be evaluated and re-enabled later with:
+
+```text
+JINX_ENABLE_CHAT_WORKFLOWS=1
+```
+
+When enabled, the selected mode is stored on the conversation, composes local
+system guidance through LangChain, and routes to a matching installed Ollama
+tag through a small LangGraph state graph. Existing conversations keep their
 saved model.
 
-LangFlow is an optional local visual override. Run LangFlow separately and
-set `LANGFLOW_BASE_URL` plus `LANGFLOW_FLOW_IDS` in `.env.local`, for example:
+LangFlow is an optional local visual override and is only consulted when the
+workflow engine is enabled. Run LangFlow separately and set
+`LANGFLOW_BASE_URL` plus `LANGFLOW_FLOW_IDS` in `.env.local`, for example:
 
 ```text
 LANGFLOW_BASE_URL=http://127.0.0.1:7860
 LANGFLOW_FLOW_IDS={"coding":"your-coding-flow-id","education":"your-education-flow-id"}
 ```
 
-Only configured flows are called, and failures fall back to the in-process
-LangGraph workflow. No prompt is sent to a hosted service.
+Only configured local flows are called, and failures fall back to the
+in-process LangGraph workflow. No prompt is sent to a hosted service.

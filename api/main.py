@@ -410,6 +410,8 @@ async def _route_workflow_model(workflow: str, fallback_model: str) -> str | Non
 
     if workflow == "general":
         return None
+    if not workflows.enabled():
+        return None
     try:
         installed = await asyncio.to_thread(models_download.list_chat_models)
     except Exception as exc:
@@ -437,6 +439,11 @@ async def _prepare_workflow_prompt(
     # flattened into the base prompt before LangGraph saw it, which made
     # relevance selection impossible.
     base_prompt = settings_store.render_system_prompt(settings["name"], settings["system_prompt"])
+    if not workflows.enabled():
+        # The experimental workflow layer is opt-in. In the default mode,
+        # context, workflow instructions, LangChain prompt composition, and
+        # LangFlow guidance must not alter an ordinary Ollama conversation.
+        return base_prompt, str(session.get("model") or settings["chat_model"])
     prepared = await asyncio.to_thread(
         workflows.prepare,
         workflow,
