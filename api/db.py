@@ -599,6 +599,7 @@ def delete_session(session_id: str, user_id: str) -> bool:
     with _connect() as conn:
         if _session_owner(conn, session_id) != user_id:
             return False
+        conn.execute("UPDATE generations SET session_id = NULL WHERE session_id = ?", (session_id,))
         conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
         conn.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
     return True
