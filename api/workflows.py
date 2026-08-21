@@ -1,12 +1,12 @@
 """Local chat workflow orchestration.
 
 The workflow layer deliberately sits between session state and the existing
-Ollama adapter. LangChain supplies the prompt template and LangGraph supplies
-the typed per-turn state graph: it classifies the turn, selects relevant local
-context, chooses a mode-specific branch, and returns the prompt/model pair
-that ``api.llm`` already understands. This keeps the local transport,
-streaming behaviour, image directives, and persistence contracts unchanged
-while making workflow behavior respond to the actual conversation.
+Ollama adapter. When explicitly enabled, LangChain supplies the prompt
+template and LangGraph supplies the typed per-turn state graph: it classifies
+the turn, selects relevant local context, chooses a mode-specific branch, and
+returns the prompt/model pair that ``api.llm`` already understands. The
+application keeps this experimental layer opt-in through
+``JINX_ENABLE_CHAT_WORKFLOWS=1``; normal chat bypasses it by default.
 
 LangFlow is an optional local visual override. Set ``LANGFLOW_BASE_URL`` and
 ``LANGFLOW_FLOW_IDS`` (a JSON object or ``workflow=flow-id`` comma list) to
@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any, TypedDict
 
 from api.chat_capabilities import WORKFLOW_PREFERRED_CAPABILITIES
+from api.config import CHAT_WORKFLOWS_ENABLED
 
 try:  # Optional until the backend environment installs the workflow extras.
     from langchain_core.prompts import ChatPromptTemplate
@@ -40,6 +41,12 @@ except ImportError:  # pragma: no cover - exercised only before dependency insta
 
 
 WORKFLOW_IDS = ("general", "coding", "roleplay", "education")
+
+
+def enabled() -> bool:
+    """Whether the experimental workflow engine may affect live chat."""
+
+    return CHAT_WORKFLOWS_ENABLED
 
 
 @dataclass(frozen=True)
@@ -540,6 +547,8 @@ def _find_flow_text(value: Any) -> str | None:
 
 
 def _langflow_instruction(workflow: str, user_message: str) -> str | None:
+    if not enabled():
+        return None
     base_url = os.getenv("LANGFLOW_BASE_URL", "").strip().rstrip("/")
     flow_id = _langflow_ids().get(normalize_workflow(workflow))
     if not base_url or not flow_id:

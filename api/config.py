@@ -29,3 +29,20 @@ COMFYUI_MODELS_DIR = os.getenv("COMFYUI_MODELS_DIR", "/opt/ComfyUI/models")
 
 # ── History / cooldown ────────────────────────────────────────────────────────
 HISTORY_SENT_TO_MODEL = 5
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    """Read a conventional boolean environment variable."""
+
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().casefold() in {"1", "true", "yes", "on"}
+
+
+# The experimental LangChain/LangGraph/LangFlow workflow layer stays available
+# for a later decision, but normal chat must remain a direct Ollama path until
+# it is explicitly enabled. Keeping this opt-in prevents an old LangFlow
+# environment variable or a saved workflow from changing chat behavior by
+# surprise.
+CHAT_WORKFLOWS_ENABLED = _env_flag("JINX_ENABLE_CHAT_WORKFLOWS", default=False)
