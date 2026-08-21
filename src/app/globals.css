@@ -184,11 +184,20 @@ body {
 
 /* Design.md's "44px minimum targets" interaction rule — a deliberate
    accessibility floor kept from the original design system, applied on
-   top of shadcn's own (visually more compact) default button sizing. */
-button,
+   top of shadcn's own (visually more compact) default button sizing.
+
+   RadioGroupItem owns its accessible hit area through its invisible
+   pseudo-element, so its painted control must stay at the component's
+   intended 16px size instead of inheriting the button floor. */
+button:not([data-slot="radio-group-item"]),
 .action-target {
   min-width: var(--control-min-size);
   min-height: var(--control-min-size);
+}
+
+[data-slot="radio-group-item"] {
+  min-width: 1rem;
+  min-height: 1rem;
 }
 
 :where(button, [role="button"])[disabled],
