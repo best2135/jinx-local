@@ -106,19 +106,17 @@ unless a future decision explicitly changes the tap-target policy.
 
 - `/chat` is a conversation workspace: on desktop (`md` and up) the session
   list (new/search/history) lives inside the widened `AppRail`, not as a
-  column inside the page itself — matching the merged nav+history rail seen
-  in Manus/Grok/ChatGPT. `AppRail.tsx` widens from `w-[4.25rem]` (icon-only)
-  to `w-[19rem]` while expanded, showing the route icons as a compact top
-  strip and rendering `ChatClient.tsx`'s session list below them. Expansion
+  column inside the page itself. `AppRail.tsx` widens from `w-[4.25rem]`
+  (icon-only) to `w-[19rem]` while expanded. Its primary route navigation is
+  always the same vertical list on every route; on `/chat`,
+  `ChatClient.tsx`'s session list fills the flexible region below that stable
+  navigation instead of replacing it with a route-specific horizontal icon
+  strip. Expansion
   defaults to on for `/chat` and off elsewhere, but a manual toggle button
   (under the logo, `PanelLeftClose`/`PanelLeftOpen`) lets the user override
   that default on any route; the override is persisted in `localStorage`
   (`jinx:rail-expanded`) and then wins on every route until toggled again.
-  The horizontal icon-strip-plus-portaled-session-list layout only renders
-  when `expanded && isChatRoute` — collapsing the rail while on `/chat` falls
-  through to the same vertical icon-only nav every other collapsed route
-  uses, rather than trying to lay out that strip at 4.25rem width. That
-  session list is owned entirely by `ChatClient.tsx` (all its state/handlers
+  The session list is owned entirely by `ChatClient.tsx` (all its state/handlers
   stay there); it reaches the rail via `ChatRailSlot.tsx`, a small context
   that hands `AppRail` a DOM node to register and `ChatClient` a node to
   `createPortal` its session-list JSX into — AppRail never owns chat-session
@@ -253,19 +251,18 @@ unless a future decision explicitly changes the tap-target policy.
   color/decorative illustration"**: its hero band (`LandingHeader.tsx` +
   `page.tsx`'s hero `<section>`) is deliberately a fixed dark band
   (`bg-neutral-950`, literal white text/border utilities, not semantic
-  tokens) regardless of the app's own light/dark toggle, carrying
-  `ParticleField.tsx` — a small canvas pointer-reactive particle field —
-  as its background, referencing the marketing pages of LM Studio/Gemini the
-  product direction was explicitly modeled on. Below the hero, a framed
+  tokens) regardless of the app's own light/dark toggle. Below the hero, a framed
   "window chrome" preview of the real chat UI (`AppPreviewFrame` in
   `page.tsx`, hand-built from the same tokens/components as the real app —
   not a screenshot, so it never risks leaking real conversation data) mirrors
   LM Studio's screenshot-under-the-fold pattern, then the page reverts to
-  normal theme-aware surfaces for the capability list. This exception is
+  normal theme-aware surfaces for the capability section. The landing hero is
+  intentionally centered and sparse: one filled primary CTA, one quiet text
+  link, a short supporting sentence, and no implementation metadata row. The
+  capability section uses quiet three-column links rather than repeated
+  horizontal separator lines. This exception is
   scoped to `/` only — never reuse `bg-neutral-950`/literal white utilities
-  or `ParticleField` inside any workspace page. `ParticleField` skips its
-  animation loop and renders one static frame under
-  `prefers-reduced-motion: reduce`, per the motion rule below.
+  inside any workspace page.
 
 ## Engineering constraints
 

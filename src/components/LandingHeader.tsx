@@ -1,7 +1,6 @@
 import Link from "next/link";
 
 import { Logomark } from "@/components/Logomark";
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button } from "@/components/ui/button";
 
 const LINKS = [
@@ -40,7 +39,6 @@ export function LandingHeader() {
         </nav>
 
         <div className="ml-auto flex items-center gap-2">
-          <ThemeToggle className="text-white/70 hover:bg-white/10 hover:text-white" />
           <Button asChild size="sm">
             <Link href="/chat">Open Jinx</Link>
           </Button>

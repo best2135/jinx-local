@@ -1043,6 +1043,19 @@ def delete_generation(gen_id: str, user_id: str) -> dict | None:
     return dict(row)
 
 
+def delete_all_generations(user_id: str) -> list[dict]:
+    """Delete every archive row owned by a user and return file metadata for cleanup."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, kind, model, prompt, file_name, created_at, params_json "
+            "FROM generations WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+        if rows:
+            conn.execute("DELETE FROM generations WHERE user_id = ?", (user_id,))
+    return [dict(row) for row in rows]
+
+
 # --- mobile device pairing ----------------------------------------------------
 # A device only ever proves itself with a token whose SHA-256 hash is stored
 # here — the raw token is returned to the client exactly once, at pairing

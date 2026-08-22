@@ -2033,14 +2033,7 @@ async def archive_file(gen_id: str, user_id: str, x_internal_secret: str | None 
     return FileResponse(path, media_type=media_type, filename=generation["file_name"])
 
 
-@app.delete("/archive/{gen_id}")
-async def archive_delete(gen_id: str, user_id: str, x_internal_secret: str | None = Header(default=None)):
-    _require_internal_secret(x_internal_secret)
-
-    generation = await asyncio.to_thread(db.delete_generation, gen_id, user_id)
-    if generation is None:
-        raise HTTPException(status_code=404, detail="unknown generation")
-
+def _remove_archive_file(generation: dict) -> None:
     directory = image_models.IMAGE_DIR if generation["kind"] == "image" else video_models.VIDEO_DIR
     path = directory / generation["file_name"]
     path.unlink(missing_ok=True)
@@ -2055,6 +2048,27 @@ async def archive_delete(gen_id: str, user_id: str, x_internal_secret: str | Non
             inputs_root = (image_models.IMAGE_DIR / "inputs").resolve()
             if source_path.parent == inputs_root:
                 source_path.unlink(missing_ok=True)
+
+
+@app.delete("/archive")
+async def archive_delete_all(user_id: str, x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+
+    generations = await asyncio.to_thread(db.delete_all_generations, user_id)
+    for generation in generations:
+        _remove_archive_file(generation)
+    return {"ok": True, "deleted_count": len(generations)}
+
+
+@app.delete("/archive/{gen_id}")
+async def archive_delete(gen_id: str, user_id: str, x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+
+    generation = await asyncio.to_thread(db.delete_generation, gen_id, user_id)
+    if generation is None:
+        raise HTTPException(status_code=404, detail="unknown generation")
+
+    _remove_archive_file(generation)
     return {"ok": True}
 
 

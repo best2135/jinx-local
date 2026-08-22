@@ -23,7 +23,7 @@ export default async function VideoPage() {
   ]);
 
   return (
-    <div className="app-page mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-4 py-6 sm:px-7 sm:py-7">
+    <div className="app-page mx-auto flex w-full max-w-[1400px] flex-1 flex-col">
       <VideoClient
         models={modelResult.models}
         modelLoadError={modelResult.modelLoadError}

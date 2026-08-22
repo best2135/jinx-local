@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState, ViewTransition } from "react";
+import { useEffect, useState } from "react";
 import { Archive, Code2, Image as ImageIcon, MessageSquare, PanelLeftClose, PanelLeftOpen, Settings, Video } from "lucide-react";
 
 import { useChatRailSlot } from "@/components/ChatRailSlot";
+import { Logomark } from "@/components/Logomark";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
@@ -29,6 +30,7 @@ function readStoredExpanded(): boolean | null {
 }
 
 function isActivePath(pathname: string, href: string) {
+  if (href === "/") return pathname === "/";
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
@@ -54,8 +56,8 @@ function RailLink({
           aria-current={active ? "page" : undefined}
           data-active={active ? "true" : "false"}
           className={cn(
-            "group flex items-center gap-3 rounded-lg text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:translate-y-px",
-            expanded ? "h-10 w-full px-3" : "h-10 w-10 justify-center",
+            "group flex min-h-11 items-center gap-3 rounded-lg text-sidebar-foreground/70 transition-colors duration-150 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+            expanded ? "w-full px-3" : "w-11 justify-center",
             active && "bg-sidebar-accent text-sidebar-accent-foreground",
           )}
         >
@@ -64,6 +66,53 @@ function RailLink({
         </Link>
       </TooltipTrigger>
       {!expanded && <TooltipContent side="right">{label}</TooltipContent>}
+    </Tooltip>
+  );
+}
+
+function HomeRailLink({ expanded }: { expanded: boolean }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Link
+          href="/"
+          aria-label="Jinx AI home"
+          className={cn(
+            "flex min-h-11 items-center gap-3 rounded-lg text-sidebar-foreground transition-colors duration-150 hover:bg-sidebar-accent",
+            expanded ? "min-w-0 flex-1 px-3" : "w-11 justify-center",
+          )}
+        >
+          <span className="grid size-6 shrink-0 place-items-center">
+            <Logomark size={18} />
+          </span>
+          <span className={cn("truncate font-display text-base font-semibold tracking-[-0.02em]", expanded ? "inline" : "sr-only")}>
+            jinx ai
+          </span>
+        </Link>
+      </TooltipTrigger>
+      {!expanded && <TooltipContent side="right">Home</TooltipContent>}
+    </Tooltip>
+  );
+}
+
+function RailToggle({ expanded, onClick }: { expanded: boolean; onClick: () => void }) {
+  const Icon = expanded ? PanelLeftClose : PanelLeftOpen;
+  const label = expanded ? "Collapse navigation" : "Expand navigation";
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          onClick={onClick}
+          aria-label={label}
+          aria-expanded={expanded}
+          className="grid size-11 shrink-0 place-items-center rounded-lg text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+        >
+          <Icon className="size-4" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="right">{label}</TooltipContent>
     </Tooltip>
   );
 }
@@ -108,64 +157,40 @@ export function AppRail() {
       )}
       aria-label="Workspace navigation"
     >
-      <button
-        type="button"
-        onClick={toggleExpanded}
-        aria-label={expanded ? "Collapse navigation" : "Expand navigation"}
-        aria-expanded={expanded}
-        className={cn(
-          "flex shrink-0 items-center gap-2 px-3 py-2 text-xs font-medium text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-          expanded ? "justify-between" : "justify-center",
-        )}
-      >
-        {expanded && <span>Collapse</span>}
-        {expanded ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
-      </button>
+      <div className="flex shrink-0 items-center gap-1 px-2 pt-2">
+        <HomeRailLink expanded={expanded} />
+        {expanded && <RailToggle expanded={expanded} onClick={toggleExpanded} />}
+      </div>
+      {!expanded && (
+        <div className="flex shrink-0 justify-center px-2 pt-1">
+          <RailToggle expanded={expanded} onClick={toggleExpanded} />
+        </div>
+      )}
 
-      <ViewTransition default="none" enter="fade-in" exit="fade-out">
-        {expanded && isChatRoute ? (
-          // The horizontal icon strip is sized for the widened (19rem) rail
-          // only — never render it collapsed, or four 40px icons overflow a
-          // 4.25rem rail. Collapsed-on-/chat instead falls through to the
-          // same vertical icon-only nav every other route uses below.
-          <div key="chat" className="flex min-h-0 flex-1 flex-col">
-            <nav
-              className="flex shrink-0 items-center justify-start gap-1.5 px-2 py-2.5"
-              aria-label="Primary"
-            >
-              {NAV_ITEMS.map(({ href, label, Icon }) => (
-                <RailLink
-                  key={href}
-                  href={href}
-                  label={label}
-                  Icon={Icon}
-                  active={isActivePath(pathname, href)}
-                  expanded={false}
-                />
-              ))}
-            </nav>
-            {/* ChatClient portals its session list (new/search/history) in here on desktop. */}
-            <div ref={(element) => setSlot(element)} className="flex min-h-0 flex-1 flex-col" />
-          </div>
-        ) : (
-          <nav
-            key="icons"
-            className={cn("flex flex-1 flex-col gap-1.5 px-2 py-4", expanded ? "items-stretch" : "items-center")}
-            aria-label="Primary"
-          >
-            {NAV_ITEMS.map(({ href, label, Icon }) => (
-              <RailLink
-                key={href}
-                href={href}
-                label={label}
-                Icon={Icon}
-                active={isActivePath(pathname, href)}
-                expanded={expanded}
-              />
-            ))}
-          </nav>
+      <nav
+        className={cn("flex shrink-0 flex-col gap-1 px-2 py-3", expanded ? "items-stretch" : "items-center")}
+        aria-label="Primary"
+      >
+        {NAV_ITEMS.map(({ href, label, Icon }) => (
+          <RailLink
+            key={href}
+            href={href}
+            label={label}
+            Icon={Icon}
+            active={isActivePath(pathname, href)}
+            expanded={expanded}
+          />
+        ))}
+      </nav>
+
+      <div className="flex min-h-0 flex-1 flex-col">
+        {expanded && isChatRoute && (
+          <div
+            ref={(element) => setSlot(element)}
+            className="flex min-h-0 flex-1 flex-col border-t border-sidebar-border"
+          />
         )}
-      </ViewTransition>
+      </div>
 
       <div
         className={cn(

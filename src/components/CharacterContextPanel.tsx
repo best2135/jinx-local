@@ -84,16 +84,16 @@ export function CharacterContextPanel({
   }
 
   return (
-    <>
+    <div className="pointer-events-none absolute inset-0 z-10 flex justify-end overflow-hidden">
       <button
         type="button"
         aria-label="close context panel"
-        className="absolute inset-0 z-10 cursor-default bg-foreground/10 backdrop-blur-[1px] lg:hidden"
+        className="pointer-events-auto absolute inset-0 cursor-default bg-foreground/10 backdrop-blur-[1px] lg:hidden"
         onClick={onClose}
       />
       <aside
         aria-label="Character context"
-        className="absolute inset-y-0 right-0 z-20 flex w-[min(23rem,calc(100%-0.75rem))] flex-col border-l bg-background shadow-[-16px_0_40px_oklch(0%_0_0_/_0.12)]"
+        className="pointer-events-auto relative z-20 flex h-full max-h-full w-full max-w-[26rem] flex-col overflow-hidden border-l bg-background shadow-[-16px_0_40px_oklch(0%_0_0_/_0.12)] sm:w-[min(26rem,calc(100%-1rem))]"
       >
         <div className="flex items-start justify-between gap-4 border-b px-5 py-4">
           <div className="flex min-w-0 items-center gap-3">
@@ -246,6 +246,6 @@ export function CharacterContextPanel({
           </TabsContent>
         </Tabs>
       </aside>
-    </>
+    </div>
   );
 }

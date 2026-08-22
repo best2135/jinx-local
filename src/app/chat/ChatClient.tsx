@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 
 import { Artifact } from "@/components/chat/Artifact";
-import { ChatHeader } from "@/components/chat/ChatHeader";
+
 import { ChatModelPicker } from "@/components/ChatModelPicker";
 import { ChatSessionItem, type ChatSessionSummary } from "@/components/ChatSessionItem";
 import { CharacterContextPanel } from "@/components/CharacterContextPanel";
@@ -222,7 +222,7 @@ export function ChatClient({
   const [pending, setPending] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [backend, setBackend] = useState<string | null>(null);
+
   const [selectedModel, setSelectedModel] = useState(defaultModel);
   const [workflow, setWorkflow] = useState<ChatWorkflowId>("general");
   const [imageModel, setImageModel] = useState(defaultImageModel);
@@ -557,7 +557,6 @@ export function ChatClient({
     setError(null);
     setModelError(null);
     setSelectedModel(summaryModel || defaultModel);
-    setBackend(null);
     setMessages([]);
     resetImageComposer();
     scrollToStart();
@@ -659,7 +658,6 @@ export function ChatClient({
       resetImageComposer();
       scrollToStart();
       setConversationLoading(false);
-      setBackend(null);
       setSessionsError(null);
       changeSessionSearch("");
       setSessions((prev) =>
@@ -780,7 +778,6 @@ export function ChatClient({
         resetImageComposer();
         scrollToStart();
         setConversationLoading(false);
-        setBackend(null);
         setSelectedModel(defaultModel);
         setModelError(null);
       }
@@ -956,7 +953,7 @@ export function ChatClient({
       const responseTitle = typeof data.title === "string" && data.title ? data.title : null;
       startTransition(() => {
         setMessages((prev) => [...prev, assistantMessage]);
-        setBackend(typeof data.backend === "string" ? data.backend : null);
+
         if (responseModel) {
           setSelectedModel(responseModel);
           setSessions((prev) =>
@@ -1187,17 +1184,12 @@ export function ChatClient({
         {!isDesktopRail && (
           <aside
             aria-labelledby="chat-sessions-heading"
-            className="flex min-h-[12rem] max-h-[30vh] min-w-0 flex-col overflow-hidden rounded-xl border bg-card text-card-foreground ring-1 ring-foreground/10"
+            className="flex min-h-[12rem] max-h-[30vh] min-w-0 flex-col overflow-hidden rounded-xl border bg-card text-card-foreground md:hidden"
           >
             {sessionsPanel}
           </aside>
         )}
         <div className="chat-panel relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <ChatHeader
-          assistantName={safeAssistantName}
-          backend={backend}
-        />
-
         <div
           ref={listRef}
           role="log"

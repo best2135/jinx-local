@@ -1020,7 +1020,12 @@ export function CodeClient() {
         </div>
       ) : (
           <div className="flex min-h-0 flex-1 flex-col">
-          <div className="relative grid min-h-0 flex-1 grid-cols-[minmax(180px,220px)_minmax(0,1fr)] xl:grid-cols-[minmax(180px,220px)_minmax(0,1fr)_minmax(280px,360px)]">
+          <div
+            className={cn(
+              "relative grid min-h-0 flex-1 grid-cols-[minmax(180px,220px)_minmax(0,1fr)]",
+              assistantOpen && "xl:grid-cols-[minmax(180px,220px)_minmax(0,1fr)_minmax(280px,360px)]",
+            )}
+          >
               <aside className="flex min-h-0 flex-col border-r border-border bg-muted/20">
                 <div className="flex min-h-11 items-center gap-2 border-b border-border px-3">
                   <span className="text-xs font-medium text-muted-foreground">Files</span>

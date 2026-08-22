@@ -856,6 +856,14 @@ export async function deleteArchiveItem(genId: string, userId: string): Promise<
   await handleResponse<{ ok: boolean }>(res);
 }
 
+export async function deleteAllArchive(userId: string): Promise<{ deleted_count: number }> {
+  const res = await fetch(`${FASTAPI_URL}/archive?user_id=${encodeURIComponent(userId)}`, {
+    method: "DELETE",
+    headers: { "X-Internal-Secret": API_SHARED_SECRET },
+  });
+  return handleResponse<{ ok: boolean; deleted_count: number }>(res);
+}
+
 export interface AssistantSettings {
   name: string;
   tagline: string;
