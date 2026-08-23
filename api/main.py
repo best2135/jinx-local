@@ -27,6 +27,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api import (
+    character_store,
     chat_store,
     code_assistant,
     db,
@@ -134,6 +135,9 @@ class ChatResponse(BaseModel):
     image_error: str | None = None
     title: str | None = None
     mode: Literal["chat", "image_generate", "image_edit"] = "chat"
+    character_id: str | None = None
+    character_name: str | None = None
+    memory_changed: bool = False
 
 
 class ImageRequest(BaseModel):
@@ -247,6 +251,7 @@ class SessionCreateRequest(BaseModel):
     model: str | None = None
     workflow: str | None = "general"
     internet_enabled: bool | None = None
+    character_id: str | None = None
 
 
 class SessionCreateResponse(BaseModel):
@@ -254,6 +259,9 @@ class SessionCreateResponse(BaseModel):
     model: str
     workflow: str = "general"
     internet_enabled: bool | None = None
+    character_id: str | None = None
+    character_name: str | None = None
+    character_locked: bool = False
 
 
 class SessionInfo(BaseModel):
@@ -265,6 +273,9 @@ class SessionInfo(BaseModel):
     pinned: bool = False
     snippet: str | None = None
     internet_enabled: bool | None = None
+    character_id: str | None = None
+    character_name: str | None = None
+    character_locked: bool = False
 
 
 class SessionUpdateRequest(BaseModel):
@@ -275,6 +286,8 @@ class SessionUpdateRequest(BaseModel):
     workflow: str | None = None
     internet_enabled: bool | None = None
     update_internet: bool = False
+    character_id: str | None = None
+    update_character: bool = False
 
 
 class SessionBranchRequest(BaseModel):
@@ -298,6 +311,9 @@ class MessagesResponse(BaseModel):
     model: str
     workflow: str = "general"
     internet_enabled: bool | None = None
+    character_id: str | None = None
+    character_name: str | None = None
+    character_locked: bool = False
 
 
 class McpServerConfig(BaseModel):
@@ -334,6 +350,7 @@ class SettingsResponse(BaseModel):
     internet_enabled: bool = False
     mcp_servers: list[McpServerConfig] = Field(default_factory=list)
     tool_router_model: str = settings_store.DEFAULT_TOOL_ROUTER_MODEL
+    default_character_id: str | None = None
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -347,6 +364,124 @@ class SettingsUpdateRequest(BaseModel):
     internet_enabled: bool = False
     mcp_servers: list[McpServerConfig] = Field(default_factory=list)
     tool_router_model: str = settings_store.DEFAULT_TOOL_ROUTER_MODEL
+
+
+class CharacterCreateRequest(BaseModel):
+    user_id: str
+    name: str
+    role: str
+    goal: str
+    backstory: str = ""
+    style_instructions: str = ""
+    model_override: str | None = None
+    allow_web_search: bool = False
+    allow_web_fetch: bool = False
+    allowed_mcp_urls: list[str] = Field(default_factory=list)
+
+
+class CharacterUpdateRequest(BaseModel):
+    user_id: str
+    name: str | None = None
+    role: str | None = None
+    goal: str | None = None
+    backstory: str | None = None
+    style_instructions: str | None = None
+    model_override: str | None = None
+    update_model_override: bool = False
+    allow_web_search: bool | None = None
+    allow_web_fetch: bool | None = None
+    allowed_mcp_urls: list[str] | None = None
+
+
+class CharacterInfo(BaseModel):
+    id: str
+    user_id: str
+    name: str
+    role: str
+    goal: str
+    backstory: str
+    style_instructions: str
+    model_override: str | None = None
+    allow_web_search: bool = False
+    allow_web_fetch: bool = False
+    allowed_mcp_urls: list[str] = Field(default_factory=list)
+    import_source: str | None = None
+    archived_at: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class CharacterListResponse(BaseModel):
+    characters: list[CharacterInfo]
+    default_character_id: str | None = None
+
+
+class CharacterArchiveRequest(BaseModel):
+    user_id: str
+
+
+class CharacterDefaultRequest(BaseModel):
+    user_id: str
+    character_id: str | None = None
+
+
+class CharacterDefaultResponse(BaseModel):
+    character_id: str | None = None
+
+
+class CharacterNoteRequest(BaseModel):
+    user_id: str
+    type: Literal["memory", "lore"]
+    title: str = ""
+    keywords: str = ""
+    content: str
+
+
+class CharacterNoteUpdateRequest(BaseModel):
+    user_id: str
+    title: str = ""
+    keywords: str = ""
+    content: str
+
+
+class CharacterNoteInfo(BaseModel):
+    id: str
+    character_id: str
+    type: Literal["memory", "lore"]
+    title: str
+    keywords: str
+    content: str
+    normalized_hash: str
+    source_session_id: str | None = None
+    auto_generated: bool = False
+    created_at: str
+    updated_at: str
+
+
+class CharacterNotesResponse(BaseModel):
+    notes: list[CharacterNoteInfo]
+
+
+class BrowserContextLore(BaseModel):
+    id: str = ""
+    title: str = ""
+    keywords: str = ""
+    content: str = ""
+
+
+class CharacterImportRequest(BaseModel):
+    user_id: str
+    assistant_name: str = "Jinx"
+    persona: str = ""
+    memories: list[str] = Field(default_factory=list)
+    lore: list[BrowserContextLore] = Field(default_factory=list)
+    active_session_id: str | None = None
+
+
+class CharacterImportResponse(BaseModel):
+    character: CharacterInfo
+    created: bool
+    attached: bool
 
 
 class WorkspaceConfigResponse(BaseModel):
@@ -1459,6 +1594,222 @@ async def chat_model_status(tag: str, x_internal_secret: str | None = Header(def
     return ChatModelStatusResponse(installed=installed)
 
 
+async def _canonical_character_model(value: str | None) -> str | None:
+    candidate = (value or "").strip()
+    return await _resolve_installed_chat_model(candidate) if candidate else None
+
+
+@app.get("/characters", response_model=CharacterListResponse)
+async def list_characters(
+    user_id: str,
+    include_archived: bool = False,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    characters, default_character_id = await asyncio.gather(
+        character_store.list_characters(user_id, include_archived),
+        settings_store.get_default_character_id(),
+    )
+    return CharacterListResponse(
+        characters=[CharacterInfo(**character) for character in characters],
+        default_character_id=default_character_id,
+    )
+
+
+@app.post("/characters", response_model=CharacterInfo)
+async def create_character(
+    req: CharacterCreateRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    values = req.model_dump(exclude={"user_id"})
+    values["model_override"] = await _canonical_character_model(req.model_override)
+    try:
+        character = await character_store.create_character(req.user_id, values)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return CharacterInfo(**character)
+
+
+@app.get("/characters/default", response_model=CharacterDefaultResponse)
+async def get_default_character(
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    character_id = await settings_store.get_default_character_id()
+    if character_id:
+        character = await character_store.get_character(character_id, user_id)
+        if character is None or character["archived_at"] is not None:
+            await settings_store.set_default_character_id(None)
+            character_id = None
+    return CharacterDefaultResponse(character_id=character_id)
+
+
+@app.put("/characters/default", response_model=CharacterDefaultResponse)
+async def update_default_character(
+    req: CharacterDefaultRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    if req.character_id is not None:
+        character = await character_store.get_character(req.character_id, req.user_id)
+        if character is None or character["archived_at"] is not None:
+            raise HTTPException(status_code=404, detail="unknown active character")
+    await settings_store.set_default_character_id(req.character_id)
+    return CharacterDefaultResponse(character_id=req.character_id)
+
+
+@app.post("/characters/import-context", response_model=CharacterImportResponse)
+async def import_character_context(
+    req: CharacterImportRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        result = await character_store.import_browser_context(
+            req.user_id,
+            assistant_name=req.assistant_name,
+            persona=req.persona,
+            memories=req.memories,
+            lore=[item.model_dump() for item in req.lore],
+            active_session_id=req.active_session_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return CharacterImportResponse(
+        character=CharacterInfo(**result["character"]),
+        created=result["created"],
+        attached=result["attached"],
+    )
+
+
+@app.get("/characters/{character_id}", response_model=CharacterInfo)
+async def get_character(
+    character_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    character = await character_store.get_character(character_id, user_id)
+    if character is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterInfo(**character)
+
+
+@app.patch("/characters/{character_id}", response_model=CharacterInfo)
+async def update_character(
+    character_id: str,
+    req: CharacterUpdateRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    raw = req.model_dump(exclude_unset=True, exclude={"user_id", "update_model_override"})
+    values = {key: value for key, value in raw.items() if value is not None}
+    if req.update_model_override:
+        values["model_override"] = await _canonical_character_model(req.model_override)
+    elif "model_override" in values:
+        values.pop("model_override")
+    if not values:
+        raise HTTPException(status_code=400, detail="at least one character field is required")
+    try:
+        character = await character_store.update_character(character_id, req.user_id, values)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if character is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterInfo(**character)
+
+
+@app.post("/characters/{character_id}/archive", response_model=CharacterInfo)
+async def archive_character(
+    character_id: str,
+    req: CharacterArchiveRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    character = await character_store.set_archived(character_id, req.user_id, True)
+    if character is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterInfo(**character)
+
+
+@app.post("/characters/{character_id}/restore", response_model=CharacterInfo)
+async def restore_character(
+    character_id: str,
+    req: CharacterArchiveRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    character = await character_store.set_archived(character_id, req.user_id, False)
+    if character is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterInfo(**character)
+
+
+@app.get("/characters/{character_id}/notes", response_model=CharacterNotesResponse)
+async def list_character_notes(
+    character_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    notes = await character_store.list_notes(character_id, user_id)
+    if notes is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterNotesResponse(notes=[CharacterNoteInfo(**note) for note in notes])
+
+
+@app.post("/characters/{character_id}/notes", response_model=CharacterNoteInfo)
+async def create_character_note(
+    character_id: str,
+    req: CharacterNoteRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        note = await character_store.create_note(
+            character_id, req.user_id, req.model_dump(exclude={"user_id"})
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if note is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterNoteInfo(**note)
+
+
+@app.patch("/characters/{character_id}/notes/{note_id}", response_model=CharacterNoteInfo)
+async def update_character_note(
+    character_id: str,
+    note_id: str,
+    req: CharacterNoteUpdateRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        note = await character_store.update_note(
+            character_id, note_id, req.user_id, req.model_dump(exclude={"user_id"})
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if note is None:
+        raise HTTPException(status_code=404, detail="unknown character note")
+    return CharacterNoteInfo(**note)
+
+
+@app.delete("/characters/{character_id}/notes/{note_id}")
+async def delete_character_note(
+    character_id: str,
+    note_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    if not await character_store.delete_note(character_id, note_id, user_id):
+        raise HTTPException(status_code=404, detail="unknown character note")
+    return {"ok": True}
+
+
 @app.post("/chat/sessions", response_model=SessionCreateResponse)
 async def create_chat_session(req: SessionCreateRequest, x_internal_secret: str | None = Header(default=None)):
     _require_internal_secret(x_internal_secret)
@@ -1467,16 +1818,26 @@ async def create_chat_session(req: SessionCreateRequest, x_internal_secret: str 
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     default_model = await settings_store.get_chat_model()
+    character = None
+    if req.character_id is not None:
+        character = await character_store.get_character(req.character_id, req.user_id)
+        if character is None or character["archived_at"] is not None:
+            raise HTTPException(status_code=404, detail="unknown active character")
     model = await _resolve_installed_chat_model(req.model) if req.model is not None else None
     if model is None and req.model is None:
         model = await _route_workflow_model(workflow, default_model)
-    session_id = await chat_store.create_session(req.user_id, model, workflow, req.internet_enabled)
+    session_id = await chat_store.create_session(
+        req.user_id, model, workflow, req.internet_enabled, req.character_id
+    )
     effective_model = model or default_model
     return SessionCreateResponse(
         session_id=session_id,
         model=effective_model,
         workflow=workflow,
         internet_enabled=req.internet_enabled,
+        character_id=req.character_id,
+        character_name=character["name"] if character else None,
+        character_locked=False,
     )
 
 
@@ -1512,6 +1873,9 @@ async def get_chat_session_messages(
         model=session["model"],
         workflow=session.get("workflow") or "general",
         internet_enabled=session.get("internet_enabled"),
+        character_id=session.get("character_id"),
+        character_name=session.get("character_name"),
+        character_locked=session.get("character_locked", False),
     )
 
 
@@ -1533,8 +1897,30 @@ async def update_chat_session(
         and req.pinned is None
         and req.workflow is None
         and not req.update_internet
+        and not req.update_character
     ):
         raise HTTPException(status_code=400, detail="at least one session field is required")
+
+    if req.update_character:
+        if any(
+            value is not None
+            for value in (req.model, req.title, req.pinned, req.workflow)
+        ) or req.update_internet:
+            raise HTTPException(
+                status_code=400,
+                detail="character assignment must be updated separately",
+            )
+        status = await chat_store.update_session_character(
+            session_id, req.user_id, req.character_id
+        )
+        if status == "locked":
+            raise HTTPException(status_code=409, detail="character is locked after the first message")
+        if status in {"unknown", "character_unknown"}:
+            raise HTTPException(status_code=404, detail="unknown active character or session")
+        updated_session = await chat_store.get_session(session_id, req.user_id, default_model)
+        if updated_session is None:
+            raise HTTPException(status_code=404, detail="unknown session")
+        return SessionInfo(**updated_session)
 
     workflow = None
     if req.workflow is not None:

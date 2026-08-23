@@ -212,6 +212,9 @@ export interface ChatSession {
   pinned: boolean;
   snippet?: string | null;
   internet_enabled?: boolean | null;
+  character_id?: string | null;
+  character_name?: string | null;
+  character_locked?: boolean;
 }
 
 export function listChatSessions(userId: string, query?: string): Promise<{ sessions: ChatSession[] }> {
@@ -225,12 +228,22 @@ export function createChatSession(
   model?: string,
   workflow?: string,
   internetEnabled?: boolean,
-): Promise<{ session_id: string; model: string; workflow: string; internet_enabled?: boolean | null }> {
-  return callBackend<{ session_id: string; model: string; workflow: string; internet_enabled?: boolean | null }>("/chat/sessions", {
+  characterId?: string,
+): Promise<{
+  session_id: string;
+  model: string;
+  workflow: string;
+  internet_enabled?: boolean | null;
+  character_id?: string | null;
+  character_name?: string | null;
+  character_locked?: boolean;
+}> {
+  return callBackend("/chat/sessions", {
     user_id: userId,
     ...(model ? { model } : {}),
     ...(workflow ? { workflow } : {}),
     ...(internetEnabled !== undefined ? { internet_enabled: internetEnabled } : {}),
+    ...(characterId ? { character_id: characterId } : {}),
   });
 }
 
@@ -244,8 +257,16 @@ export interface ChatMessage {
 export function getSessionMessages(
   sessionId: string,
   userId: string,
-): Promise<{ messages: ChatMessage[]; model: string; workflow?: string; internet_enabled?: boolean | null }> {
-  return callBackendGet<{ messages: ChatMessage[]; model: string; workflow?: string; internet_enabled?: boolean | null }>(
+): Promise<{
+  messages: ChatMessage[];
+  model: string;
+  workflow?: string;
+  internet_enabled?: boolean | null;
+  character_id?: string | null;
+  character_name?: string | null;
+  character_locked?: boolean;
+}> {
+  return callBackendGet(
     `/chat/sessions/${sessionId}/messages?user_id=${encodeURIComponent(userId)}`,
   );
 }
@@ -257,6 +278,8 @@ export interface ChatSessionUpdate {
   workflow?: string;
   internet_enabled?: boolean | null;
   update_internet?: boolean;
+  character_id?: string | null;
+  update_character?: boolean;
 }
 
 export function updateChatSession(
@@ -881,12 +904,152 @@ export interface AssistantSettings {
   internet_enabled: boolean;
   mcp_servers: McpServerConfig[];
   tool_router_model: string;
+  default_character_id: string | null;
 }
 
 export interface McpServerConfig {
   name: string;
   url: string;
   enabled: boolean;
+}
+
+export interface CharacterInfo {
+  id: string;
+  user_id: string;
+  name: string;
+  role: string;
+  goal: string;
+  backstory: string;
+  style_instructions: string;
+  model_override: string | null;
+  allow_web_search: boolean;
+  allow_web_fetch: boolean;
+  allowed_mcp_urls: string[];
+  import_source: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CharacterInput {
+  name: string;
+  role: string;
+  goal: string;
+  backstory?: string;
+  style_instructions?: string;
+  model_override?: string | null;
+  allow_web_search?: boolean;
+  allow_web_fetch?: boolean;
+  allowed_mcp_urls?: string[];
+}
+
+export interface CharacterNote {
+  id: string;
+  character_id: string;
+  type: "memory" | "lore";
+  title: string;
+  keywords: string;
+  content: string;
+  normalized_hash: string;
+  source_session_id: string | null;
+  auto_generated: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export function listCharacters(
+  userId: string,
+  includeArchived = false,
+): Promise<{ characters: CharacterInfo[]; default_character_id: string | null }> {
+  const params = new URLSearchParams({ user_id: userId });
+  if (includeArchived) params.set("include_archived", "true");
+  return callBackendGet(`/characters?${params.toString()}`);
+}
+
+export function createCharacter(userId: string, input: CharacterInput): Promise<CharacterInfo> {
+  return callBackend("/characters", { user_id: userId, ...input });
+}
+
+export function updateCharacter(
+  characterId: string,
+  userId: string,
+  input: Partial<CharacterInput>,
+): Promise<CharacterInfo> {
+  return callBackendPatch(`/characters/${encodeURIComponent(characterId)}`, {
+    user_id: userId,
+    ...input,
+    ...(Object.prototype.hasOwnProperty.call(input, "model_override")
+      ? { update_model_override: true }
+      : {}),
+  });
+}
+
+export function setCharacterArchived(
+  characterId: string,
+  userId: string,
+  archived: boolean,
+): Promise<CharacterInfo> {
+  return callBackend(`/characters/${encodeURIComponent(characterId)}/${archived ? "archive" : "restore"}`, {
+    user_id: userId,
+  });
+}
+
+export function setDefaultCharacter(userId: string, characterId: string | null) {
+  return callBackendPut<{ character_id: string | null }>("/characters/default", {
+    user_id: userId,
+    character_id: characterId,
+  });
+}
+
+export function listCharacterNotes(characterId: string, userId: string) {
+  return callBackendGet<{ notes: CharacterNote[] }>(
+    `/characters/${encodeURIComponent(characterId)}/notes?user_id=${encodeURIComponent(userId)}`,
+  );
+}
+
+export function createCharacterNote(
+  characterId: string,
+  userId: string,
+  input: Pick<CharacterNote, "type" | "title" | "keywords" | "content">,
+) {
+  return callBackend<CharacterNote>(`/characters/${encodeURIComponent(characterId)}/notes`, {
+    user_id: userId,
+    ...input,
+  });
+}
+
+export function updateCharacterNote(
+  characterId: string,
+  noteId: string,
+  userId: string,
+  input: Pick<CharacterNote, "title" | "keywords" | "content">,
+) {
+  return callBackendPatch<CharacterNote>(
+    `/characters/${encodeURIComponent(characterId)}/notes/${encodeURIComponent(noteId)}`,
+    { user_id: userId, ...input },
+  );
+}
+
+export function deleteCharacterNote(characterId: string, noteId: string, userId: string) {
+  return callBackendDelete<{ ok: boolean }>(
+    `/characters/${encodeURIComponent(characterId)}/notes/${encodeURIComponent(noteId)}?user_id=${encodeURIComponent(userId)}`,
+  );
+}
+
+export function importBrowserCharacterContext(
+  userId: string,
+  input: {
+    assistant_name: string;
+    persona: string;
+    memories: string[];
+    lore: Array<{ id: string; title: string; keywords: string; content: string }>;
+    active_session_id?: string;
+  },
+) {
+  return callBackend<{ character: CharacterInfo; created: boolean; attached: boolean }>(
+    "/characters/import-context",
+    { user_id: userId, ...input },
+  );
 }
 
 export function getAssistantSettings(): Promise<AssistantSettings> {

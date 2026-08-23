@@ -12,8 +12,11 @@ async def create_session(
     model: str | None = None,
     workflow: str = "general",
     internet_enabled: bool | None = None,
+    character_id: str | None = None,
 ) -> str:
-    return await asyncio.to_thread(db.create_session, user_id, model, workflow, internet_enabled)
+    return await asyncio.to_thread(
+        db.create_session, user_id, model, workflow, internet_enabled, character_id
+    )
 
 
 async def list_sessions(
@@ -30,6 +33,14 @@ async def get_session(session_id: str, user_id: str, fallback_model: str | None 
 
 async def update_session_model(session_id: str, user_id: str, model: str) -> bool:
     return await asyncio.to_thread(db.update_session_model, session_id, user_id, model)
+
+
+async def update_session_character(
+    session_id: str, user_id: str, character_id: str | None
+) -> str:
+    return await asyncio.to_thread(
+        db.update_session_character, session_id, user_id, character_id
+    )
 
 
 async def update_session_metadata(

@@ -30,6 +30,7 @@ export async function POST(request: Request) {
     model?: unknown;
     workflow?: unknown;
     internetEnabled?: unknown;
+    characterId?: unknown;
   };
   if (body.model !== undefined && typeof body.model !== "string") {
     return NextResponse.json({ error: "model must be a string" }, { status: 400 });
@@ -39,6 +40,9 @@ export async function POST(request: Request) {
   }
   if (body.internetEnabled !== undefined && typeof body.internetEnabled !== "boolean") {
     return NextResponse.json({ error: "internetEnabled must be a boolean" }, { status: 400 });
+  }
+  if (body.characterId !== undefined && typeof body.characterId !== "string") {
+    return NextResponse.json({ error: "characterId must be a string" }, { status: 400 });
   }
 
   const model = typeof body.model === "string" ? body.model.trim() : undefined;
@@ -53,6 +57,7 @@ export async function POST(request: Request) {
       model || undefined,
       workflow || undefined,
       typeof body.internetEnabled === "boolean" ? body.internetEnabled : undefined,
+      typeof body.characterId === "string" ? body.characterId : undefined,
     );
     return NextResponse.json(result);
   } catch (err) {
