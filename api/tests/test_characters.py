@@ -248,7 +248,7 @@ class CharacterPersistenceTests(unittest.TestCase):
             db.get_session(historical_session_id, "local-user")["character_id"]
         )
 
-    def test_migration_10_upgrades_an_existing_database_without_losing_sessions(self):
+    def test_character_migrations_upgrade_an_existing_database_without_losing_sessions(self):
         db._DB_FILE.unlink()
         with db._connect() as conn:
             conn.executescript(db._SCHEMA)
@@ -273,6 +273,9 @@ class CharacterPersistenceTests(unittest.TestCase):
             columns = {
                 row["name"] for row in conn.execute("PRAGMA table_info(chat_sessions)")
             }
+            character_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(characters)")
+            }
             versions = [
                 row["version"]
                 for row in conn.execute(
@@ -280,7 +283,8 @@ class CharacterPersistenceTests(unittest.TestCase):
                 )
             ]
         self.assertIn("character_id", columns)
-        self.assertEqual(versions, list(range(1, 11)))
+        self.assertIn("avatar_updated_at", character_columns)
+        self.assertEqual(versions, list(range(1, 12)))
         self.assertEqual(
             db.get_session("legacy-session", "local-user")["title"], "Legacy"
         )

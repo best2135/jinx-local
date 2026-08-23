@@ -333,6 +333,12 @@ def _migration_character_agents(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_character_avatars(conn: sqlite3.Connection) -> None:
+    # Avatar files live beside the SQLite database in api/data. The timestamp
+    # is both the presence marker and a cache-busting version for web clients.
+    _add_column_if_missing(conn, "characters", "avatar_updated_at", "TEXT")
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
@@ -344,6 +350,7 @@ _MIGRATIONS = (
     (8, _migration_workspace_index),
     (9, _migration_chat_internet_access),
     (10, _migration_character_agents),
+    (11, _migration_character_avatars),
 )
 
 
@@ -871,6 +878,23 @@ def update_character(character_id: str, user_id: str, fields: dict[str, object])
         cursor = conn.execute(
             f"UPDATE characters SET {assignments}, updated_at = ? WHERE id = ? AND user_id = ?",
             (*fields.values(), _now(), character_id, user_id),
+        )
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute("SELECT * FROM characters WHERE id = ?", (character_id,)).fetchone()
+    return _character_dict(row)
+
+
+def set_character_avatar_updated_at(
+    character_id: str,
+    user_id: str,
+    avatar_updated_at: str | None,
+) -> dict | None:
+    with _connect() as conn:
+        cursor = conn.execute(
+            "UPDATE characters SET avatar_updated_at = ?, updated_at = ? "
+            "WHERE id = ? AND user_id = ?",
+            (avatar_updated_at, _now(), character_id, user_id),
         )
         if cursor.rowcount == 0:
             return None

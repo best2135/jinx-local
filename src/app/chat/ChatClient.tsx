@@ -46,8 +46,10 @@ import {
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { characterAvatarUrl } from "@/lib/character-avatar";
 import { useMediaQuery } from "@/lib/use-media-query";
 import type { CharacterInfo, ChatAttachment, ModelInfo } from "@/lib/api";
 import { consumeChatImageDraft, loadChatContext, loadVisualPreference, saveVisualPreference } from "@/lib/chat-storage";
@@ -89,6 +91,27 @@ interface SessionMessage {
   message: string;
   created_at: string;
   attachment?: unknown;
+}
+
+function CharacterAvatar({
+  characterId,
+  name,
+  updatedAt,
+  className,
+}: {
+  characterId: string;
+  name: string;
+  updatedAt?: string | null;
+  className?: string;
+}) {
+  return (
+    <Avatar className={className}>
+      {updatedAt !== null && (
+        <AvatarImage src={characterAvatarUrl(characterId, updatedAt)} alt={`${name} profile picture`} />
+      )}
+      <AvatarFallback>{name.trim().slice(0, 1).toUpperCase() || <Bot className="size-3.5" />}</AvatarFallback>
+    </Avatar>
+  );
 }
 
 function timestamp(iso?: string) {
@@ -1330,6 +1353,66 @@ export function ChatClient({
     }
   }
 
+  async function generateCurrentScene() {
+    const sessionId = activeSessionRef.current;
+    if (
+      !sessionId ||
+      !visualsEnabled ||
+      !imageModel ||
+      messages.length === 0 ||
+      pending ||
+      conversationLoading ||
+      creatingSession ||
+      deletingSessionId !== null ||
+      branchingMessageIndex !== null ||
+      sendInFlightRef.current
+    ) {
+      return;
+    }
+
+    sendInFlightRef.current = true;
+    setError(null);
+    autoFollowRef.current = true;
+    setPending(true);
+    setActivityStatus("Rendering the current scene locally…");
+    resetStreamingReply();
+    try {
+      const response = await fetch("/api/chat/scene", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId, imageModel }),
+      });
+      const data = await readJson(response);
+      if (!response.ok) {
+        throw new Error(responseError(data, "the local image model could not render this scene"));
+      }
+      const attachment =
+        data.image && typeof data.image === "object"
+          ? parseImageAttachment({ kind: "image", ...(data.image as Record<string, unknown>) })
+          : undefined;
+      if (!attachment) throw new Error("the scene finished without an image");
+      if (activeSessionRef.current !== sessionId) return;
+
+      const assistantMessage: Message = {
+        id: nextId(),
+        role: "assistant",
+        text: typeof data.reply === "string" ? data.reply : "",
+        time: timestamp(),
+        attachment,
+      };
+      startTransition(() => {
+        setMessages((current) => [...current, assistantMessage]);
+      });
+      void refreshSessions();
+    } catch (sceneError) {
+      setError(sceneError instanceof Error ? sceneError.message : "the local image model could not render this scene");
+    } finally {
+      sendInFlightRef.current = false;
+      setPending(false);
+      setActivityStatus(null);
+    }
+  }
+
   async function changeSelectedModel(nextModel: string) {
     if (
       !nextModel ||
@@ -1409,6 +1492,7 @@ export function ChatClient({
           : null;
   const safeAssistantName = (typeof assistantName === "string" ? assistantName.trim() : "") || "Jinx";
   const activeAssistantName = selectedCharacterName || safeAssistantName;
+  const selectedCharacter = characters.find((character) => character.id === selectedCharacterId) ?? null;
   const characterPickerLocked =
     characterLocked || pending || conversationLoading || creatingSession || characterUpdatePending;
   const selectedCharacterMissing = Boolean(
@@ -1578,9 +1662,18 @@ export function ChatClient({
 
           {messages.length === 0 && !pending && !sessionsLoading && !conversationLoading && !sessionsError && !error && (
             <div className="flex min-h-full flex-col items-center justify-center gap-5 px-6 py-10 text-center">
-              <span className="grid h-16 w-16 place-items-center rounded-3xl bg-primary text-primary-foreground shadow-[0_10px_30px_oklch(0%_0_0_/_0.12)]">
-                <Logomark size={29} />
-              </span>
+              {selectedCharacterId ? (
+                <CharacterAvatar
+                  characterId={selectedCharacterId}
+                  name={activeAssistantName}
+                  updatedAt={selectedCharacter?.avatar_updated_at}
+                  className="size-16"
+                />
+              ) : (
+                <span className="grid h-16 w-16 place-items-center rounded-3xl bg-primary text-primary-foreground shadow-[0_10px_30px_oklch(0%_0_0_/_0.12)]">
+                  <Logomark size={29} />
+                </span>
+              )}
               <h3 className="font-display text-2xl font-semibold tracking-[-0.045em] sm:text-3xl">What’s on your mind?</h3>
             </div>
           )}
@@ -1589,9 +1682,18 @@ export function ChatClient({
             <ViewTransition key={m.id} enter="fade-in" default="none">
               <div className={m.role === "user" ? "group flex justify-end" : "group flex items-start gap-2.5"}>
                 {m.role === "assistant" && (
-                  <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
-                    <Logomark size={15} />
-                  </span>
+                  selectedCharacterId ? (
+                    <CharacterAvatar
+                      characterId={selectedCharacterId}
+                      name={activeAssistantName}
+                      updatedAt={selectedCharacter?.avatar_updated_at}
+                      className="mt-0.5 size-8"
+                    />
+                  ) : (
+                    <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
+                      <Logomark size={15} />
+                    </span>
+                  )
                 )}
                 <div className="max-w-[42rem] space-y-1.5">
                   <span className="block font-mono text-xs text-muted-foreground">
@@ -1662,9 +1764,18 @@ export function ChatClient({
 
           {pending && (
             <div className="flex items-start gap-2.5">
-              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
-                <Logomark size={15} />
-              </span>
+              {selectedCharacterId ? (
+                <CharacterAvatar
+                  characterId={selectedCharacterId}
+                  name={activeAssistantName}
+                  updatedAt={selectedCharacter?.avatar_updated_at}
+                  className="size-8"
+                />
+              ) : (
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
+                  <Logomark size={15} />
+                </span>
+              )}
               <div className="max-w-[42rem] space-y-1.5">
                 <span className="block font-mono text-xs text-muted-foreground">{activeAssistantName}</span>
                 {streamingReply ? (
@@ -1725,7 +1836,12 @@ export function ChatClient({
             <div className="flex min-w-0 flex-wrap items-center gap-2 px-1 pt-0.5">
               {selectedCharacterId && (
                 <Badge variant="secondary" className="h-7 gap-1.5 rounded-md px-2.5">
-                  <Bot className="size-3.5" />
+                  <CharacterAvatar
+                    characterId={selectedCharacterId}
+                    name={activeAssistantName}
+                    updatedAt={selectedCharacter?.avatar_updated_at}
+                    className="size-4"
+                  />
                   {selectedCharacterName ?? "Archived character"}
                   {characterLocked && <span className="font-mono text-[10px] text-muted-foreground">locked</span>}
                 </Badge>
@@ -1833,6 +1949,12 @@ export function ChatClient({
                         <DropdownMenuRadioItem value="__none__" disabled={characterPickerLocked}>No character</DropdownMenuRadioItem>
                         {characters.map((character) => (
                           <DropdownMenuRadioItem key={character.id} value={character.id} disabled={characterPickerLocked}>
+                            <CharacterAvatar
+                              characterId={character.id}
+                              name={character.name}
+                              updatedAt={character.avatar_updated_at}
+                              className="size-5"
+                            />
                             {character.name}
                           </DropdownMenuRadioItem>
                         ))}
@@ -1898,6 +2020,35 @@ export function ChatClient({
                     compact
                   />
                 </div>
+              )}
+              {visualsEnabled && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  disabled={
+                    !activeSessionId ||
+                    messages.length === 0 ||
+                    pending ||
+                    conversationLoading ||
+                    creatingSession ||
+                    deletingSessionId !== null ||
+                    branchingMessageIndex !== null ||
+                    Boolean(imageModelsError) ||
+                    !selectedImageModelInstalled
+                  }
+                  onClick={() => void generateCurrentScene()}
+                  title={
+                    !activeSessionId || messages.length === 0
+                      ? "Start the roleplay before generating its current scene."
+                      : "Generate an image from the current conversation without sending a prompt."
+                  }
+                >
+                  <WandSparkles />
+                  <span className="hidden sm:inline">Generate scene</span>
+                  <span className="sr-only sm:hidden">Generate scene</span>
+                </Button>
               )}
             </div>
             <div className="flex min-w-0 items-center gap-1.5">

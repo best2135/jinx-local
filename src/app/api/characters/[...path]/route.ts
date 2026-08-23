@@ -2,11 +2,14 @@ import { NextResponse } from "next/server";
 
 import {
   createCharacterNote,
+  deleteCharacterAvatar,
   deleteCharacterNote,
+  fetchCharacterAvatar,
   importBrowserCharacterContext,
   listCharacterNotes,
   setCharacterArchived,
   setDefaultCharacter,
+  updateCharacterAvatar,
   updateCharacter,
   updateCharacterNote,
   type CharacterInput,
@@ -26,8 +29,26 @@ export async function GET(request: Request, context: RouteContext) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
   const path = (await context.params).path;
-  if (path.length !== 2 || path[1] !== "notes") return badRoute();
   try {
+    if (path.length === 2 && path[1] === "avatar") {
+      const upstream = await fetchCharacterAvatar(path[0], LOCAL_USER_ID);
+      if (!upstream.ok || !upstream.body) {
+        const detail = await upstream.json().catch(() => ({ detail: "profile picture not found" }));
+        return NextResponse.json(
+          { error: detail.detail ?? "profile picture not found" },
+          { status: upstream.status || 502 },
+        );
+      }
+      const headers = new Headers({
+        "Content-Type": upstream.headers.get("content-type") ?? "image/webp",
+        "Content-Disposition": upstream.headers.get("content-disposition") ?? "inline",
+        "Cache-Control": upstream.headers.get("cache-control") ?? "private, max-age=3600",
+      });
+      const contentLength = upstream.headers.get("content-length");
+      if (contentLength) headers.set("Content-Length", contentLength);
+      return new Response(upstream.body, { status: upstream.status, headers });
+    }
+    if (path.length !== 2 || path[1] !== "notes") return badRoute();
     return NextResponse.json(await listCharacterNotes(path[0], LOCAL_USER_ID));
   } catch (error) {
     return backendErrorResponse(error, "character service is unavailable");
@@ -91,6 +112,24 @@ export async function PUT(request: Request, context: RouteContext) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
   const path = (await context.params).path;
+  if (path.length === 2 && path[1] === "avatar") {
+    const length = Number(request.headers.get("content-length") ?? "0");
+    if (Number.isFinite(length) && length > 5 * 1024 * 1024) {
+      return NextResponse.json({ error: "profile picture must be 5 MB or smaller" }, { status: 413 });
+    }
+    const contentType = request.headers.get("content-type") ?? "";
+    const data = await request.arrayBuffer();
+    if (data.byteLength > 5 * 1024 * 1024) {
+      return NextResponse.json({ error: "profile picture must be 5 MB or smaller" }, { status: 413 });
+    }
+    try {
+      return NextResponse.json(
+        await updateCharacterAvatar(path[0], LOCAL_USER_ID, data, contentType),
+      );
+    } catch (error) {
+      return backendErrorResponse(error, "character service is unavailable");
+    }
+  }
   if (path.length !== 1 || path[0] !== "default") return badRoute();
   const body = (await request.json().catch(() => ({}))) as { characterId?: unknown };
   if (body.characterId !== null && body.characterId !== undefined && typeof body.characterId !== "string") {
@@ -137,8 +176,11 @@ export async function DELETE(request: Request, context: RouteContext) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
   const path = (await context.params).path;
-  if (path.length !== 3 || path[1] !== "notes") return badRoute();
   try {
+    if (path.length === 2 && path[1] === "avatar") {
+      return NextResponse.json(await deleteCharacterAvatar(path[0], LOCAL_USER_ID));
+    }
+    if (path.length !== 3 || path[1] !== "notes") return badRoute();
     return NextResponse.json(await deleteCharacterNote(path[0], path[2], LOCAL_USER_ID));
   } catch (error) {
     return backendErrorResponse(error, "character service is unavailable");

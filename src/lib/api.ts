@@ -166,6 +166,18 @@ export function sendChatMessage(
   });
 }
 
+export function generateChatScene(
+  userId: string,
+  sessionId: string,
+  imageModel?: string,
+): Promise<ChatReply> {
+  return callBackend<ChatReply>("/chat/scene", {
+    user_id: userId,
+    session_id: sessionId,
+    ...(imageModel ? { image_model: imageModel } : {}),
+  });
+}
+
 /**
  * SSE variant of sendChatMessage — the caller (a Route Handler) streams the
  * raw response body straight through rather than buffering it, the same
@@ -929,6 +941,7 @@ export interface CharacterInfo {
   allow_web_fetch: boolean;
   allowed_mcp_urls: string[];
   import_source: string | null;
+  avatar_updated_at: string | null;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
@@ -1037,6 +1050,50 @@ export function deleteCharacterNote(characterId: string, noteId: string, userId:
   return callBackendDelete<{ ok: boolean }>(
     `/characters/${encodeURIComponent(characterId)}/notes/${encodeURIComponent(noteId)}?user_id=${encodeURIComponent(userId)}`,
   );
+}
+
+export function fetchCharacterAvatar(characterId: string, userId: string): Promise<Response> {
+  const params = new URLSearchParams({ user_id: userId });
+  return fetch(
+    `${FASTAPI_URL}/characters/${encodeURIComponent(characterId)}/avatar?${params.toString()}`,
+    { headers: { "X-Internal-Secret": API_SHARED_SECRET } },
+  );
+}
+
+export async function updateCharacterAvatar(
+  characterId: string,
+  userId: string,
+  data: ArrayBuffer,
+  contentType: string,
+): Promise<CharacterInfo> {
+  const params = new URLSearchParams({ user_id: userId });
+  const response = await fetch(
+    `${FASTAPI_URL}/characters/${encodeURIComponent(characterId)}/avatar?${params.toString()}`,
+    {
+      method: "PUT",
+      headers: {
+        "Content-Type": contentType,
+        "X-Internal-Secret": API_SHARED_SECRET,
+      },
+      body: data,
+    },
+  );
+  return handleResponse<CharacterInfo>(response);
+}
+
+export async function deleteCharacterAvatar(
+  characterId: string,
+  userId: string,
+): Promise<CharacterInfo> {
+  const params = new URLSearchParams({ user_id: userId });
+  const response = await fetch(
+    `${FASTAPI_URL}/characters/${encodeURIComponent(characterId)}/avatar?${params.toString()}`,
+    {
+      method: "DELETE",
+      headers: { "X-Internal-Secret": API_SHARED_SECRET },
+    },
+  );
+  return handleResponse<CharacterInfo>(response);
 }
 
 export function importBrowserCharacterContext(

@@ -62,3 +62,49 @@ def attachment_context(attachment: dict | None) -> str:
     if not prompt:
         return f"\n[The assistant generated an image with {model}.]"
     return f"\n[The assistant generated an image with {model}. Image prompt: {prompt}]"
+
+
+def scene_generation_prompt(history: list[dict], character: dict | None = None) -> str:
+    """Build a bounded visual brief from saved chat state, with no fake turn.
+
+    The image pipeline performs its normal local prompt-enhancement pass after
+    this. Keeping this step deterministic avoids a second LLM call when the
+    user explicitly clicks the scene button.
+    """
+
+    def compact(value: object, limit: int) -> str:
+        text = re.sub(r"\s+", " ", str(value or "")).strip()
+        if limit <= 0:
+            return ""
+        if limit <= 3:
+            return text[:limit]
+        if len(text) <= limit:
+            return text
+        first = max(1, (limit - 3) // 2)
+        return f"{text[:first]}...{text[-(limit - first - 3):]}"
+
+    identity = ""
+    if character:
+        details = [
+            compact(character.get("name"), 60),
+            compact(character.get("role"), 80),
+            compact(character.get("backstory"), 150),
+            compact(character.get("style_instructions"), 80),
+        ]
+        identity = "; ".join(value for value in details if value)
+
+    recent_lines: list[str] = []
+    for turn in history[-6:]:
+        message = compact(turn.get("message"), 140)
+        if not message:
+            continue
+        role = "User" if turn.get("role") == "USER" else "Character"
+        recent_lines.append(f"{role}: {message}")
+    recent = " | ".join(recent_lines)
+
+    prefix = "Depict the current roleplay moment as one still image. "
+    if identity:
+        prefix += f"Character: {compact(identity, 175)}. "
+    prefix += "Recent scene: "
+    remaining = max(0, IMAGE_PROMPT_MAX_LENGTH - len(prefix))
+    return f"{prefix}{compact(recent, remaining)}"[:IMAGE_PROMPT_MAX_LENGTH].strip()

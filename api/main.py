@@ -21,12 +21,13 @@ import threading
 import uuid
 from typing import Literal
 
-from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api import (
+    character_avatars,
     character_memory,
     character_runtime,
     character_store,
@@ -49,7 +50,12 @@ from api import (
     workspace_index,
     workspaces,
 )
-from api.chat_visuals import IMAGE_TOOL_INSTRUCTIONS, add_image_tool_instructions, extract_image_prompt
+from api.chat_visuals import (
+    IMAGE_TOOL_INSTRUCTIONS,
+    add_image_tool_instructions,
+    extract_image_prompt,
+    scene_generation_prompt,
+)
 from api.image_intent import route_image_intent
 from api.image_models import MODEL_CHOICES
 from api.llm import (
@@ -102,6 +108,12 @@ class ChatRequest(BaseModel):
     image_model: str | None = None
     image_mode: Literal["auto", "chat", "image_generate", "image_edit"] = "auto"
     attachments: list[ChatImageInput] = Field(default_factory=list)
+
+
+class ChatSceneRequest(BaseModel):
+    user_id: str
+    session_id: str
+    image_model: str | None = None
 
 
 class ChatAttachment(BaseModel):
@@ -410,6 +422,7 @@ class CharacterInfo(BaseModel):
     allow_web_fetch: bool = False
     allowed_mcp_urls: list[str] = Field(default_factory=list)
     import_source: str | None = None
+    avatar_updated_at: str | None = None
     archived_at: str | None = None
     created_at: str
     updated_at: str
@@ -1854,6 +1867,73 @@ async def get_character(
     return CharacterInfo(**character)
 
 
+@app.get("/characters/{character_id}/avatar")
+async def get_character_avatar(
+    character_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    path = await asyncio.to_thread(character_avatars.get_avatar_path, character_id, user_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="profile picture not found")
+    return FileResponse(
+        path,
+        media_type="image/webp",
+        filename=f"{character_id}.webp",
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
+@app.put("/characters/{character_id}/avatar", response_model=CharacterInfo)
+async def put_character_avatar(
+    character_id: str,
+    user_id: str,
+    request: Request,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > character_avatars.MAX_AVATAR_BYTES:
+            raise HTTPException(status_code=413, detail="profile picture must be 5 MB or smaller")
+        chunks.append(chunk)
+    try:
+        character = await asyncio.to_thread(
+            character_avatars.save_avatar,
+            character_id,
+            user_id,
+            b"".join(chunks),
+            request.headers.get("content-type", ""),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if character is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterInfo(**character)
+
+
+@app.delete("/characters/{character_id}/avatar", response_model=CharacterInfo)
+async def delete_character_avatar(
+    character_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        character = await asyncio.to_thread(
+            character_avatars.delete_avatar, character_id, user_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if character is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterInfo(**character)
+
+
 @app.patch("/characters/{character_id}", response_model=CharacterInfo)
 async def update_character(
     character_id: str,
@@ -2221,6 +2301,76 @@ async def update_settings(req: SettingsUpdateRequest, x_internal_secret: str | N
 
     settings = await settings_store.get_assistant_settings()
     return SettingsResponse(**settings)
+
+
+@app.post("/chat/scene", response_model=ChatResponse)
+async def generate_chat_scene(
+    req: ChatSceneRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    """Render the saved conversation state without inventing a user turn."""
+
+    _require_internal_secret(x_internal_secret)
+    session = await chat_store.get_session(req.session_id, req.user_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="unknown session")
+    history = await chat_store.recent_turns(req.session_id)
+    if not any(str(turn.get("message") or "").strip() for turn in history):
+        raise HTTPException(
+            status_code=409,
+            detail="Start the roleplay before generating its current scene.",
+        )
+    image_model = await _select_installed_image_model(req.image_model)
+    if image_model is None:
+        raise HTTPException(
+            status_code=409,
+            detail="No installed image model is available. Download one in Settings to render scenes.",
+        )
+
+    character = None
+    if session.get("character_id"):
+        character = await character_store.get_character(
+            str(session["character_id"]), req.user_id
+        )
+        if character is None:
+            raise HTTPException(
+                status_code=409,
+                detail="the assigned character is no longer available",
+            )
+    prompt = scene_generation_prompt(history, character)
+    try:
+        image_response, image_attachment = await _render_chat_image(
+            req.user_id,
+            prompt,
+            image_model,
+            req.session_id,
+        )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="The local image render timed out.") from exc
+    except Exception as exc:
+        print(f"[api/chat/scene] local image render failed: {type(exc).__name__}")
+        raise HTTPException(
+            status_code=502,
+            detail="The local image model could not render the current scene.",
+        ) from exc
+
+    # An empty assistant caption intentionally produces an image-only bubble.
+    # Crucially, there is no synthetic USER row in chat history.
+    await chat_store.append_turn(
+        req.session_id,
+        "CHATBOT",
+        "",
+        image_attachment.model_dump(),
+    )
+    return ChatResponse(
+        reply="",
+        backend=f"local:image:{image_model}",
+        model=str(session.get("model") or image_model),
+        image=image_response,
+        mode="image_generate",
+        character_id=str(character["id"]) if character else None,
+        character_name=str(character["name"]) if character else None,
+    )
 
 
 @app.post("/chat", response_model=ChatResponse)

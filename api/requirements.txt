@@ -9,6 +9,7 @@ requests==2.34.2
 httpx==0.28.1
 python_dotenv==1.2.2
 pydantic==2.12.5
+pillow==12.3.0
 ddgs>=9,<10
 mcp==1.28.1
 # Base CrewAI only. Jinx supplies its own Ollama BaseLLM adapter, so the

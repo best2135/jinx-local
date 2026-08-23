@@ -329,6 +329,89 @@ class CharacterStreamTests(unittest.IsolatedAsyncioTestCase):
             "The lanterns glow softly.",
         )
 
+    async def test_scene_generation_saves_only_an_image_assistant_turn(self):
+        request = main.ChatSceneRequest(
+            user_id="local-user",
+            session_id="session",
+            image_model="base",
+        )
+        image = main.ChatImageResponse(
+            generation_id="generation",
+            prompt="current scene",
+            model="base",
+            image_base64="aW1hZ2U=",
+        )
+        attachment = main.ChatAttachment(
+            kind="image",
+            generation_id="generation",
+            prompt="current scene",
+            model="base",
+        )
+        character = {
+            "id": "character",
+            "name": "Mara",
+            "role": "Guide",
+            "backstory": "A lantern keeper",
+            "style_instructions": "Cinematic",
+        }
+        with (
+            patch("api.main._require_internal_secret"),
+            patch(
+                "api.main.chat_store.get_session",
+                AsyncMock(
+                    return_value={
+                        "id": "session",
+                        "model": "local-model",
+                        "character_id": "character",
+                    }
+                ),
+            ),
+            patch(
+                "api.main.chat_store.recent_turns",
+                AsyncMock(
+                    return_value=[
+                        {"role": "USER", "message": "We enter the lantern room."},
+                        {"role": "CHATBOT", "message": "Warm light fills the room."},
+                    ]
+                ),
+            ),
+            patch("api.main.character_store.get_character", AsyncMock(return_value=character)),
+            patch("api.main._select_installed_image_model", AsyncMock(return_value="base")),
+            patch(
+                "api.main._render_chat_image",
+                AsyncMock(return_value=(image, attachment)),
+            ) as render,
+            patch("api.main.chat_store.append_turn", AsyncMock()) as append_turn,
+        ):
+            response = await main.generate_chat_scene(request, None)
+
+        self.assertEqual(response.reply, "")
+        self.assertEqual(response.image.generation_id, "generation")
+        self.assertIn("Mara", render.await_args.args[1])
+        self.assertIn("Warm light", render.await_args.args[1])
+        append_turn.assert_awaited_once_with(
+            "session", "CHATBOT", "", attachment.model_dump()
+        )
+
+    async def test_scene_generation_requires_saved_conversation_context(self):
+        request = main.ChatSceneRequest(
+            user_id="local-user", session_id="session", image_model="base"
+        )
+        with (
+            patch("api.main._require_internal_secret"),
+            patch(
+                "api.main.chat_store.get_session",
+                AsyncMock(return_value={"id": "session", "model": "local-model"}),
+            ),
+            patch("api.main.chat_store.recent_turns", AsyncMock(return_value=[])),
+            patch("api.main._render_chat_image", AsyncMock()) as render,
+        ):
+            with self.assertRaises(main.HTTPException) as raised:
+                await main.generate_chat_scene(request, None)
+
+        self.assertEqual(raised.exception.status_code, 409)
+        render.assert_not_awaited()
+
 
 if __name__ == "__main__":
     unittest.main()

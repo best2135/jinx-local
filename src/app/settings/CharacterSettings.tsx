@@ -6,6 +6,7 @@ import {
   BookOpen,
   Bot,
   Brain,
+  Camera,
   Pencil,
   Plus,
   Save,
@@ -13,10 +14,11 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Badge } from "@/components/ui/badge";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -26,6 +28,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { loadChatContext } from "@/lib/chat-storage";
+import { characterAvatarUrl } from "@/lib/character-avatar";
 import type { CharacterInfo, CharacterNote, McpServerConfig, ModelInfo } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -68,6 +71,9 @@ const EMPTY_NOTE: NoteDraft = {
   keywords: "",
   content: "",
 };
+
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+const AVATAR_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 function characterDraft(character: CharacterInfo | null): CharacterDraft {
   if (!character) return { ...EMPTY_CHARACTER, allowed_mcp_urls: [] };
@@ -128,11 +134,13 @@ export function CharacterSettings({
   const [noteDraft, setNoteDraft] = useState<NoteDraft | null>(null);
   const [noteToDelete, setNoteToDelete] = useState<CharacterNote | null>(null);
   const [archivePending, setArchivePending] = useState(false);
+  const [avatarPending, setAvatarPending] = useState(false);
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [notesPending, setNotesPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
 
   const installedModelKeys = useMemo(
     () => new Set(installedChatModels.filter((model) => model.installed).map((model) => model.key)),
@@ -319,6 +327,54 @@ export function CharacterSettings({
     }
   }
 
+  async function uploadAvatar(file: File) {
+    if (!selected || creating) return;
+    if (!AVATAR_TYPES.has(file.type)) {
+      setError("Choose a JPEG, PNG, or WebP profile picture.");
+      return;
+    }
+    if (file.size > MAX_AVATAR_BYTES) {
+      setError("Profile pictures must be 5 MB or smaller.");
+      return;
+    }
+    setAvatarPending(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const response = await fetch(`/api/characters/${encodeURIComponent(selected.id)}/avatar`, {
+        method: "PUT",
+        headers: { "Content-Type": file.type },
+        body: file,
+      });
+      const data = (await readResponse(response)) as unknown as CharacterInfo;
+      updateCharacterInList(data);
+      setMessage("Profile picture updated.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn’t update the profile picture");
+    } finally {
+      setAvatarPending(false);
+    }
+  }
+
+  async function removeAvatar() {
+    if (!selected || creating) return;
+    setAvatarPending(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const response = await fetch(`/api/characters/${encodeURIComponent(selected.id)}/avatar`, {
+        method: "DELETE",
+      });
+      const data = (await readResponse(response)) as unknown as CharacterInfo;
+      updateCharacterInList(data);
+      setMessage("Profile picture removed.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn’t remove the profile picture");
+    } finally {
+      setAvatarPending(false);
+    }
+  }
+
   async function saveNote() {
     if (!selected || !noteDraft || !noteDraft.content.trim()) return;
     setNotesPending(true);
@@ -386,6 +442,17 @@ export function CharacterSettings({
 
   return (
     <div className="space-y-6">
+      <input
+        ref={avatarInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        className="sr-only"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) void uploadAvatar(file);
+          event.currentTarget.value = "";
+        }}
+      />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-lg font-semibold tracking-[-0.02em]">Character agents</h3>
@@ -433,7 +500,15 @@ export function CharacterSettings({
                   !creating && selectedId === character.id ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:bg-background/70",
                 )}
               >
-                <Bot className="size-4 shrink-0" />
+                <Avatar size="sm">
+                  {character.avatar_updated_at && (
+                    <AvatarImage
+                      src={characterAvatarUrl(character.id, character.avatar_updated_at)}
+                      alt=""
+                    />
+                  )}
+                  <AvatarFallback><Bot className="size-3" /></AvatarFallback>
+                </Avatar>
                 <span className="min-w-0 flex-1 truncate">{character.name}</span>
                 {defaultCharacterId === character.id && <Star aria-label="Default character" className="size-3.5 shrink-0 fill-current" />}
                 {character.archived_at && <Archive aria-label="Archived" className="size-3.5 shrink-0" />}
@@ -477,7 +552,49 @@ export function CharacterSettings({
             )}
           </div>
 
-          <fieldset disabled={pending || Boolean(selected?.archived_at)} className="space-y-6 disabled:opacity-60">
+          <fieldset disabled={pending || avatarPending || Boolean(selected?.archived_at)} className="space-y-6 disabled:opacity-60">
+            <div className="flex flex-wrap items-center gap-4 rounded-xl border p-4">
+              <Avatar className="size-20">
+                {selected?.avatar_updated_at && (
+                  <AvatarImage
+                    src={characterAvatarUrl(selected.id, selected.avatar_updated_at)}
+                    alt={`${selected.name} profile picture`}
+                  />
+                )}
+                <AvatarFallback className="text-lg">
+                  {draft.name.trim().slice(0, 1).toUpperCase() || <Bot className="size-6" />}
+                </AvatarFallback>
+              </Avatar>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium">Profile picture</p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  JPEG, PNG, or WebP. Jinx stores a private local copy up to 5 MB.
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={creating || !selected || avatarPending}
+                    onClick={() => avatarInputRef.current?.click()}
+                  >
+                    <Camera /> {avatarPending ? "Updating…" : selected?.avatar_updated_at ? "Change picture" : "Choose picture"}
+                  </Button>
+                  {selected?.avatar_updated_at && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={avatarPending}
+                      onClick={() => void removeAvatar()}
+                    >
+                      <Trash2 /> Remove
+                    </Button>
+                  )}
+                </div>
+                {creating && <p className="mt-2 text-xs text-muted-foreground">Create the character before adding a picture.</p>}
+              </div>
+            </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="character-name">Name</Label>
