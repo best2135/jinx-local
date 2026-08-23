@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { Check, MoreVertical, Pencil, Pin, PinOff, Trash2, X } from "lucide-react";
+import { Bot, Check, MoreVertical, Pencil, Pin, PinOff, Trash2, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -20,6 +20,10 @@ export interface ChatSessionSummary {
   model: string;
   workflow?: string;
   pinned: boolean;
+  internet_enabled?: boolean | null;
+  character_id?: string | null;
+  character_name?: string | null;
+  character_locked?: boolean;
   snippet?: string | null;
 }
 
@@ -166,6 +170,11 @@ export function ChatSessionItem({
                 {session.pinned && (
                   <span className="shrink-0 text-primary" title="Pinned conversation">
                     <Pin className="size-3.5 fill-current" />
+                  </span>
+                )}
+                {session.character_id && (
+                  <span className="shrink-0 text-muted-foreground" title={session.character_name ?? "Character chat"}>
+                    <Bot className="size-3.5" />
                   </span>
                 )}
                 <span className="block truncate text-foreground">{session.title}</span>

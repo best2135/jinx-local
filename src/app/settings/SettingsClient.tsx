@@ -1,8 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Activity, Cpu, Search, SlidersHorizontal, Smartphone } from "lucide-react";
+import { Activity, Bot, Cpu, Globe2, Plus, Search, SlidersHorizontal, Smartphone, Trash2 } from "lucide-react";
 import QRCode from "qrcode";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -11,6 +10,7 @@ import { useGeneration } from "@/components/GenerationProvider";
 import { InstalledModelPicker } from "@/components/InstalledModelPicker";
 import { ProgressBar } from "@/components/ProgressBar";
 import { SettingsSystemPanel } from "@/components/SettingsSystemPanel";
+import { CharacterSettings } from "./CharacterSettings";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,8 +19,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
+import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import type { ModelInfo, ModelKind } from "@/lib/api";
+import type { CharacterInfo, McpServerConfig, ModelInfo, ModelKind } from "@/lib/api";
 
 interface DeviceInfo {
   id: string;
@@ -587,7 +588,7 @@ function SettingsModelSelector({
   );
 }
 
-type SettingsSection = "general" | "models" | "devices" | "system";
+type SettingsSection = "general" | "characters" | "internet" | "models" | "devices" | "system";
 
 const SETTINGS_SECTIONS: Array<{
   id: SettingsSection;
@@ -595,7 +596,9 @@ const SETTINGS_SECTIONS: Array<{
   description: string;
   Icon: typeof SlidersHorizontal;
 }> = [
-  { id: "general", label: "General", description: "Behavior and context", Icon: SlidersHorizontal },
+  { id: "general", label: "General", description: "Assistant behavior", Icon: SlidersHorizontal },
+  { id: "characters", label: "Characters", description: "Agents, memory, and lore", Icon: Bot },
+  { id: "internet", label: "Internet", description: "Web browsing and MCP servers", Icon: Globe2 },
   { id: "models", label: "Models", description: "Chat, image, and video", Icon: Cpu },
   { id: "devices", label: "Devices", description: "Pairing and access", Icon: Smartphone },
   { id: "system", label: "System", description: "Services and GPU", Icon: Activity },
@@ -603,7 +606,7 @@ const SETTINGS_SECTIONS: Array<{
 
 function normalizeSettingsSection(value: string | null): SettingsSection | null {
   if (value === "assistant" || value === "general") return "general";
-  if (value === "models" || value === "devices" || value === "system") return value;
+  if (value === "characters" || value === "internet" || value === "models" || value === "devices" || value === "system") return value;
   return null;
 }
 
@@ -615,6 +618,9 @@ export function SettingsClient({
   initialChatModel,
   initialImageModel,
   initialVideoModel,
+  initialInternetEnabled,
+  initialMcpServers,
+  initialToolRouterModel,
   initialChatModelInstalled,
   installedChatModels,
   settingsAvailable,
@@ -622,6 +628,9 @@ export function SettingsClient({
   imageModelsAvailable,
   videoModels,
   videoModelsAvailable,
+  initialCharacters,
+  initialDefaultCharacterId,
+  charactersAvailable,
 }: {
   initialName: string;
   initialTagline: string;
@@ -630,6 +639,9 @@ export function SettingsClient({
   initialChatModel: string;
   initialImageModel: string;
   initialVideoModel: string;
+  initialInternetEnabled: boolean;
+  initialMcpServers: McpServerConfig[];
+  initialToolRouterModel: string;
   initialChatModelInstalled: boolean;
   installedChatModels: ModelInfo[];
   settingsAvailable: boolean;
@@ -637,6 +649,9 @@ export function SettingsClient({
   imageModelsAvailable: boolean;
   videoModels: ModelInfo[];
   videoModelsAvailable: boolean;
+  initialCharacters: CharacterInfo[];
+  initialDefaultCharacterId: string | null;
+  charactersAvailable: boolean;
 }) {
   const [name, setName] = useState(initialName);
   const [tagline, setTagline] = useState(initialTagline);
@@ -645,6 +660,9 @@ export function SettingsClient({
   const [chatModel, setChatModel] = useState(initialChatModel);
   const [imageModel, setImageModel] = useState(initialImageModel);
   const [videoModel, setVideoModel] = useState(initialVideoModel);
+  const [internetEnabled, setInternetEnabled] = useState(initialInternetEnabled);
+  const [mcpServers, setMcpServers] = useState<McpServerConfig[]>(initialMcpServers);
+  const [toolRouterModel, setToolRouterModel] = useState(initialToolRouterModel);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -656,6 +674,9 @@ export function SettingsClient({
     chatModel: initialChatModel,
     imageModel: initialImageModel,
     videoModel: initialVideoModel,
+    internetEnabled: initialInternetEnabled,
+    mcpServers: initialMcpServers,
+    toolRouterModel: initialToolRouterModel,
   });
 
   const isDirty = useMemo(
@@ -666,8 +687,11 @@ export function SettingsClient({
       hfToken !== persisted.hfToken ||
       chatModel !== persisted.chatModel ||
       imageModel !== persisted.imageModel ||
-      videoModel !== persisted.videoModel,
-    [chatModel, hfToken, imageModel, name, persisted, systemPrompt, tagline, videoModel],
+      videoModel !== persisted.videoModel ||
+      internetEnabled !== persisted.internetEnabled ||
+      toolRouterModel !== persisted.toolRouterModel ||
+      JSON.stringify(mcpServers) !== JSON.stringify(persisted.mcpServers),
+    [chatModel, hfToken, imageModel, internetEnabled, mcpServers, name, persisted, systemPrompt, tagline, toolRouterModel, videoModel],
   );
 
   const router = useRouter();
@@ -752,6 +776,9 @@ export function SettingsClient({
           chat_model: chatModel,
           image_model: imageModel,
           video_model: videoModel,
+          internet_enabled: internetEnabled,
+          mcp_servers: mcpServers,
+          tool_router_model: toolRouterModel,
         }),
       });
       const data = await res.json();
@@ -763,6 +790,9 @@ export function SettingsClient({
       setChatModel(data.chat_model);
       setImageModel(data.image_model ?? imageModel);
       setVideoModel(data.video_model ?? videoModel);
+      setInternetEnabled(data.internet_enabled === true);
+      setMcpServers(Array.isArray(data.mcp_servers) ? data.mcp_servers : mcpServers);
+      setToolRouterModel(data.tool_router_model ?? toolRouterModel);
       setPersisted({
         name: data.name,
         tagline: data.tagline,
@@ -771,6 +801,9 @@ export function SettingsClient({
         chatModel: data.chat_model,
         imageModel: data.image_model ?? imageModel,
         videoModel: data.video_model ?? videoModel,
+        internetEnabled: data.internet_enabled === true,
+        mcpServers: Array.isArray(data.mcp_servers) ? data.mcp_servers : mcpServers,
+        toolRouterModel: data.tool_router_model ?? toolRouterModel,
       });
       setSaved(true);
     } catch (err) {
@@ -810,7 +843,7 @@ export function SettingsClient({
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">
-          Configure Jinx behavior, local models, paired devices, and system status.
+          Configure Jinx behavior, character agents, local models, paired devices, and system status.
         </DialogDescription>
 
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
@@ -908,18 +941,6 @@ export function SettingsClient({
                   />
                 </div>
 
-                <div className="flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <h4 className="text-sm font-semibold">Conversation context</h4>
-                    <p className="mt-1 max-w-xl text-sm leading-relaxed text-muted-foreground">
-                      Personas, memories, and lorebooks belong to each conversation, so different chats can keep different worlds and voices.
-                    </p>
-                  </div>
-                  <Button type="button" variant="outline" asChild className="shrink-0">
-                    <Link href="/chat">Open context panel</Link>
-                  </Button>
-                </div>
-
                 <div className="flex flex-col gap-3 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <h4 className="text-sm font-semibold">Prompt status</h4>
@@ -930,6 +951,142 @@ export function SettingsClient({
                   <Badge variant="secondary" className="w-fit font-mono text-xs">
                     {systemPrompt.trim() ? "configured" : "using model default"}
                   </Badge>
+                </div>
+              </div>
+            </fieldset>
+          </section>
+        )}
+
+        {activeSection === "internet" && (
+          <section id="internet" aria-labelledby="internet-content-heading">
+            <h3 id="internet-content-heading" className="mb-3 text-lg font-semibold tracking-[-0.02em]">Connection</h3>
+            <fieldset disabled={!settingsAvailable} className="space-y-8 disabled:opacity-60">
+              <div className="divide-y rounded-xl border">
+                <div className="flex flex-col gap-4 px-5 py-6 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <Label htmlFor="internet-enabled" className="text-sm font-semibold">Allow internet access by default</Label>
+                    <p className="mt-1 max-w-xl text-sm leading-relaxed text-muted-foreground">
+                      Lets chats search and read web pages and use enabled MCP servers. Inference still runs only through your local Ollama model.
+                    </p>
+                  </div>
+                  <Switch
+                    id="internet-enabled"
+                    checked={internetEnabled}
+                    onCheckedChange={(checked) => {
+                      setInternetEnabled(checked);
+                      setSaved(false);
+                    }}
+                    aria-label="Allow internet access by default"
+                  />
+                </div>
+                <div className="px-5 py-4 text-sm text-muted-foreground">
+                  Existing chats inherit this setting unless you override a conversation from its <span className="font-medium text-foreground">+</span> menu.
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-3">
+                  <h3 className="text-lg font-semibold tracking-[-0.02em]">Tool router</h3>
+                  <p className="mt-1 max-w-xl text-sm leading-relaxed text-muted-foreground">
+                    Used behind the scenes when the selected chat model cannot call tools itself.
+                  </p>
+                </div>
+                <div className="rounded-xl border px-5 py-5">
+                  <InstalledModelPicker
+                    kind="chat"
+                    models={installedChatModels.filter((model) => model.capabilities.includes("tools"))}
+                    selectedKey={toolRouterModel}
+                    onSelectionChange={(key) => {
+                      setToolRouterModel(key);
+                      setSaved(false);
+                    }}
+                    helperText="Only installed Ollama models with native tool support appear here."
+                    loadError={null}
+                    emptyMessage="No installed model supports tool calling."
+                    disabled={!settingsAvailable}
+                    menuPlacement="below"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <h3 className="text-lg font-semibold tracking-[-0.02em]">MCP servers</h3>
+                    <p className="mt-1 max-w-xl text-sm leading-relaxed text-muted-foreground">
+                      Connect Streamable HTTP MCP endpoints. Their tools become available only in internet-enabled chats.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setMcpServers((current) => [...current, { name: "", url: "", enabled: true }]);
+                      setSaved(false);
+                    }}
+                  >
+                    <Plus /> Add server
+                  </Button>
+                </div>
+                <div className="divide-y rounded-xl border">
+                  {mcpServers.map((server, index) => (
+                    <div key={`mcp-server-${index}`} className="grid gap-4 px-5 py-5 sm:grid-cols-[minmax(10rem,0.7fr)_minmax(16rem,1.3fr)_auto_auto] sm:items-end">
+                      <div className="space-y-2">
+                        <Label htmlFor={`mcp-name-${index}`}>Name</Label>
+                        <Input
+                          id={`mcp-name-${index}`}
+                          value={server.name}
+                          placeholder="My MCP server"
+                          onChange={(event) => {
+                            const name = event.target.value;
+                            setMcpServers((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, name } : item));
+                            setSaved(false);
+                          }}
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor={`mcp-url-${index}`}>Endpoint URL</Label>
+                        <Input
+                          id={`mcp-url-${index}`}
+                          value={server.url}
+                          type="url"
+                          placeholder="http://127.0.0.1:8001/mcp"
+                          onChange={(event) => {
+                            const url = event.target.value;
+                            setMcpServers((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, url } : item));
+                            setSaved(false);
+                          }}
+                        />
+                      </div>
+                      <div className="flex h-10 items-center gap-2">
+                        <Switch
+                          checked={server.enabled}
+                          onCheckedChange={(enabled) => {
+                            setMcpServers((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, enabled } : item));
+                            setSaved(false);
+                          }}
+                          aria-label={`${server.name || "MCP server"} enabled`}
+                        />
+                        <span className="text-sm text-muted-foreground">Enabled</span>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Remove ${server.name || "MCP server"}`}
+                        onClick={() => {
+                          setMcpServers((current) => current.filter((_, itemIndex) => itemIndex !== index));
+                          setSaved(false);
+                        }}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  ))}
+                  {mcpServers.length === 0 && (
+                    <p className="px-5 py-6 text-sm text-muted-foreground">No MCP servers configured. Web search and page reading still work when internet access is enabled.</p>
+                  )}
                 </div>
               </div>
             </fieldset>
@@ -1113,6 +1270,19 @@ export function SettingsClient({
           </div>
         )}
           </form>
+
+          {activeSection === "characters" && (
+            <section id="characters" aria-label="Character agents">
+              <CharacterSettings
+                initialCharacters={initialCharacters}
+                initialDefaultCharacterId={initialDefaultCharacterId}
+                charactersAvailable={charactersAvailable}
+                installedChatModels={installedChatModels}
+                mcpServers={mcpServers}
+                assistantName={name}
+              />
+            </section>
+          )}
 
           {activeSection === "devices" && (
             <section id="devices" aria-labelledby="devices-heading" className="flex flex-col gap-5">

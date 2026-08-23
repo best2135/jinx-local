@@ -13,6 +13,10 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env.local")
 LOCAL_LLM_URL     = os.getenv("LOCAL_LLM_URL", "http://localhost:11434")
 LOCAL_LLM_MODEL   = os.getenv("LOCAL_LLM_MODEL", "qwen3.5:9b")
 LOCAL_LLM_TIMEOUT = float(os.getenv("LOCAL_LLM_TIMEOUT", "90"))
+# Tool-enabled turns can involve loading a router, executing one or more tool
+# rounds, then swapping back to the selected model. Keep the ordinary chat
+# timeout responsive while allowing that explicitly slower path to finish.
+LOCAL_TOOL_LLM_TIMEOUT = float(os.getenv("LOCAL_TOOL_LLM_TIMEOUT", "300"))
 
 # ── Local image/video generation (ComfyUI) ────────────────────────────────────
 COMFYUI_URL     = os.getenv("COMFYUI_URL", "http://127.0.0.1:8188")

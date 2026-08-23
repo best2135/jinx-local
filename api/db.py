@@ -267,6 +267,78 @@ def _migration_workspace_index(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_chat_internet_access(conn: sqlite3.Connection) -> None:
+    # NULL inherits the global setting. Existing conversations therefore stay
+    # offline unless the user later enables internet access globally.
+    _add_column_if_missing(conn, "chat_sessions", "internet_enabled", "INTEGER")
+
+
+def _migration_character_agents(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS characters (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          role TEXT NOT NULL,
+          goal TEXT NOT NULL,
+          backstory TEXT NOT NULL DEFAULT '',
+          style_instructions TEXT NOT NULL DEFAULT '',
+          model_override TEXT,
+          allow_web_search INTEGER NOT NULL DEFAULT 0,
+          allow_web_fetch INTEGER NOT NULL DEFAULT 0,
+          allowed_mcp_urls_json TEXT NOT NULL DEFAULT '[]',
+          import_source TEXT,
+          archived_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(user_id, import_source)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS character_notes (
+          id TEXT PRIMARY KEY,
+          character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+          type TEXT NOT NULL CHECK(type IN ('memory', 'lore')),
+          title TEXT NOT NULL,
+          keywords TEXT NOT NULL DEFAULT '',
+          content TEXT NOT NULL,
+          normalized_hash TEXT NOT NULL,
+          source_session_id TEXT REFERENCES chat_sessions(id) ON DELETE SET NULL,
+          auto_generated INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(character_id, type, normalized_hash)
+        )
+        """
+    )
+    _add_column_if_missing(
+        conn,
+        "chat_sessions",
+        "character_id",
+        "TEXT REFERENCES characters(id) ON DELETE SET NULL",
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_characters_user_archived "
+        "ON characters(user_id, archived_at, updated_at DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_character_notes_character_type "
+        "ON character_notes(character_id, type, created_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sessions_character ON chat_sessions(character_id)"
+    )
+
+
+def _migration_character_avatars(conn: sqlite3.Connection) -> None:
+    # Avatar files live beside the SQLite database in api/data. The timestamp
+    # is both the presence marker and a cache-busting version for web clients.
+    _add_column_if_missing(conn, "characters", "avatar_updated_at", "TEXT")
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
@@ -276,6 +348,9 @@ _MIGRATIONS = (
     (6, _migration_chat_workflows),
     (7, _migration_workspaces),
     (8, _migration_workspace_index),
+    (9, _migration_chat_internet_access),
+    (10, _migration_character_agents),
+    (11, _migration_character_avatars),
 )
 
 
@@ -686,16 +761,364 @@ def list_workspace_index_files(workspace_id: str) -> list[dict]:
         return [dict(row) for row in rows]
 
 
+# --- character agents ------------------------------------------------------
+
+def _character_dict(row: sqlite3.Row) -> dict:
+    character = dict(row)
+    character["allow_web_search"] = bool(character["allow_web_search"])
+    character["allow_web_fetch"] = bool(character["allow_web_fetch"])
+    try:
+        allowed_urls = json.loads(character.pop("allowed_mcp_urls_json"))
+    except (TypeError, ValueError):
+        allowed_urls = []
+    character["allowed_mcp_urls"] = (
+        [value for value in allowed_urls if isinstance(value, str)]
+        if isinstance(allowed_urls, list)
+        else []
+    )
+    return character
+
+
+def create_character(
+    user_id: str,
+    *,
+    name: str,
+    role: str,
+    goal: str,
+    backstory: str,
+    style_instructions: str,
+    model_override: str | None,
+    allow_web_search: bool,
+    allow_web_fetch: bool,
+    allowed_mcp_urls: list[str],
+    import_source: str | None = None,
+) -> dict:
+    character_id = uuid.uuid4().hex
+    now = _now()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO characters "
+            "(id, user_id, name, role, goal, backstory, style_instructions, model_override, "
+            "allow_web_search, allow_web_fetch, allowed_mcp_urls_json, import_source, "
+            "archived_at, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+            (
+                character_id,
+                user_id,
+                name,
+                role,
+                goal,
+                backstory,
+                style_instructions,
+                model_override,
+                1 if allow_web_search else 0,
+                1 if allow_web_fetch else 0,
+                json.dumps(allowed_mcp_urls, separators=(",", ":")),
+                import_source,
+                now,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM characters WHERE id = ?", (character_id,)).fetchone()
+    return _character_dict(row)
+
+
+def list_characters(user_id: str, include_archived: bool = False) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM characters WHERE user_id = ? "
+            + ("" if include_archived else "AND archived_at IS NULL ")
+            + "ORDER BY archived_at IS NOT NULL, updated_at DESC, name COLLATE NOCASE",
+            (user_id,),
+        ).fetchall()
+    return [_character_dict(row) for row in rows]
+
+
+def get_character(character_id: str, user_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM characters WHERE id = ? AND user_id = ?",
+            (character_id, user_id),
+        ).fetchone()
+    return _character_dict(row) if row is not None else None
+
+
+def get_character_by_import_source(user_id: str, import_source: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM characters WHERE user_id = ? AND import_source = ?",
+            (user_id, import_source),
+        ).fetchone()
+    return _character_dict(row) if row is not None else None
+
+
+_CHARACTER_UPDATE_FIELDS = frozenset(
+    {
+        "name",
+        "role",
+        "goal",
+        "backstory",
+        "style_instructions",
+        "model_override",
+        "allow_web_search",
+        "allow_web_fetch",
+        "allowed_mcp_urls_json",
+    }
+)
+
+
+def update_character(character_id: str, user_id: str, fields: dict[str, object]) -> dict | None:
+    unsupported = set(fields).difference(_CHARACTER_UPDATE_FIELDS)
+    if unsupported:
+        raise ValueError(f"Unsupported character fields: {sorted(unsupported)}")
+    if not fields:
+        return get_character(character_id, user_id)
+    assignments = ", ".join(f"{field} = ?" for field in fields)
+    with _connect() as conn:
+        cursor = conn.execute(
+            f"UPDATE characters SET {assignments}, updated_at = ? WHERE id = ? AND user_id = ?",
+            (*fields.values(), _now(), character_id, user_id),
+        )
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute("SELECT * FROM characters WHERE id = ?", (character_id,)).fetchone()
+    return _character_dict(row)
+
+
+def set_character_avatar_updated_at(
+    character_id: str,
+    user_id: str,
+    avatar_updated_at: str | None,
+) -> dict | None:
+    with _connect() as conn:
+        cursor = conn.execute(
+            "UPDATE characters SET avatar_updated_at = ?, updated_at = ? "
+            "WHERE id = ? AND user_id = ?",
+            (avatar_updated_at, _now(), character_id, user_id),
+        )
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute("SELECT * FROM characters WHERE id = ?", (character_id,)).fetchone()
+    return _character_dict(row)
+
+
+def set_character_archived(character_id: str, user_id: str, archived: bool) -> dict | None:
+    now = _now()
+    with _connect() as conn:
+        cursor = conn.execute(
+            "UPDATE characters SET archived_at = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+            (now if archived else None, now, character_id, user_id),
+        )
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute("SELECT * FROM characters WHERE id = ?", (character_id,)).fetchone()
+    return _character_dict(row)
+
+
+def _character_owned(conn: sqlite3.Connection, character_id: str, user_id: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM characters WHERE id = ? AND user_id = ?", (character_id, user_id)
+    ).fetchone() is not None
+
+
+def list_character_notes(character_id: str, user_id: str) -> list[dict] | None:
+    with _connect() as conn:
+        if not _character_owned(conn, character_id, user_id):
+            return None
+        rows = conn.execute(
+            "SELECT id, character_id, type, title, keywords, content, normalized_hash, "
+            "source_session_id, auto_generated, created_at, updated_at "
+            "FROM character_notes WHERE character_id = ? ORDER BY type, created_at, id",
+            (character_id,),
+        ).fetchall()
+    notes = [dict(row) for row in rows]
+    for note in notes:
+        note["auto_generated"] = bool(note["auto_generated"])
+    return notes
+
+
+def create_character_note(
+    character_id: str,
+    user_id: str,
+    *,
+    note_type: str,
+    title: str,
+    keywords: str,
+    content: str,
+    normalized_hash: str,
+    source_session_id: str | None = None,
+    auto_generated: bool = False,
+) -> dict | None:
+    note_id = uuid.uuid4().hex
+    now = _now()
+    with _connect() as conn:
+        if not _character_owned(conn, character_id, user_id):
+            return None
+        count = conn.execute(
+            "SELECT COUNT(*) AS c FROM character_notes WHERE character_id = ? AND type = ?",
+            (character_id, note_type),
+        ).fetchone()["c"]
+        if count >= 24:
+            raise ValueError(f"a character can have at most 24 {note_type} notes")
+        try:
+            conn.execute(
+                "INSERT INTO character_notes "
+                "(id, character_id, type, title, keywords, content, normalized_hash, "
+                "source_session_id, auto_generated, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    note_id,
+                    character_id,
+                    note_type,
+                    title,
+                    keywords,
+                    content,
+                    normalized_hash,
+                    source_session_id,
+                    1 if auto_generated else 0,
+                    now,
+                    now,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            if "UNIQUE constraint failed" in str(exc):
+                raise ValueError("that note is already saved") from exc
+            raise
+        row = conn.execute("SELECT * FROM character_notes WHERE id = ?", (note_id,)).fetchone()
+    note = dict(row)
+    note["auto_generated"] = bool(note["auto_generated"])
+    return note
+
+
+def update_character_note(
+    character_id: str,
+    note_id: str,
+    user_id: str,
+    *,
+    title: str,
+    keywords: str,
+    content: str,
+    normalized_hash: str,
+) -> dict | None:
+    with _connect() as conn:
+        if not _character_owned(conn, character_id, user_id):
+            return None
+        try:
+            cursor = conn.execute(
+                "UPDATE character_notes SET title = ?, keywords = ?, content = ?, normalized_hash = ?, "
+                "auto_generated = 0, updated_at = ? WHERE id = ? AND character_id = ?",
+                (title, keywords, content, normalized_hash, _now(), note_id, character_id),
+            )
+        except sqlite3.IntegrityError as exc:
+            if "UNIQUE constraint failed" in str(exc):
+                raise ValueError("that note is already saved") from exc
+            raise
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute("SELECT * FROM character_notes WHERE id = ?", (note_id,)).fetchone()
+    note = dict(row)
+    note["auto_generated"] = bool(note["auto_generated"])
+    return note
+
+
+def delete_character_note(character_id: str, note_id: str, user_id: str) -> bool:
+    with _connect() as conn:
+        if not _character_owned(conn, character_id, user_id):
+            return False
+        cursor = conn.execute(
+            "DELETE FROM character_notes WHERE id = ? AND character_id = ?",
+            (note_id, character_id),
+        )
+    return cursor.rowcount > 0
+
+
+def save_auto_character_note(
+    character_id: str,
+    user_id: str,
+    *,
+    note_type: str,
+    title: str,
+    keywords: str,
+    content: str,
+    normalized_hash: str,
+    source_session_id: str,
+    replace_id: str | None = None,
+) -> bool:
+    """Save one bounded automatic note while preserving manual/imported data."""
+    now = _now()
+    with _connect() as conn:
+        if not _character_owned(conn, character_id, user_id):
+            return False
+        duplicate = conn.execute(
+            "SELECT id FROM character_notes WHERE character_id = ? AND type = ? AND normalized_hash = ?",
+            (character_id, note_type, normalized_hash),
+        ).fetchone()
+        if duplicate is not None and duplicate["id"] != replace_id:
+            return False
+        if replace_id:
+            replace = conn.execute(
+                "SELECT id FROM character_notes WHERE id = ? AND character_id = ? "
+                "AND type = ? AND auto_generated = 1",
+                (replace_id, character_id, note_type),
+            ).fetchone()
+            if replace is not None:
+                conn.execute(
+                    "UPDATE character_notes SET title = ?, keywords = ?, content = ?, normalized_hash = ?, "
+                    "source_session_id = ?, updated_at = ? WHERE id = ?",
+                    (title, keywords, content, normalized_hash, source_session_id, now, replace_id),
+                )
+                return True
+        count = conn.execute(
+            "SELECT COUNT(*) AS c FROM character_notes WHERE character_id = ? AND type = ?",
+            (character_id, note_type),
+        ).fetchone()["c"]
+        if count >= 24:
+            oldest_auto = conn.execute(
+                "SELECT id FROM character_notes WHERE character_id = ? AND type = ? "
+                "AND auto_generated = 1 ORDER BY created_at, id LIMIT 1",
+                (character_id, note_type),
+            ).fetchone()
+            if oldest_auto is None:
+                return False
+            conn.execute("DELETE FROM character_notes WHERE id = ?", (oldest_auto["id"],))
+        conn.execute(
+            "INSERT INTO character_notes "
+            "(id, character_id, type, title, keywords, content, normalized_hash, "
+            "source_session_id, auto_generated, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            (
+                uuid.uuid4().hex,
+                character_id,
+                note_type,
+                title,
+                keywords,
+                content,
+                normalized_hash,
+                source_session_id,
+                now,
+                now,
+            ),
+        )
+    return True
+
+
 # --- chat sessions ---------------------------------------------------------
 
-def create_session(user_id: str, model: str | None = None, workflow: str = "general") -> str:
+def create_session(
+    user_id: str,
+    model: str | None = None,
+    workflow: str = "general",
+    internet_enabled: bool | None = None,
+    character_id: str | None = None,
+) -> str:
     session_id = uuid.uuid4().hex
     now = _now()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO chat_sessions (id, user_id, title, model, workflow, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (session_id, user_id, "New chat", model, workflow, now, now),
+            "INSERT INTO chat_sessions "
+            "(id, user_id, title, model, workflow, internet_enabled, character_id, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, user_id, "New chat", model, workflow, internet_enabled, character_id, now, now),
         )
     return session_id
 
@@ -736,8 +1159,10 @@ def list_sessions(
         if normalized_query:
             rows = conn.execute(
                 "SELECT s.id, s.title, s.updated_at, COALESCE(s.model, ?) AS model, "
-                "COALESCE(s.workflow, 'general') AS workflow, s.pinned "
-                "FROM chat_sessions AS s "
+                "COALESCE(s.workflow, 'general') AS workflow, s.pinned, s.internet_enabled, "
+                "s.character_id, c.name AS character_name, "
+                "EXISTS(SELECT 1 FROM chat_messages AS lock_m WHERE lock_m.session_id = s.id) AS character_locked "
+                "FROM chat_sessions AS s LEFT JOIN characters AS c ON c.id = s.character_id "
                 "WHERE s.user_id = ? AND ("
                 "instr(lower(s.title), lower(?)) > 0 OR EXISTS ("
                 "SELECT 1 FROM chat_messages AS m "
@@ -747,9 +1172,12 @@ def list_sessions(
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT id, title, updated_at, COALESCE(model, ?) AS model, "
-                "COALESCE(workflow, 'general') AS workflow, pinned "
-                "FROM chat_sessions WHERE user_id = ? ORDER BY pinned DESC, updated_at DESC",
+                "SELECT s.id, s.title, s.updated_at, COALESCE(s.model, ?) AS model, "
+                "COALESCE(s.workflow, 'general') AS workflow, s.pinned, s.internet_enabled, "
+                "s.character_id, c.name AS character_name, "
+                "EXISTS(SELECT 1 FROM chat_messages AS lock_m WHERE lock_m.session_id = s.id) AS character_locked "
+                "FROM chat_sessions AS s LEFT JOIN characters AS c ON c.id = s.character_id "
+                "WHERE s.user_id = ? ORDER BY s.pinned DESC, s.updated_at DESC",
                 (fallback_model, user_id),
             ).fetchall()
 
@@ -757,6 +1185,9 @@ def list_sessions(
         for row in rows:
             session = dict(row)
             session["pinned"] = bool(session["pinned"])
+            session["character_locked"] = bool(session["character_locked"])
+            if session["internet_enabled"] is not None:
+                session["internet_enabled"] = bool(session["internet_enabled"])
             session["snippet"] = (
                 _matching_message_snippet(conn, session["id"], normalized_query)
                 if normalized_query and normalized_query.lower() not in session["title"].lower()
@@ -769,15 +1200,21 @@ def list_sessions(
 def get_session(session_id: str, user_id: str, fallback_model: str | None = None) -> dict | None:
     with _connect() as conn:
         row = conn.execute(
-            "SELECT id, title, updated_at, COALESCE(model, ?) AS model, "
-            "COALESCE(workflow, 'general') AS workflow, pinned "
-            "FROM chat_sessions WHERE id = ? AND user_id = ?",
+            "SELECT s.id, s.title, s.updated_at, COALESCE(s.model, ?) AS model, "
+            "COALESCE(s.workflow, 'general') AS workflow, s.pinned, s.internet_enabled, "
+            "s.character_id, c.name AS character_name, "
+            "EXISTS(SELECT 1 FROM chat_messages AS lock_m WHERE lock_m.session_id = s.id) AS character_locked "
+            "FROM chat_sessions AS s LEFT JOIN characters AS c ON c.id = s.character_id "
+            "WHERE s.id = ? AND s.user_id = ?",
             (fallback_model, session_id, user_id),
         ).fetchone()
     if row is None:
         return None
     session = dict(row)
     session["pinned"] = bool(session["pinned"])
+    session["character_locked"] = bool(session["character_locked"])
+    if session["internet_enabled"] is not None:
+        session["internet_enabled"] = bool(session["internet_enabled"])
     session["snippet"] = None
     return session
 
@@ -791,6 +1228,37 @@ def update_session_model(session_id: str, user_id: str, model: str) -> bool:
     return cur.rowcount > 0
 
 
+def update_session_character(session_id: str, user_id: str, character_id: str | None) -> str:
+    """Assign a character to an empty owned session.
+
+    The status result preserves useful 404/409 API distinctions without a
+    race between separate ownership/message checks and the update.
+    """
+    with _connect() as conn:
+        session = conn.execute(
+            "SELECT id FROM chat_sessions WHERE id = ? AND user_id = ?",
+            (session_id, user_id),
+        ).fetchone()
+        if session is None:
+            return "unknown"
+        if conn.execute(
+            "SELECT 1 FROM chat_messages WHERE session_id = ? LIMIT 1", (session_id,)
+        ).fetchone() is not None:
+            return "locked"
+        if character_id is not None:
+            character = conn.execute(
+                "SELECT id FROM characters WHERE id = ? AND user_id = ? AND archived_at IS NULL",
+                (character_id, user_id),
+            ).fetchone()
+            if character is None:
+                return "character_unknown"
+        conn.execute(
+            "UPDATE chat_sessions SET character_id = ? WHERE id = ? AND user_id = ?",
+            (character_id, session_id, user_id),
+        )
+    return "updated"
+
+
 def update_session_metadata(
     session_id: str,
     user_id: str,
@@ -798,6 +1266,8 @@ def update_session_metadata(
     title: str | None = None,
     pinned: bool | None = None,
     workflow: str | None = None,
+    internet_enabled: bool | None = None,
+    update_internet: bool = False,
 ) -> bool:
     assignments: list[str] = []
     values: list[object] = []
@@ -818,6 +1288,9 @@ def update_session_metadata(
             raise ValueError("workflow cannot be empty")
         assignments.append("workflow = ?")
         values.append(workflow)
+    if update_internet:
+        assignments.append("internet_enabled = ?")
+        values.append(None if internet_enabled is None else (1 if internet_enabled else 0))
     if not assignments:
         return False
 
@@ -911,6 +1384,7 @@ def delete_session(session_id: str, user_id: str) -> bool:
     with _connect() as conn:
         if _session_owner(conn, session_id) != user_id:
             return False
+        conn.execute("UPDATE generations SET session_id = NULL WHERE session_id = ?", (session_id,))
         conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
         conn.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
     return True
@@ -930,7 +1404,8 @@ def branch_session(
     """
     with _connect() as conn:
         source = conn.execute(
-            "SELECT id, user_id, title, model, workflow FROM chat_sessions WHERE id = ? AND user_id = ?",
+            "SELECT id, user_id, title, model, workflow, internet_enabled, character_id "
+            "FROM chat_sessions WHERE id = ? AND user_id = ?",
             (session_id, user_id),
         ).fetchone()
         if source is None:
@@ -948,9 +1423,26 @@ def branch_session(
         title = source["title"].strip() or "New chat"
         branch_title = f"{title} · branch"
         effective_model = model or source["model"]
+        character_name_row = (
+            conn.execute("SELECT name FROM characters WHERE id = ?", (source["character_id"],)).fetchone()
+            if source["character_id"] is not None
+            else None
+        )
         conn.execute(
-            "INSERT INTO chat_sessions (id, user_id, title, model, workflow, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (new_id, user_id, branch_title[:120], effective_model, source["workflow"] or "general", now, now),
+            "INSERT INTO chat_sessions "
+            "(id, user_id, title, model, workflow, internet_enabled, character_id, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                new_id,
+                user_id,
+                branch_title[:120],
+                effective_model,
+                source["workflow"] or "general",
+                source["internet_enabled"],
+                source["character_id"],
+                now,
+                now,
+            ),
         )
         conn.executemany(
             "INSERT INTO chat_messages (session_id, role, message, attachment, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -971,6 +1463,12 @@ def branch_session(
         "updated_at": now,
         "model": effective_model,
         "workflow": source["workflow"] or "general",
+        "internet_enabled": (
+            bool(source["internet_enabled"]) if source["internet_enabled"] is not None else None
+        ),
+        "character_id": source["character_id"],
+        "character_name": character_name_row["name"] if character_name_row is not None else None,
+        "character_locked": bool(rows),
         "pinned": False,
         "snippet": None,
     }
@@ -1040,6 +1538,19 @@ def delete_generation(gen_id: str, user_id: str) -> dict | None:
             return None
         conn.execute("DELETE FROM generations WHERE id = ?", (gen_id,))
     return dict(row)
+
+
+def delete_all_generations(user_id: str) -> list[dict]:
+    """Delete every archive row owned by a user and return file metadata for cleanup."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, kind, model, prompt, file_name, created_at, params_json "
+            "FROM generations WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+        if rows:
+            conn.execute("DELETE FROM generations WHERE user_id = ?", (user_id,))
+    return [dict(row) for row in rows]
 
 
 # --- mobile device pairing ----------------------------------------------------

@@ -1,10 +1,15 @@
-import type { LoreEntry } from "@/components/CharacterContextPanel";
-
 export const CHAT_CONTEXT_STORAGE_KEY = "jinx.chat-context.v1";
 export const VISUALS_STORAGE_KEY = "jinx.chat-visuals.v1";
 export const CHAT_IMAGE_DRAFT_STORAGE_KEY = "jinx.chat-image-draft.v1";
 
 const STORAGE_VERSION = 1;
+
+export interface LoreEntry {
+  id: string;
+  title: string;
+  keywords: string;
+  content: string;
+}
 
 export interface StoredChatContext {
   persona: string;

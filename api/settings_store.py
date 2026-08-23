@@ -3,7 +3,9 @@ active chat and generation models) — thin async wrappers around db.py's sync s
 same shape as chat_store.py.
 """
 import asyncio
+import json
 from pathlib import Path
+from urllib.parse import urlparse
 
 from api import db, image_models, video_models
 from api.config import LOCAL_LLM_MODEL
@@ -21,6 +23,29 @@ _HF_TOKEN_KEY = "hf_token"
 _CHAT_MODEL_KEY = "chat_model"
 _IMAGE_MODEL_KEY = "image_model"
 _VIDEO_MODEL_KEY = "video_model"
+_INTERNET_ENABLED_KEY = "internet_enabled"
+_MCP_SERVERS_KEY = "mcp_servers"
+_TOOL_ROUTER_MODEL_KEY = "tool_router_model"
+_DEFAULT_CHARACTER_ID_KEY = "default_character_id"
+DEFAULT_TOOL_ROUTER_MODEL = "qwen3.5:9b"
+
+
+def normalize_mcp_servers(value: object) -> list[dict]:
+    if not isinstance(value, list):
+        raise ValueError("MCP servers must be a list")
+    normalized = []
+    for item in value[:20]:
+        if not isinstance(item, dict):
+            raise ValueError("Each MCP server must be an object")
+        name = str(item.get("name") or "").strip()[:80]
+        url = str(item.get("url") or "").strip()[:500]
+        parsed = urlparse(url)
+        if not name:
+            raise ValueError("Each MCP server needs a name")
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(f"MCP server '{name}' needs an http:// or https:// URL")
+        normalized.append({"name": name, "url": url, "enabled": item.get("enabled") is True})
+    return normalized
 
 
 async def ensure_defaults():
@@ -34,6 +59,10 @@ async def ensure_defaults():
             _CHAT_MODEL_KEY: LOCAL_LLM_MODEL,
             _IMAGE_MODEL_KEY: image_models.DEFAULT_MODEL,
             _VIDEO_MODEL_KEY: video_models.DEFAULT_MODEL,
+            _INTERNET_ENABLED_KEY: "false",
+            _MCP_SERVERS_KEY: "[]",
+            _TOOL_ROUTER_MODEL_KEY: DEFAULT_TOOL_ROUTER_MODEL,
+            _DEFAULT_CHARACTER_ID_KEY: "",
         },
     )
 
@@ -41,8 +70,24 @@ async def ensure_defaults():
 async def get_assistant_settings() -> dict:
     values = await asyncio.to_thread(
         db.get_settings,
-        [_NAME_KEY, _TAGLINE_KEY, _PROMPT_KEY, _HF_TOKEN_KEY, _CHAT_MODEL_KEY, _IMAGE_MODEL_KEY, _VIDEO_MODEL_KEY],
+        [
+            _NAME_KEY,
+            _TAGLINE_KEY,
+            _PROMPT_KEY,
+            _HF_TOKEN_KEY,
+            _CHAT_MODEL_KEY,
+            _IMAGE_MODEL_KEY,
+            _VIDEO_MODEL_KEY,
+            _INTERNET_ENABLED_KEY,
+            _MCP_SERVERS_KEY,
+            _TOOL_ROUTER_MODEL_KEY,
+            _DEFAULT_CHARACTER_ID_KEY,
+        ],
     )
+    try:
+        mcp_servers = normalize_mcp_servers(json.loads(values.get(_MCP_SERVERS_KEY, "[]")))
+    except (json.JSONDecodeError, ValueError):
+        mcp_servers = []
     return {
         "name": values.get(_NAME_KEY, DEFAULT_NAME),
         "tagline": values.get(_TAGLINE_KEY, DEFAULT_TAGLINE),
@@ -51,6 +96,10 @@ async def get_assistant_settings() -> dict:
         "chat_model": values.get(_CHAT_MODEL_KEY, LOCAL_LLM_MODEL),
         "image_model": values.get(_IMAGE_MODEL_KEY, image_models.DEFAULT_MODEL),
         "video_model": values.get(_VIDEO_MODEL_KEY, video_models.DEFAULT_MODEL),
+        "internet_enabled": values.get(_INTERNET_ENABLED_KEY, "false").lower() == "true",
+        "mcp_servers": mcp_servers,
+        "tool_router_model": values.get(_TOOL_ROUTER_MODEL_KEY, DEFAULT_TOOL_ROUTER_MODEL),
+        "default_character_id": values.get(_DEFAULT_CHARACTER_ID_KEY, "") or None,
     }
 
 
@@ -84,9 +133,33 @@ async def set_generation_models(image_model: str | None = None, video_model: str
         await asyncio.to_thread(db.set_settings, values)
 
 
+async def set_internet_settings(internet_enabled: bool, mcp_servers: list[dict], tool_router_model: str):
+    normalized = normalize_mcp_servers(mcp_servers)
+    await asyncio.to_thread(
+        db.set_settings,
+        {
+            _INTERNET_ENABLED_KEY: "true" if internet_enabled else "false",
+            _MCP_SERVERS_KEY: json.dumps(normalized, separators=(",", ":")),
+            _TOOL_ROUTER_MODEL_KEY: tool_router_model,
+        },
+    )
+
+
 async def get_chat_model() -> str:
     values = await asyncio.to_thread(db.get_settings, [_CHAT_MODEL_KEY])
     return values.get(_CHAT_MODEL_KEY, LOCAL_LLM_MODEL)
+
+
+async def get_default_character_id() -> str | None:
+    values = await asyncio.to_thread(db.get_settings, [_DEFAULT_CHARACTER_ID_KEY])
+    return values.get(_DEFAULT_CHARACTER_ID_KEY, "") or None
+
+
+async def set_default_character_id(character_id: str | None) -> None:
+    await asyncio.to_thread(
+        db.set_settings,
+        {_DEFAULT_CHARACTER_ID_KEY: character_id or ""},
+    )
 
 
 def render_system_prompt(name: str, system_prompt: str, conversation_context: str = "") -> str:

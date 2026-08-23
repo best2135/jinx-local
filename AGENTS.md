@@ -115,10 +115,12 @@ Next.js (16, App Router, TS, Tailwind v4) frontend + a self-contained FastAPI
 backend (`api/`) wrapping multiple local AI models behind one interface:
 chat, image generation, and video generation, plus an archive of past
 generations and a settings page for the assistant's name/system prompt.
-Fully standalone — no dependency on any sibling repo — and fully local: chat
-only ever calls a local Ollama server, and image/video generation renders
-through a local ComfyUI instance. No cloud LLM/image APIs are called
-anywhere; there's no config path that sends a prompt off this machine. The
+Fully standalone — no dependency on any sibling repo — and local-first: chat
+inference only ever calls a local Ollama server, and image/video generation
+renders through a local ComfyUI instance. No cloud LLM/image APIs are called.
+Opt-in internet tools can send search queries, requested public page URLs, and
+MCP tool arguments/results over the network, but they are disabled by default
+and all inference remains local. The
 whole stack (`web`, `api`, `ollama`, `comfyui`) ships as one Docker Compose
 bundle — see `compose.yaml` and "Deploy topology" below.
 
@@ -183,6 +185,7 @@ browser → jinx-web (Next.js)
             └─ Route Handlers (app/api/chat[/sessions/[id]][/stream], app/api/image,
                app/api/video[/status/[jobId]][/result/[jobId]],
                app/api/archive[/[id]][/[id]/file], app/api/settings,
+               app/api/characters[/[...path]],
                app/api/models/{image,video,chat,chat-status,download[/status/[jobId]]},
                app/api/pairing/{start,complete}, app/api/devices[/[id]],
                app/api/system/health)
@@ -375,6 +378,21 @@ waiting on a background refresh. `db.py`'s original behavior — truncating
 the first user message to 40 chars — still runs first and stays as the
 fallback if title generation fails or the local LLM is unreachable.
 
+Web chats may optionally bind one CrewAI character before their first message.
+Character profiles, tool permissions, and reviewable memory/lore notes live in
+SQLite (`characters`, `character_notes`, and `chat_sessions.character_id`,
+migration 10). Character turns lazily load base CrewAI and run exactly one
+non-delegating sequential Agent/Task/Crew through `api/character_runtime.py`'s
+local Ollama adapter. Jinx—not CrewAI—owns tool routing/execution, persistence,
+and SSE; CrewAI tools, memory, knowledge, embeddings, cloud providers, tracing,
+and telemetry remain disabled. Evidence is collected before Crew kickoff from
+the intersection of global/chat/character permissions. The visible response is
+persisted before a bounded local metadata call extracts at most two durable
+notes, so metadata failure cannot discard an answer. Non-character chats keep
+their existing direct/LangGraph behavior. The web client sends its default
+character explicitly when creating a session; the backend never applies one
+implicitly, preserving compatibility with mobile clients that have no picker.
+
 When the Chat composer has an installed image model, its optional `visuals`
 mode lets the local chat model render a roleplay scene through a private
 `<image_prompt>...</image_prompt>` directive. FastAPI strips that directive
@@ -508,7 +526,7 @@ Ollama, ComfyUI, the FastAPI backend (`api/`, its own `api/.venv`), and
 ```bash
 npm install
 cp .env.local.example .env.local   # fill in API_SHARED_SECRET
-python3 -m venv api/.venv && api/.venv/bin/pip install -r api/requirements.txt
+python3.12 -m venv api/.venv && api/.venv/bin/pip install -r api/requirements.txt
 ./scripts/dev.sh
 ```
 

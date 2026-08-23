@@ -94,6 +94,9 @@ export interface ChatReply {
   image_error?: string | null;
   title?: string | null;
   mode?: "chat" | "image_generate" | "image_edit";
+  character_id?: string | null;
+  character_name?: string | null;
+  memory_changed?: boolean;
 }
 
 export interface ChatImageResult {
@@ -163,6 +166,18 @@ export function sendChatMessage(
   });
 }
 
+export function generateChatScene(
+  userId: string,
+  sessionId: string,
+  imageModel?: string,
+): Promise<ChatReply> {
+  return callBackend<ChatReply>("/chat/scene", {
+    user_id: userId,
+    session_id: sessionId,
+    ...(imageModel ? { image_model: imageModel } : {}),
+  });
+}
+
 /**
  * SSE variant of sendChatMessage — the caller (a Route Handler) streams the
  * raw response body straight through rather than buffering it, the same
@@ -211,6 +226,10 @@ export interface ChatSession {
   workflow: string;
   pinned: boolean;
   snippet?: string | null;
+  internet_enabled?: boolean | null;
+  character_id?: string | null;
+  character_name?: string | null;
+  character_locked?: boolean;
 }
 
 export function listChatSessions(userId: string, query?: string): Promise<{ sessions: ChatSession[] }> {
@@ -223,11 +242,23 @@ export function createChatSession(
   userId: string,
   model?: string,
   workflow?: string,
-): Promise<{ session_id: string; model: string; workflow: string }> {
-  return callBackend<{ session_id: string; model: string; workflow: string }>("/chat/sessions", {
+  internetEnabled?: boolean,
+  characterId?: string,
+): Promise<{
+  session_id: string;
+  model: string;
+  workflow: string;
+  internet_enabled?: boolean | null;
+  character_id?: string | null;
+  character_name?: string | null;
+  character_locked?: boolean;
+}> {
+  return callBackend("/chat/sessions", {
     user_id: userId,
     ...(model ? { model } : {}),
     ...(workflow ? { workflow } : {}),
+    ...(internetEnabled !== undefined ? { internet_enabled: internetEnabled } : {}),
+    ...(characterId ? { character_id: characterId } : {}),
   });
 }
 
@@ -241,8 +272,16 @@ export interface ChatMessage {
 export function getSessionMessages(
   sessionId: string,
   userId: string,
-): Promise<{ messages: ChatMessage[]; model: string; workflow?: string }> {
-  return callBackendGet<{ messages: ChatMessage[]; model: string; workflow?: string }>(
+): Promise<{
+  messages: ChatMessage[];
+  model: string;
+  workflow?: string;
+  internet_enabled?: boolean | null;
+  character_id?: string | null;
+  character_name?: string | null;
+  character_locked?: boolean;
+}> {
+  return callBackendGet(
     `/chat/sessions/${sessionId}/messages?user_id=${encodeURIComponent(userId)}`,
   );
 }
@@ -252,6 +291,10 @@ export interface ChatSessionUpdate {
   title?: string;
   pinned?: boolean;
   workflow?: string;
+  internet_enabled?: boolean | null;
+  update_internet?: boolean;
+  character_id?: string | null;
+  update_character?: boolean;
 }
 
 export function updateChatSession(
@@ -674,6 +717,7 @@ export interface ModelInfo {
   license_note: string | null;
   source_url: string | null;
   downloadable: boolean;
+  capabilities: string[];
 }
 
 export interface ModelListResult {
@@ -856,6 +900,14 @@ export async function deleteArchiveItem(genId: string, userId: string): Promise<
   await handleResponse<{ ok: boolean }>(res);
 }
 
+export async function deleteAllArchive(userId: string): Promise<{ deleted_count: number }> {
+  const res = await fetch(`${FASTAPI_URL}/archive?user_id=${encodeURIComponent(userId)}`, {
+    method: "DELETE",
+    headers: { "X-Internal-Secret": API_SHARED_SECRET },
+  });
+  return handleResponse<{ ok: boolean; deleted_count: number }>(res);
+}
+
 export interface AssistantSettings {
   name: string;
   tagline: string;
@@ -864,6 +916,200 @@ export interface AssistantSettings {
   chat_model: string;
   image_model: string;
   video_model: string;
+  internet_enabled: boolean;
+  mcp_servers: McpServerConfig[];
+  tool_router_model: string;
+  default_character_id: string | null;
+}
+
+export interface McpServerConfig {
+  name: string;
+  url: string;
+  enabled: boolean;
+}
+
+export interface CharacterInfo {
+  id: string;
+  user_id: string;
+  name: string;
+  role: string;
+  goal: string;
+  backstory: string;
+  style_instructions: string;
+  model_override: string | null;
+  allow_web_search: boolean;
+  allow_web_fetch: boolean;
+  allowed_mcp_urls: string[];
+  import_source: string | null;
+  avatar_updated_at: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CharacterInput {
+  name: string;
+  role: string;
+  goal: string;
+  backstory?: string;
+  style_instructions?: string;
+  model_override?: string | null;
+  allow_web_search?: boolean;
+  allow_web_fetch?: boolean;
+  allowed_mcp_urls?: string[];
+}
+
+export interface CharacterNote {
+  id: string;
+  character_id: string;
+  type: "memory" | "lore";
+  title: string;
+  keywords: string;
+  content: string;
+  normalized_hash: string;
+  source_session_id: string | null;
+  auto_generated: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export function listCharacters(
+  userId: string,
+  includeArchived = false,
+): Promise<{ characters: CharacterInfo[]; default_character_id: string | null }> {
+  const params = new URLSearchParams({ user_id: userId });
+  if (includeArchived) params.set("include_archived", "true");
+  return callBackendGet(`/characters?${params.toString()}`);
+}
+
+export function createCharacter(userId: string, input: CharacterInput): Promise<CharacterInfo> {
+  return callBackend("/characters", { user_id: userId, ...input });
+}
+
+export function updateCharacter(
+  characterId: string,
+  userId: string,
+  input: Partial<CharacterInput>,
+): Promise<CharacterInfo> {
+  return callBackendPatch(`/characters/${encodeURIComponent(characterId)}`, {
+    user_id: userId,
+    ...input,
+    ...(Object.prototype.hasOwnProperty.call(input, "model_override")
+      ? { update_model_override: true }
+      : {}),
+  });
+}
+
+export function setCharacterArchived(
+  characterId: string,
+  userId: string,
+  archived: boolean,
+): Promise<CharacterInfo> {
+  return callBackend(`/characters/${encodeURIComponent(characterId)}/${archived ? "archive" : "restore"}`, {
+    user_id: userId,
+  });
+}
+
+export function setDefaultCharacter(userId: string, characterId: string | null) {
+  return callBackendPut<{ character_id: string | null }>("/characters/default", {
+    user_id: userId,
+    character_id: characterId,
+  });
+}
+
+export function listCharacterNotes(characterId: string, userId: string) {
+  return callBackendGet<{ notes: CharacterNote[] }>(
+    `/characters/${encodeURIComponent(characterId)}/notes?user_id=${encodeURIComponent(userId)}`,
+  );
+}
+
+export function createCharacterNote(
+  characterId: string,
+  userId: string,
+  input: Pick<CharacterNote, "type" | "title" | "keywords" | "content">,
+) {
+  return callBackend<CharacterNote>(`/characters/${encodeURIComponent(characterId)}/notes`, {
+    user_id: userId,
+    ...input,
+  });
+}
+
+export function updateCharacterNote(
+  characterId: string,
+  noteId: string,
+  userId: string,
+  input: Pick<CharacterNote, "title" | "keywords" | "content">,
+) {
+  return callBackendPatch<CharacterNote>(
+    `/characters/${encodeURIComponent(characterId)}/notes/${encodeURIComponent(noteId)}`,
+    { user_id: userId, ...input },
+  );
+}
+
+export function deleteCharacterNote(characterId: string, noteId: string, userId: string) {
+  return callBackendDelete<{ ok: boolean }>(
+    `/characters/${encodeURIComponent(characterId)}/notes/${encodeURIComponent(noteId)}?user_id=${encodeURIComponent(userId)}`,
+  );
+}
+
+export function fetchCharacterAvatar(characterId: string, userId: string): Promise<Response> {
+  const params = new URLSearchParams({ user_id: userId });
+  return fetch(
+    `${FASTAPI_URL}/characters/${encodeURIComponent(characterId)}/avatar?${params.toString()}`,
+    { headers: { "X-Internal-Secret": API_SHARED_SECRET } },
+  );
+}
+
+export async function updateCharacterAvatar(
+  characterId: string,
+  userId: string,
+  data: ArrayBuffer,
+  contentType: string,
+): Promise<CharacterInfo> {
+  const params = new URLSearchParams({ user_id: userId });
+  const response = await fetch(
+    `${FASTAPI_URL}/characters/${encodeURIComponent(characterId)}/avatar?${params.toString()}`,
+    {
+      method: "PUT",
+      headers: {
+        "Content-Type": contentType,
+        "X-Internal-Secret": API_SHARED_SECRET,
+      },
+      body: data,
+    },
+  );
+  return handleResponse<CharacterInfo>(response);
+}
+
+export async function deleteCharacterAvatar(
+  characterId: string,
+  userId: string,
+): Promise<CharacterInfo> {
+  const params = new URLSearchParams({ user_id: userId });
+  const response = await fetch(
+    `${FASTAPI_URL}/characters/${encodeURIComponent(characterId)}/avatar?${params.toString()}`,
+    {
+      method: "DELETE",
+      headers: { "X-Internal-Secret": API_SHARED_SECRET },
+    },
+  );
+  return handleResponse<CharacterInfo>(response);
+}
+
+export function importBrowserCharacterContext(
+  userId: string,
+  input: {
+    assistant_name: string;
+    persona: string;
+    memories: string[];
+    lore: Array<{ id: string; title: string; keywords: string; content: string }>;
+    active_session_id?: string;
+  },
+) {
+  return callBackend<{ character: CharacterInfo; created: boolean; attached: boolean }>(
+    "/characters/import-context",
+    { user_id: userId, ...input },
+  );
 }
 
 export function getAssistantSettings(): Promise<AssistantSettings> {
@@ -878,6 +1124,9 @@ export async function updateAssistantSettings(
   chatModel: string,
   imageModel = "",
   videoModel = "",
+  internetEnabled = false,
+  mcpServers: McpServerConfig[] = [],
+  toolRouterModel = "qwen3.5:9b",
 ): Promise<AssistantSettings> {
   const res = await fetch(`${FASTAPI_URL}/settings`, {
     method: "PUT",
@@ -893,6 +1142,9 @@ export async function updateAssistantSettings(
       chat_model: chatModel,
       image_model: imageModel,
       video_model: videoModel,
+      internet_enabled: internetEnabled,
+      mcp_servers: mcpServers,
+      tool_router_model: toolRouterModel,
     }),
   });
   return handleResponse<AssistantSettings>(res);

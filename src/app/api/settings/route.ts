@@ -21,6 +21,9 @@ export async function PUT(request: Request) {
     chat_model: chatModel,
     image_model: imageModel,
     video_model: videoModel,
+    internet_enabled: internetEnabled,
+    mcp_servers: mcpServers,
+    tool_router_model: toolRouterModel,
   } = await request.json();
   if (typeof name !== "string" || !name.trim()) {
     return NextResponse.json({ error: "name can't be empty" }, { status: 400 });
@@ -38,6 +41,20 @@ export async function PUT(request: Request) {
       typeof chatModel === "string" ? chatModel.trim() : "",
       typeof imageModel === "string" ? imageModel.trim() : "",
       typeof videoModel === "string" ? videoModel.trim() : "",
+      internetEnabled === true,
+      Array.isArray(mcpServers)
+        ? mcpServers
+            .filter((server) => server && typeof server === "object")
+            .map((server) => {
+              const candidate = server as { name?: unknown; url?: unknown; enabled?: unknown };
+              return {
+                name: typeof candidate.name === "string" ? candidate.name.trim() : "",
+                url: typeof candidate.url === "string" ? candidate.url.trim() : "",
+                enabled: candidate.enabled === true,
+              };
+            })
+        : [],
+      typeof toolRouterModel === "string" ? toolRouterModel.trim() : "qwen3.5:9b",
     );
     return NextResponse.json(result);
   } catch (err) {

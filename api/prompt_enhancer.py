@@ -10,16 +10,13 @@ anything else.
 Deliberately pinned to `_ENHANCER_MODEL` below rather than reading
 `config.LOCAL_LLM_MODEL` — the enhancer must keep working the same way
 regardless of which chat model the user has selected as their default, so
-it doesn't drift if that setting changes. qwen3.5:9b must be pulled in
-Ollama for this to work; it's the same model config.LOCAL_LLM_MODEL
-defaults to, so a stock install already has it.
+it doesn't drift if that setting changes. The local uncensored Qwen model
+must be pulled in Ollama for this to work.
 
-`_MODEL_OVERRIDES` swaps the enhancer model for specific model_keys —
-currently just wai_nsfw_illustrious, the one NSFW-capable image checkpoint,
-since the default aligned qwen3.5:9b can refuse or sanitize an explicit
-prompt instead of rewriting it. Both must be pulled in Ollama for the
-respective path to work; the enhancer falls back to the raw prompt if
-either isn't (same as any other Ollama failure, see below).
+`_MODEL_OVERRIDES` selects the explicit NSFW system prompt for specific
+model_keys — currently just wai_nsfw_illustrious, the one NSFW-capable image
+checkpoint. The enhancer falls back to the raw prompt if the local model
+isn't available (same as any other Ollama failure, see below).
 
 Swapping the *model* alone isn't enough — the default system prompt below
 tells even the uncensored model to write a generically "artistic" prompt,
@@ -39,7 +36,7 @@ checkpoint is itself NSFW-specific and none are listed in
 """
 from api.llm import _call_local
 
-_ENHANCER_MODEL = "qwen3.5:9b"
+_ENHANCER_MODEL = "hf.co/mradermacher/Qwen3.5-9B-Claude-4.6-Opus-Deckard-V4.2-Uncensored-Heretic-Thinking-i1-GGUF:i1-Q4_K_M"
 
 _MODEL_OVERRIDES = {
     "wai_nsfw_illustrious": "hf.co/mradermacher/Qwen3.5-9B-Claude-4.6-Opus-Deckard-V4.2-Uncensored-Heretic-Thinking-i1-GGUF:i1-Q4_K_M",

@@ -2,13 +2,21 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Download, Images, Loader2, Pencil, RotateCcw, X } from "lucide-react";
+import { Download, Ellipsis, Images, Loader2, Pencil, RotateCcw, ScanLine, Trash2, Video, WandSparkles, X } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useGeneration } from "@/components/GenerationProvider";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Skeleton } from "@/components/ui/skeleton";
 import { saveChatImageDraft } from "@/lib/chat-storage";
 
 interface GenerationInfo {
@@ -62,6 +70,8 @@ export function ArchiveClient() {
   const [active, setActive] = useState<GenerationInfo | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<GenerationInfo | null>(null);
+  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
   const [animatingId, setAnimatingId] = useState<string | null>(null);
   const [operationPendingKey, setOperationPendingKey] = useState<string | null>(null);
 
@@ -188,9 +198,26 @@ export function ArchiveClient() {
     if (deleted) setDeleteTarget(null);
   }
 
+  async function deleteAllGenerations() {
+    setDeletingAll(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/archive", { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error ?? "couldn't delete the archive");
+      setGenerations([]);
+      setActive(null);
+      setDeleteAllOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "couldn't delete the archive");
+    } finally {
+      setDeletingAll(false);
+    }
+  }
+
   return (
     <div
-      className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-6 px-4 py-7 sm:px-7 sm:py-8"
+      className="app-page mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-6"
       aria-busy={generations === null}
     >
       <header className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-5">
@@ -198,9 +225,28 @@ export function ArchiveClient() {
           <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Library</p>
           <h1 className="mt-2 font-display text-3xl font-semibold tracking-[-0.055em] sm:text-4xl">Archive</h1>
         </div>
-        <p className="font-mono text-xs text-muted-foreground">
-          {generations === null ? "loading" : `${generations.length} ${generations.length === 1 ? "item" : "items"}`}
-        </p>
+        <div className="flex items-center gap-2">
+          {generations === null ? (
+            <Skeleton className="h-4 w-16" aria-hidden />
+          ) : (
+            <p className="font-mono text-xs text-muted-foreground">
+              {generations.length} {generations.length === 1 ? "item" : "items"}
+            </p>
+          )}
+          {generations && generations.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setDeleteAllOpen(true)}
+              disabled={deletingAll}
+              className="text-destructive"
+            >
+              <Trash2 />
+              Delete all
+            </Button>
+          )}
+        </div>
       </header>
 
       {error && (
@@ -210,9 +256,17 @@ export function ArchiveClient() {
       )}
 
       {generations === null && (
-        <p role="status" className="text-sm text-muted-foreground">
-          loading archive…
-        </p>
+        <div role="status" aria-label="Loading archive" className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+          {Array.from({ length: 8 }, (_, index) => (
+            <Card key={index} className="gap-0 overflow-hidden p-0" aria-hidden>
+              <Skeleton className="aspect-square w-full rounded-none" />
+              <div className="space-y-2 p-3">
+                <Skeleton className="h-4 w-4/5" />
+                <Skeleton className="h-3 w-3/5" />
+              </div>
+            </Card>
+          ))}
+        </div>
       )}
 
       {generations !== null && generations.length === 0 && !error && (
@@ -309,18 +363,25 @@ export function ArchiveClient() {
         >
           {active && (
             <>
-              <div className="flex flex-col gap-3 border-b px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-                <DialogTitle className="font-display text-lg font-medium">
-                  {active.kind === "image" ? "image" : "video"}
-                </DialogTitle>
-                <DialogDescription className="sr-only">{active.prompt}</DialogDescription>
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="border-b">
+                <div className="flex min-w-0 items-center justify-between gap-4 px-5 pt-3.5">
+                  <DialogTitle className="min-w-0 truncate font-display text-lg font-medium">
+                    {active.kind === "image" ? "Image preview" : "Video preview"}
+                  </DialogTitle>
+                  <DialogDescription className="sr-only">{active.prompt}</DialogDescription>
+                  <Button type="button" variant="ghost" size="icon-sm" onClick={() => setActive(null)} aria-label="Close preview">
+                    <X />
+                  </Button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 px-5 pt-3 pb-3.5">
                   <Button asChild variant="outline" size="sm">
                     <a href={`/api/archive/${active.id}/file`} download={downloadName(active)}>
-                      download
+                      <Download />
+                      Download
                     </a>
                   </Button>
-                  {active.kind === "image" && (
+                  {active.kind === "image" ? (
                     <>
                       <Button
                         type="button"
@@ -329,7 +390,7 @@ export function ArchiveClient() {
                         onClick={() => sendImageToChat(active, "image_generate")}
                       >
                         <RotateCcw />
-                        reuse prompt
+                        Reuse prompt
                       </Button>
                       <Button
                         type="button"
@@ -338,50 +399,62 @@ export function ArchiveClient() {
                         onClick={() => sendImageToChat(active, "image_edit")}
                       >
                         <Pencil />
-                        edit in chat
+                        Edit in chat
                       </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => void runOperation("upscale_image", active)}
-                        disabled={operationPendingKey !== null}
-                      >
-                        {operationPendingKey === `${active.id}:upscale_image` ? "upscaling…" : "upscale"}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => void runOperation("image_to_video", active)}
-                        disabled={operationPendingKey !== null}
-                      >
-                        {operationPendingKey === `${active.id}:image_to_video` ? "animating…" : "quick animate"}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => void animateGeneration(active)}
-                        disabled={animatingId === active.id}
-                      >
-                        {animatingId === active.id ? "loading…" : "animate this image"}
-                      </Button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button type="button" variant="outline" size="sm">
+                            <Ellipsis />
+                            More
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="min-w-52">
+                          <DropdownMenuItem
+                            disabled={operationPendingKey !== null}
+                            onSelect={() => void runOperation("upscale_image", active)}
+                          >
+                            <ScanLine />
+                            {operationPendingKey === `${active.id}:upscale_image` ? "Upscaling…" : "Upscale"}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={operationPendingKey !== null}
+                            onSelect={() => void runOperation("image_to_video", active)}
+                          >
+                            <WandSparkles />
+                            {operationPendingKey === `${active.id}:image_to_video` ? "Animating…" : "Quick animate"}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={animatingId === active.id}
+                            onSelect={() => void animateGeneration(active)}
+                          >
+                            <Video />
+                            {animatingId === active.id ? "Opening Video…" : "Open in Video"}
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            variant="destructive"
+                            disabled={deletingId === active.id}
+                            onSelect={() => setDeleteTarget(active)}
+                          >
+                            <Trash2 />
+                            {deletingId === active.id ? "Deleting…" : "Delete"}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setDeleteTarget(active)}
+                      disabled={deletingId === active.id}
+                      className="text-destructive"
+                    >
+                      <Trash2 />
+                      {deletingId === active.id ? "Deleting…" : "Delete"}
+                    </Button>
                   )}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setDeleteTarget(active)}
-                    disabled={deletingId === active.id}
-                    className="text-destructive"
-                  >
-                    {deletingId === active.id ? "deleting…" : "delete"}
-                  </Button>
-                  <Button type="button" variant="ghost" size="icon-sm" onClick={() => setActive(null)} aria-label="close">
-                    <X />
-                  </Button>
                 </div>
               </div>
               <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto overscroll-contain bg-muted p-4">
@@ -427,6 +500,15 @@ export function ArchiveClient() {
         pending={deleteTarget !== null && deletingId === deleteTarget.id}
         onConfirm={() => void confirmDelete()}
         onClose={() => setDeleteTarget(null)}
+      />
+      <ConfirmDialog
+        open={deleteAllOpen}
+        title="Delete all generations?"
+        description="This permanently removes every image and video in the local archive."
+        confirmLabel="Delete all"
+        pending={deletingAll}
+        onConfirm={() => void deleteAllGenerations()}
+        onClose={() => setDeleteAllOpen(false)}
       />
     </div>
   );

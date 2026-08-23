@@ -30,12 +30,12 @@ class EnhancePromptTests(unittest.TestCase):
         self.assertEqual(model, prompt_enhancer._ENHANCER_MODEL)
 
     @patch("api.prompt_enhancer._call_local", return_value="enhanced")
-    def test_nsfw_model_key_uses_the_override_model(self, mock_call):
+    def test_nsfw_model_key_uses_the_uncensored_enhancer_model(self, mock_call):
         prompt_enhancer.enhance_prompt("a cat", "image", "wai_nsfw_illustrious")
 
         model = mock_call.call_args[0][3]
         self.assertEqual(model, prompt_enhancer._MODEL_OVERRIDES["wai_nsfw_illustrious"])
-        self.assertNotEqual(model, prompt_enhancer._ENHANCER_MODEL)
+        self.assertEqual(model, prompt_enhancer._ENHANCER_MODEL)
 
     @patch("api.prompt_enhancer._call_local", return_value="enhanced")
     def test_nsfw_model_key_uses_the_explicit_system_prompt(self, mock_call):

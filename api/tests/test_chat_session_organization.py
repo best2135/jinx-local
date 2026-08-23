@@ -141,6 +141,19 @@ class ChatSessionOrganizationTests(unittest.TestCase):
         session = db.get_session(session_id, "local-user", "fallback")
         self.assertEqual(session["title"], "My research")
 
+    def test_delete_session_with_linked_generation_detaches_instead_of_failing(self):
+        session_id = self.create_chat(title="Roleplay scene")
+        gen_id = db.record_generation(
+            "local-user", "image", "test-model", "a scene", "scene.png", session_id=session_id,
+        )
+
+        self.assertTrue(db.delete_session(session_id, "local-user"))
+
+        generation = db.get_generation(gen_id, "local-user")
+        self.assertIsNotNone(generation)
+        self.assertIsNone(generation["session_id"])
+        self.assertIsNone(db.get_session(session_id, "local-user", "fallback"))
+
     def test_branch_starts_unpinned(self):
         source_id = self.create_chat(title="Pinned source", message="First turn")
         db.update_session_metadata(source_id, "local-user", pinned=True)
@@ -149,6 +162,25 @@ class ChatSessionOrganizationTests(unittest.TestCase):
 
         self.assertIsNotNone(branch)
         self.assertFalse(branch["pinned"])
+
+    def test_internet_access_inherits_until_chat_override_is_saved(self):
+        session_id = self.create_chat()
+
+        session = db.get_session(session_id, "local-user")
+        self.assertIsNone(session["internet_enabled"])
+
+        self.assertTrue(
+            db.update_session_metadata(
+                session_id,
+                "local-user",
+                internet_enabled=True,
+                update_internet=True,
+            )
+        )
+        self.assertIs(db.get_session(session_id, "local-user")["internet_enabled"], True)
+
+        branch = db.branch_session(session_id, "local-user")
+        self.assertIs(branch["internet_enabled"], True)
         stored = db.get_session(branch["id"], "local-user", "fallback")
         self.assertFalse(stored["pinned"])
 

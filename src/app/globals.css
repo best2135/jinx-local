@@ -22,6 +22,8 @@
   --code-operator: oklch(0.52 0.12 345);
 
   --control-min-size: 2.75rem;
+  --app-page-gutter: 1rem;
+  --app-page-block: 1.5rem;
   --dur-short: 140ms;
   --dur-medium: 220ms;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -186,17 +188,18 @@ body {
    accessibility floor kept from the original design system, applied on
    top of shadcn's own (visually more compact) default button sizing.
 
-   RadioGroupItem and Checkbox own their accessible hit area through an
+   RadioGroupItem, Checkbox, and Switch own their accessible hit area through an
    invisible pseudo-element, so their painted controls must stay at the
    component's intended 16px size instead of inheriting the button floor. */
-button:not([data-slot="radio-group-item"]):not([data-slot="checkbox"]),
+button:not([data-slot="radio-group-item"]):not([data-slot="checkbox"]):not([data-slot="switch"]),
 .action-target:not([data-slot="checkbox"]) {
   min-width: var(--control-min-size);
   min-height: var(--control-min-size);
 }
 
 [data-slot="radio-group-item"],
-[data-slot="checkbox"] {
+[data-slot="checkbox"],
+[data-slot="switch"] {
   min-width: 1rem;
   min-height: 1rem;
 }
@@ -244,6 +247,8 @@ button:not([data-slot="radio-group-item"]):not([data-slot="checkbox"]),
 
 .app-page {
   min-width: 0;
+  padding-block: var(--app-page-block);
+  padding-inline: var(--app-page-gutter);
 }
 
 .chat-workspace {
@@ -436,6 +441,13 @@ button:not([data-slot="radio-group-item"]):not([data-slot="checkbox"]),
 @media (max-width: 639px) {
   .chat-workspace {
     min-height: auto;
+  }
+}
+
+@media (min-width: 640px) {
+  :root {
+    --app-page-gutter: 1.75rem;
+    --app-page-block: 1.75rem;
   }
 }
 

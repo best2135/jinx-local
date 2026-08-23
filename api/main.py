@@ -21,12 +21,16 @@ import threading
 import uuid
 from typing import Literal
 
-from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api import (
+    character_avatars,
+    character_memory,
+    character_runtime,
+    character_store,
     chat_store,
     code_assistant,
     db,
@@ -46,10 +50,23 @@ from api import (
     workspace_index,
     workspaces,
 )
-from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
+from api.chat_visuals import (
+    IMAGE_TOOL_INSTRUCTIONS,
+    add_image_tool_instructions,
+    extract_image_prompt,
+    scene_generation_prompt,
+)
 from api.image_intent import route_image_intent
 from api.image_models import MODEL_CHOICES
-from api.llm import _call_local, generate_title, stream_local
+from api.llm import (
+    ToolRouterUnavailableError,
+    _call_local,
+    call_local_with_internet_tools,
+    collect_internet_evidence,
+    generate_title,
+    needs_external_tools,
+    stream_local,
+)
 from api.providers import comfyui
 
 PAIRING_CODE_TTL_SECONDS = 300
@@ -93,6 +110,12 @@ class ChatRequest(BaseModel):
     attachments: list[ChatImageInput] = Field(default_factory=list)
 
 
+class ChatSceneRequest(BaseModel):
+    user_id: str
+    session_id: str
+    image_model: str | None = None
+
+
 class ChatAttachment(BaseModel):
     kind: str
     generation_id: str
@@ -128,6 +151,9 @@ class ChatResponse(BaseModel):
     image_error: str | None = None
     title: str | None = None
     mode: Literal["chat", "image_generate", "image_edit"] = "chat"
+    character_id: str | None = None
+    character_name: str | None = None
+    memory_changed: bool = False
 
 
 class ImageRequest(BaseModel):
@@ -240,12 +266,18 @@ class SessionCreateRequest(BaseModel):
     user_id: str
     model: str | None = None
     workflow: str | None = "general"
+    internet_enabled: bool | None = None
+    character_id: str | None = None
 
 
 class SessionCreateResponse(BaseModel):
     session_id: str
     model: str
     workflow: str = "general"
+    internet_enabled: bool | None = None
+    character_id: str | None = None
+    character_name: str | None = None
+    character_locked: bool = False
 
 
 class SessionInfo(BaseModel):
@@ -256,6 +288,10 @@ class SessionInfo(BaseModel):
     workflow: str = "general"
     pinned: bool = False
     snippet: str | None = None
+    internet_enabled: bool | None = None
+    character_id: str | None = None
+    character_name: str | None = None
+    character_locked: bool = False
 
 
 class SessionUpdateRequest(BaseModel):
@@ -264,6 +300,10 @@ class SessionUpdateRequest(BaseModel):
     title: str | None = None
     pinned: bool | None = None
     workflow: str | None = None
+    internet_enabled: bool | None = None
+    update_internet: bool = False
+    character_id: str | None = None
+    update_character: bool = False
 
 
 class SessionBranchRequest(BaseModel):
@@ -286,6 +326,16 @@ class MessagesResponse(BaseModel):
     messages: list[MessageInfo]
     model: str
     workflow: str = "general"
+    internet_enabled: bool | None = None
+    character_id: str | None = None
+    character_name: str | None = None
+    character_locked: bool = False
+
+
+class McpServerConfig(BaseModel):
+    name: str
+    url: str
+    enabled: bool = True
 
 
 class GenerationInfo(BaseModel):
@@ -313,6 +363,10 @@ class SettingsResponse(BaseModel):
     chat_model: str
     image_model: str
     video_model: str
+    internet_enabled: bool = False
+    mcp_servers: list[McpServerConfig] = Field(default_factory=list)
+    tool_router_model: str = settings_store.DEFAULT_TOOL_ROUTER_MODEL
+    default_character_id: str | None = None
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -323,6 +377,128 @@ class SettingsUpdateRequest(BaseModel):
     chat_model: str = ""
     image_model: str = ""
     video_model: str = ""
+    internet_enabled: bool = False
+    mcp_servers: list[McpServerConfig] = Field(default_factory=list)
+    tool_router_model: str = settings_store.DEFAULT_TOOL_ROUTER_MODEL
+
+
+class CharacterCreateRequest(BaseModel):
+    user_id: str
+    name: str
+    role: str
+    goal: str
+    backstory: str = ""
+    style_instructions: str = ""
+    model_override: str | None = None
+    allow_web_search: bool = False
+    allow_web_fetch: bool = False
+    allowed_mcp_urls: list[str] = Field(default_factory=list)
+
+
+class CharacterUpdateRequest(BaseModel):
+    user_id: str
+    name: str | None = None
+    role: str | None = None
+    goal: str | None = None
+    backstory: str | None = None
+    style_instructions: str | None = None
+    model_override: str | None = None
+    update_model_override: bool = False
+    allow_web_search: bool | None = None
+    allow_web_fetch: bool | None = None
+    allowed_mcp_urls: list[str] | None = None
+
+
+class CharacterInfo(BaseModel):
+    id: str
+    user_id: str
+    name: str
+    role: str
+    goal: str
+    backstory: str
+    style_instructions: str
+    model_override: str | None = None
+    allow_web_search: bool = False
+    allow_web_fetch: bool = False
+    allowed_mcp_urls: list[str] = Field(default_factory=list)
+    import_source: str | None = None
+    avatar_updated_at: str | None = None
+    archived_at: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class CharacterListResponse(BaseModel):
+    characters: list[CharacterInfo]
+    default_character_id: str | None = None
+
+
+class CharacterArchiveRequest(BaseModel):
+    user_id: str
+
+
+class CharacterDefaultRequest(BaseModel):
+    user_id: str
+    character_id: str | None = None
+
+
+class CharacterDefaultResponse(BaseModel):
+    character_id: str | None = None
+
+
+class CharacterNoteRequest(BaseModel):
+    user_id: str
+    type: Literal["memory", "lore"]
+    title: str = ""
+    keywords: str = ""
+    content: str
+
+
+class CharacterNoteUpdateRequest(BaseModel):
+    user_id: str
+    title: str = ""
+    keywords: str = ""
+    content: str
+
+
+class CharacterNoteInfo(BaseModel):
+    id: str
+    character_id: str
+    type: Literal["memory", "lore"]
+    title: str
+    keywords: str
+    content: str
+    normalized_hash: str
+    source_session_id: str | None = None
+    auto_generated: bool = False
+    created_at: str
+    updated_at: str
+
+
+class CharacterNotesResponse(BaseModel):
+    notes: list[CharacterNoteInfo]
+
+
+class BrowserContextLore(BaseModel):
+    id: str = ""
+    title: str = ""
+    keywords: str = ""
+    content: str = ""
+
+
+class CharacterImportRequest(BaseModel):
+    user_id: str
+    assistant_name: str = "Jinx"
+    persona: str = ""
+    memories: list[str] = Field(default_factory=list)
+    lore: list[BrowserContextLore] = Field(default_factory=list)
+    active_session_id: str | None = None
+
+
+class CharacterImportResponse(BaseModel):
+    character: CharacterInfo
+    created: bool
+    attached: bool
 
 
 class WorkspaceConfigResponse(BaseModel):
@@ -664,6 +840,83 @@ async def _prepare_workflow_prompt(
     )
 
 
+def _internet_enabled_for_session(session: dict, settings: dict) -> bool:
+    override = session.get("internet_enabled")
+    return bool(settings.get("internet_enabled", False)) if override is None else bool(override)
+
+
+async def _character_turn_inputs(
+    *,
+    session: dict,
+    user_id: str,
+    settings: dict,
+    history: list[dict],
+    message: str,
+    on_status=None,
+) -> dict:
+    character_id = session.get("character_id")
+    if not character_id:
+        raise HTTPException(status_code=400, detail="this chat has no character")
+    character = await character_store.get_character(str(character_id), user_id)
+    if character is None:
+        raise HTTPException(status_code=409, detail="the assigned character is no longer available")
+
+    model = str(session.get("model") or settings["chat_model"])
+    model_warning = None
+    if character.get("model_override"):
+        try:
+            resolved = await asyncio.to_thread(
+                models_download.resolve_installed_chat_model,
+                str(character["model_override"]),
+            )
+        except models_download.OllamaUnavailableError:
+            resolved = None
+        if resolved:
+            model = resolved
+        else:
+            model_warning = (
+                f"Character model {character['model_override']} is unavailable; using {model}."
+            )
+
+    character_context = await character_store.compile_character_context(character, message)
+    internet_enabled = _internet_enabled_for_session(session, settings)
+    external_required = needs_external_tools(message, settings.get("mcp_servers", []))
+    evidence = None
+    evidence_used = False
+    tool_warnings: list[str] = []
+    if internet_enabled:
+        packet = await collect_internet_evidence(
+            history,
+            message,
+            model,
+            settings.get("mcp_servers", []),
+            settings.get("tool_router_model", settings_store.DEFAULT_TOOL_ROUTER_MODEL),
+            allow_web_search=character["allow_web_search"],
+            allow_web_fetch=character["allow_web_fetch"],
+            allowed_mcp_urls=set(character["allowed_mcp_urls"]),
+            on_status=on_status,
+        )
+        evidence = packet.text
+        evidence_used = packet.tool_used
+        tool_warnings = packet.warnings
+
+    workflow = workflows.normalize_workflow(session.get("workflow"))
+    return {
+        "character": character,
+        "model": model,
+        "model_warning": model_warning,
+        "character_context": character_context,
+        "application_guidance": settings_store.render_system_prompt(
+            settings["name"], settings["system_prompt"]
+        ),
+        "workflow_instruction": workflows.WORKFLOWS[workflow].instruction,
+        "evidence": evidence,
+        "evidence_used": evidence_used,
+        "external_facts_unverified": external_required and not evidence_used,
+        "tool_warnings": tool_warnings,
+    }
+
+
 async def _select_installed_image_model(candidate: str | None, *, require_edit: bool = False) -> str | None:
     """Return an installed image model, optionally constrained to img2img."""
 
@@ -818,6 +1071,87 @@ async def _render_chat_image(
         mode=mode,
     )
     return response, attachment
+
+
+async def _persist_character_reply(
+    *,
+    req: ChatRequest,
+    history: list[dict],
+    message: str,
+    raw_reply: str,
+    input_attachment: ChatInputAttachments | None,
+    chat_model: str,
+) -> dict:
+    visible_reply, image_prompt = (
+        extract_image_prompt(raw_reply)
+        if req.allow_image_generation
+        else (raw_reply.strip(), None)
+    )
+    image_response = None
+    image_attachment = None
+    image_error = None
+    if image_prompt:
+        image_model = await _select_installed_image_model(req.image_model)
+        if image_model is None:
+            image_error = "No installed image model is available. Download one in Settings to render scenes."
+        else:
+            try:
+                image_response, image_attachment = await _render_chat_image(
+                    req.user_id, image_prompt, image_model, req.session_id
+                )
+            except TimeoutError:
+                image_error = "The local image render timed out; the character reply was saved without an image."
+            except Exception as exc:
+                print(f"[api/character] local image render failed: {type(exc).__name__}")
+                image_error = "The local image model could not render this scene; the character reply was saved."
+    visible_reply = visible_reply or "I rendered the moment."
+    is_first_turn = not history
+    await chat_store.append_turn(
+        req.session_id,
+        "USER",
+        message,
+        input_attachment.model_dump() if input_attachment else None,
+    )
+    await chat_store.append_turn(
+        req.session_id,
+        "CHATBOT",
+        visible_reply,
+        image_attachment.model_dump() if image_attachment else None,
+    )
+    return {
+        "reply": visible_reply,
+        "image": image_response,
+        "image_error": image_error,
+        "is_first_turn": is_first_turn,
+        "model": chat_model,
+    }
+
+
+async def _extract_character_metadata(
+    *,
+    req: ChatRequest,
+    character: dict,
+    message: str,
+    reply: str,
+    chat_model: str,
+    is_first_turn: bool,
+) -> tuple[str | None, bool]:
+    try:
+        title, memory_changed = await character_memory.extract_title_and_memory(
+            user_id=req.user_id,
+            session_id=req.session_id,
+            character=character,
+            user_message=message,
+            assistant_reply=reply,
+            model=chat_model,
+            first_turn=is_first_turn,
+        )
+        if title:
+            await chat_store.update_session_metadata(req.session_id, req.user_id, title=title)
+        return title, memory_changed
+    except Exception as exc:
+        print(f"[api/character-memory] metadata persistence skipped: {type(exc).__name__}")
+        return None, False
 
 
 async def _handle_direct_image_chat(
@@ -1430,6 +1764,289 @@ async def chat_model_status(tag: str, x_internal_secret: str | None = Header(def
     return ChatModelStatusResponse(installed=installed)
 
 
+async def _canonical_character_model(value: str | None) -> str | None:
+    candidate = (value or "").strip()
+    return await _resolve_installed_chat_model(candidate) if candidate else None
+
+
+@app.get("/characters", response_model=CharacterListResponse)
+async def list_characters(
+    user_id: str,
+    include_archived: bool = False,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    characters, default_character_id = await asyncio.gather(
+        character_store.list_characters(user_id, include_archived),
+        settings_store.get_default_character_id(),
+    )
+    return CharacterListResponse(
+        characters=[CharacterInfo(**character) for character in characters],
+        default_character_id=default_character_id,
+    )
+
+
+@app.post("/characters", response_model=CharacterInfo)
+async def create_character(
+    req: CharacterCreateRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    values = req.model_dump(exclude={"user_id"})
+    values["model_override"] = await _canonical_character_model(req.model_override)
+    try:
+        character = await character_store.create_character(req.user_id, values)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return CharacterInfo(**character)
+
+
+@app.get("/characters/default", response_model=CharacterDefaultResponse)
+async def get_default_character(
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    character_id = await settings_store.get_default_character_id()
+    if character_id:
+        character = await character_store.get_character(character_id, user_id)
+        if character is None or character["archived_at"] is not None:
+            await settings_store.set_default_character_id(None)
+            character_id = None
+    return CharacterDefaultResponse(character_id=character_id)
+
+
+@app.put("/characters/default", response_model=CharacterDefaultResponse)
+async def update_default_character(
+    req: CharacterDefaultRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    if req.character_id is not None:
+        character = await character_store.get_character(req.character_id, req.user_id)
+        if character is None or character["archived_at"] is not None:
+            raise HTTPException(status_code=404, detail="unknown active character")
+    await settings_store.set_default_character_id(req.character_id)
+    return CharacterDefaultResponse(character_id=req.character_id)
+
+
+@app.post("/characters/import-context", response_model=CharacterImportResponse)
+async def import_character_context(
+    req: CharacterImportRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        result = await character_store.import_browser_context(
+            req.user_id,
+            assistant_name=req.assistant_name,
+            persona=req.persona,
+            memories=req.memories,
+            lore=[item.model_dump() for item in req.lore],
+            active_session_id=req.active_session_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return CharacterImportResponse(
+        character=CharacterInfo(**result["character"]),
+        created=result["created"],
+        attached=result["attached"],
+    )
+
+
+@app.get("/characters/{character_id}", response_model=CharacterInfo)
+async def get_character(
+    character_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    character = await character_store.get_character(character_id, user_id)
+    if character is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterInfo(**character)
+
+
+@app.get("/characters/{character_id}/avatar")
+async def get_character_avatar(
+    character_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    path = await asyncio.to_thread(character_avatars.get_avatar_path, character_id, user_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="profile picture not found")
+    return FileResponse(
+        path,
+        media_type="image/webp",
+        filename=f"{character_id}.webp",
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
+@app.put("/characters/{character_id}/avatar", response_model=CharacterInfo)
+async def put_character_avatar(
+    character_id: str,
+    user_id: str,
+    request: Request,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > character_avatars.MAX_AVATAR_BYTES:
+            raise HTTPException(status_code=413, detail="profile picture must be 5 MB or smaller")
+        chunks.append(chunk)
+    try:
+        character = await asyncio.to_thread(
+            character_avatars.save_avatar,
+            character_id,
+            user_id,
+            b"".join(chunks),
+            request.headers.get("content-type", ""),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if character is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterInfo(**character)
+
+
+@app.delete("/characters/{character_id}/avatar", response_model=CharacterInfo)
+async def delete_character_avatar(
+    character_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        character = await asyncio.to_thread(
+            character_avatars.delete_avatar, character_id, user_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if character is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterInfo(**character)
+
+
+@app.patch("/characters/{character_id}", response_model=CharacterInfo)
+async def update_character(
+    character_id: str,
+    req: CharacterUpdateRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    raw = req.model_dump(exclude_unset=True, exclude={"user_id", "update_model_override"})
+    values = {key: value for key, value in raw.items() if value is not None}
+    if req.update_model_override:
+        values["model_override"] = await _canonical_character_model(req.model_override)
+    elif "model_override" in values:
+        values.pop("model_override")
+    if not values:
+        raise HTTPException(status_code=400, detail="at least one character field is required")
+    try:
+        character = await character_store.update_character(character_id, req.user_id, values)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if character is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterInfo(**character)
+
+
+@app.post("/characters/{character_id}/archive", response_model=CharacterInfo)
+async def archive_character(
+    character_id: str,
+    req: CharacterArchiveRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    character = await character_store.set_archived(character_id, req.user_id, True)
+    if character is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterInfo(**character)
+
+
+@app.post("/characters/{character_id}/restore", response_model=CharacterInfo)
+async def restore_character(
+    character_id: str,
+    req: CharacterArchiveRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    character = await character_store.set_archived(character_id, req.user_id, False)
+    if character is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterInfo(**character)
+
+
+@app.get("/characters/{character_id}/notes", response_model=CharacterNotesResponse)
+async def list_character_notes(
+    character_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    notes = await character_store.list_notes(character_id, user_id)
+    if notes is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterNotesResponse(notes=[CharacterNoteInfo(**note) for note in notes])
+
+
+@app.post("/characters/{character_id}/notes", response_model=CharacterNoteInfo)
+async def create_character_note(
+    character_id: str,
+    req: CharacterNoteRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        note = await character_store.create_note(
+            character_id, req.user_id, req.model_dump(exclude={"user_id"})
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if note is None:
+        raise HTTPException(status_code=404, detail="unknown character")
+    return CharacterNoteInfo(**note)
+
+
+@app.patch("/characters/{character_id}/notes/{note_id}", response_model=CharacterNoteInfo)
+async def update_character_note(
+    character_id: str,
+    note_id: str,
+    req: CharacterNoteUpdateRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        note = await character_store.update_note(
+            character_id, note_id, req.user_id, req.model_dump(exclude={"user_id"})
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if note is None:
+        raise HTTPException(status_code=404, detail="unknown character note")
+    return CharacterNoteInfo(**note)
+
+
+@app.delete("/characters/{character_id}/notes/{note_id}")
+async def delete_character_note(
+    character_id: str,
+    note_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    if not await character_store.delete_note(character_id, note_id, user_id):
+        raise HTTPException(status_code=404, detail="unknown character note")
+    return {"ok": True}
+
+
 @app.post("/chat/sessions", response_model=SessionCreateResponse)
 async def create_chat_session(req: SessionCreateRequest, x_internal_secret: str | None = Header(default=None)):
     _require_internal_secret(x_internal_secret)
@@ -1438,12 +2055,27 @@ async def create_chat_session(req: SessionCreateRequest, x_internal_secret: str 
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     default_model = await settings_store.get_chat_model()
+    character = None
+    if req.character_id is not None:
+        character = await character_store.get_character(req.character_id, req.user_id)
+        if character is None or character["archived_at"] is not None:
+            raise HTTPException(status_code=404, detail="unknown active character")
     model = await _resolve_installed_chat_model(req.model) if req.model is not None else None
     if model is None and req.model is None:
         model = await _route_workflow_model(workflow, default_model)
-    session_id = await chat_store.create_session(req.user_id, model, workflow)
+    session_id = await chat_store.create_session(
+        req.user_id, model, workflow, req.internet_enabled, req.character_id
+    )
     effective_model = model or default_model
-    return SessionCreateResponse(session_id=session_id, model=effective_model, workflow=workflow)
+    return SessionCreateResponse(
+        session_id=session_id,
+        model=effective_model,
+        workflow=workflow,
+        internet_enabled=req.internet_enabled,
+        character_id=req.character_id,
+        character_name=character["name"] if character else None,
+        character_locked=False,
+    )
 
 
 @app.get("/chat/sessions", response_model=SessionListResponse)
@@ -1477,6 +2109,10 @@ async def get_chat_session_messages(
         messages=[MessageInfo(**m) for m in messages],
         model=session["model"],
         workflow=session.get("workflow") or "general",
+        internet_enabled=session.get("internet_enabled"),
+        character_id=session.get("character_id"),
+        character_name=session.get("character_name"),
+        character_locked=session.get("character_locked", False),
     )
 
 
@@ -1492,8 +2128,36 @@ async def update_chat_session(
     if session is None:
         raise HTTPException(status_code=404, detail="unknown session")
 
-    if req.model is None and req.title is None and req.pinned is None and req.workflow is None:
+    if (
+        req.model is None
+        and req.title is None
+        and req.pinned is None
+        and req.workflow is None
+        and not req.update_internet
+        and not req.update_character
+    ):
         raise HTTPException(status_code=400, detail="at least one session field is required")
+
+    if req.update_character:
+        if any(
+            value is not None
+            for value in (req.model, req.title, req.pinned, req.workflow)
+        ) or req.update_internet:
+            raise HTTPException(
+                status_code=400,
+                detail="character assignment must be updated separately",
+            )
+        status = await chat_store.update_session_character(
+            session_id, req.user_id, req.character_id
+        )
+        if status == "locked":
+            raise HTTPException(status_code=409, detail="character is locked after the first message")
+        if status in {"unknown", "character_unknown"}:
+            raise HTTPException(status_code=404, detail="unknown active character or session")
+        updated_session = await chat_store.get_session(session_id, req.user_id, default_model)
+        if updated_session is None:
+            raise HTTPException(status_code=404, detail="unknown session")
+        return SessionInfo(**updated_session)
 
     workflow = None
     if req.workflow is not None:
@@ -1531,13 +2195,15 @@ async def update_chat_session(
                 if not await chat_store.update_session_model(session_id, req.user_id, routed_model):
                     raise HTTPException(status_code=404, detail="unknown session")
 
-    if title is not None or req.pinned is not None or workflow is not None:
+    if title is not None or req.pinned is not None or workflow is not None or req.update_internet:
         updated = await chat_store.update_session_metadata(
             session_id,
             req.user_id,
             title=title,
             pinned=req.pinned,
             workflow=workflow,
+            internet_enabled=req.internet_enabled,
+            update_internet=req.update_internet,
         )
         if not updated:
             raise HTTPException(status_code=404, detail="unknown session")
@@ -1602,6 +2268,12 @@ async def update_settings(req: SettingsUpdateRequest, x_internal_secret: str | N
     video_model = req.video_model.strip()
     if video_model and video_model not in video_models.MODEL_CHOICES:
         raise HTTPException(status_code=400, detail="unknown video model")
+    try:
+        mcp_servers = settings_store.normalize_mcp_servers(
+            [server.model_dump() for server in req.mcp_servers]
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     await settings_store.set_assistant_settings(name, system_prompt, tagline)
     await settings_store.set_hf_token(req.hf_token.strip())
@@ -1613,9 +2285,92 @@ async def update_settings(req: SettingsUpdateRequest, x_internal_secret: str | N
         image_model=image_model or None,
         video_model=video_model or None,
     )
+    tool_router_model = req.tool_router_model.strip()
+    try:
+        canonical_tool_router = await asyncio.to_thread(
+            models_download.resolve_installed_chat_model, tool_router_model
+        )
+        supports_tools = canonical_tool_router is not None and await asyncio.to_thread(
+            models_download.chat_model_supports, canonical_tool_router, "tools"
+        )
+    except models_download.OllamaUnavailableError as exc:
+        raise _ollama_registry_error(exc) from exc
+    if not supports_tools:
+        raise HTTPException(status_code=400, detail="tool router must be an installed model with tool support")
+    await settings_store.set_internet_settings(req.internet_enabled, mcp_servers, canonical_tool_router)
 
     settings = await settings_store.get_assistant_settings()
     return SettingsResponse(**settings)
+
+
+@app.post("/chat/scene", response_model=ChatResponse)
+async def generate_chat_scene(
+    req: ChatSceneRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    """Render the saved conversation state without inventing a user turn."""
+
+    _require_internal_secret(x_internal_secret)
+    session = await chat_store.get_session(req.session_id, req.user_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="unknown session")
+    history = await chat_store.recent_turns(req.session_id)
+    if not any(str(turn.get("message") or "").strip() for turn in history):
+        raise HTTPException(
+            status_code=409,
+            detail="Start the roleplay before generating its current scene.",
+        )
+    image_model = await _select_installed_image_model(req.image_model)
+    if image_model is None:
+        raise HTTPException(
+            status_code=409,
+            detail="No installed image model is available. Download one in Settings to render scenes.",
+        )
+
+    character = None
+    if session.get("character_id"):
+        character = await character_store.get_character(
+            str(session["character_id"]), req.user_id
+        )
+        if character is None:
+            raise HTTPException(
+                status_code=409,
+                detail="the assigned character is no longer available",
+            )
+    prompt = scene_generation_prompt(history, character)
+    try:
+        image_response, image_attachment = await _render_chat_image(
+            req.user_id,
+            prompt,
+            image_model,
+            req.session_id,
+        )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="The local image render timed out.") from exc
+    except Exception as exc:
+        print(f"[api/chat/scene] local image render failed: {type(exc).__name__}")
+        raise HTTPException(
+            status_code=502,
+            detail="The local image model could not render the current scene.",
+        ) from exc
+
+    # An empty assistant caption intentionally produces an image-only bubble.
+    # Crucially, there is no synthetic USER row in chat history.
+    await chat_store.append_turn(
+        req.session_id,
+        "CHATBOT",
+        "",
+        image_attachment.model_dump(),
+    )
+    return ChatResponse(
+        reply="",
+        backend=f"local:image:{image_model}",
+        model=str(session.get("model") or image_model),
+        image=image_response,
+        mode="image_generate",
+        character_id=str(character["id"]) if character else None,
+        character_name=str(character["name"]) if character else None,
+    )
 
 
 @app.post("/chat", response_model=ChatResponse)
@@ -1645,15 +2400,104 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
             req, session, settings, history, intent.route, sources, input_attachment
         )
 
+    if session.get("character_id"):
+        try:
+            turn = await _character_turn_inputs(
+                session=session,
+                user_id=req.user_id,
+                settings=settings,
+                history=history,
+                message=message,
+            )
+            raw_reply = await asyncio.to_thread(
+                character_runtime.run_character_crew,
+                character=turn["character"],
+                history=history,
+                latest_message=message,
+                model=turn["model"],
+                character_context=turn["character_context"],
+                application_guidance=turn["application_guidance"],
+                workflow_instruction=turn["workflow_instruction"],
+                evidence=turn["evidence"],
+                external_facts_unverified=turn["external_facts_unverified"],
+                image_instruction=IMAGE_TOOL_INSTRUCTIONS if req.allow_image_generation else "",
+            )
+        except ToolRouterUnavailableError as exc:
+            print(f"[api/character] tool router unavailable: {exc}")
+            raise HTTPException(
+                status_code=503,
+                detail="This character needs an installed tool-calling router for that request.",
+            ) from exc
+        except character_runtime.CrewAIUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            print(f"[api/character] local crew failed: {type(exc).__name__}")
+            raise HTTPException(
+                status_code=502, detail="the local character runtime is unavailable"
+            ) from exc
+        if turn["model_warning"]:
+            print(f"[api/character] {turn['model_warning']}")
+        for warning in turn["tool_warnings"]:
+            print(f"[api/character] tool warning: {warning}")
+        persisted = await _persist_character_reply(
+            req=req,
+            history=history,
+            message=message,
+            raw_reply=raw_reply,
+            input_attachment=input_attachment,
+            chat_model=turn["model"],
+        )
+        title, memory_changed = await _extract_character_metadata(
+            req=req,
+            character=turn["character"],
+            message=message,
+            reply=persisted["reply"],
+            chat_model=turn["model"],
+            is_first_turn=persisted["is_first_turn"],
+        )
+        return ChatResponse(
+            reply=persisted["reply"],
+            backend=f"local:{turn['model']}:crewai",
+            model=turn["model"],
+            image=persisted["image"],
+            image_error=persisted["image_error"],
+            title=title,
+            character_id=turn["character"]["id"],
+            character_name=turn["character"]["name"],
+            memory_changed=memory_changed,
+        )
+
     system_prompt, workflow_model = await _prepare_workflow_prompt(
         session, settings, message, history, req.context or ""
     )
     if req.allow_image_generation:
         system_prompt = add_image_tool_instructions(system_prompt)
     chat_model = workflow_model
+    internet_enabled = _internet_enabled_for_session(session, settings)
 
     try:
-        reply = (await asyncio.to_thread(_call_local, history, message, system_prompt, chat_model)).strip()
+        if internet_enabled:
+            reply, tool_warnings = await call_local_with_internet_tools(
+                history,
+                message,
+                system_prompt,
+                chat_model,
+                settings.get("mcp_servers", []),
+                settings.get("tool_router_model", settings_store.DEFAULT_TOOL_ROUTER_MODEL),
+            )
+            for warning in tool_warnings:
+                print(f"[api/chat] {warning}")
+            reply = reply.strip()
+        else:
+            reply = (await asyncio.to_thread(_call_local, history, message, system_prompt, chat_model)).strip()
+    except ToolRouterUnavailableError as e:
+        print(f"[api/chat] tool router unavailable: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="This model cannot call tools and the configured tool router is unavailable.",
+        ) from e
     except Exception as e:
         print(f"[api/chat] local llm failed: {e}")
         raise HTTPException(status_code=502, detail="chat backend is down, try again in a sec") from e
@@ -1747,14 +2591,214 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
 
         return StreamingResponse(direct_stream(), media_type="text/event-stream")
 
+    if session.get("character_id"):
+        async def character_event_stream():
+            status_updates: asyncio.Queue[str] = asyncio.Queue()
+
+            async def report_status(status: str) -> None:
+                await status_updates.put(status)
+
+            try:
+                turn_task = asyncio.create_task(
+                    _character_turn_inputs(
+                        session=session,
+                        user_id=req.user_id,
+                        settings=settings,
+                        history=history,
+                        message=message,
+                        on_status=report_status,
+                    )
+                )
+                while not turn_task.done():
+                    try:
+                        status = await asyncio.wait_for(status_updates.get(), timeout=0.2)
+                    except TimeoutError:
+                        continue
+                    yield f"data: {json.dumps({'status': status})}\n\n"
+                while not status_updates.empty():
+                    yield f"data: {json.dumps({'status': status_updates.get_nowait()})}\n\n"
+                turn = await turn_task
+            except ToolRouterUnavailableError as exc:
+                print(f"[api/character/stream] tool router unavailable: {exc}")
+                yield f"data: {json.dumps({'error': 'This character needs an installed tool-calling router for that request.'})}\n\n"
+                return
+            except HTTPException as exc:
+                yield f"data: {json.dumps({'error': str(exc.detail)})}\n\n"
+                return
+            except Exception as exc:
+                print(f"[api/character/stream] turn setup failed: {type(exc).__name__}")
+                yield f"data: {json.dumps({'error': 'character turn setup failed'})}\n\n"
+                return
+
+            if turn["model_warning"]:
+                yield f"data: {json.dumps({'status': turn['model_warning']})}\n\n"
+            for warning in turn["tool_warnings"]:
+                print(f"[api/character/stream] tool warning: {warning}")
+            character_status = f"Responding as {turn['character']['name']}…"
+            yield f"data: {json.dumps({'status': character_status})}\n\n"
+
+            token_updates: asyncio.Queue[str] = asyncio.Queue()
+            loop = asyncio.get_running_loop()
+            streamed_tokens: list[str] = []
+
+            def receive_token(piece: str) -> None:
+                if req.allow_image_generation:
+                    return
+                loop.call_soon_threadsafe(token_updates.put_nowait, piece)
+
+            crew_task = asyncio.create_task(
+                asyncio.to_thread(
+                    character_runtime.run_character_crew,
+                    character=turn["character"],
+                    history=history,
+                    latest_message=message,
+                    model=turn["model"],
+                    character_context=turn["character_context"],
+                    application_guidance=turn["application_guidance"],
+                    workflow_instruction=turn["workflow_instruction"],
+                    evidence=turn["evidence"],
+                    external_facts_unverified=turn["external_facts_unverified"],
+                    image_instruction=IMAGE_TOOL_INSTRUCTIONS if req.allow_image_generation else "",
+                    on_token=receive_token,
+                )
+            )
+            try:
+                while not crew_task.done():
+                    try:
+                        piece = await asyncio.wait_for(token_updates.get(), timeout=0.1)
+                    except TimeoutError:
+                        continue
+                    streamed_tokens.append(piece)
+                    yield f"data: {json.dumps({'token': piece})}\n\n"
+                while not token_updates.empty():
+                    piece = token_updates.get_nowait()
+                    streamed_tokens.append(piece)
+                    yield f"data: {json.dumps({'token': piece})}\n\n"
+                raw_reply = await crew_task
+            except character_runtime.CrewAIUnavailableError as exc:
+                yield f"data: {json.dumps({'error': str(exc)})}\n\n"
+                return
+            except Exception as exc:
+                print(f"[api/character/stream] local crew failed: {type(exc).__name__}")
+                yield f"data: {json.dumps({'error': 'the local character runtime is unavailable'})}\n\n"
+                return
+
+            if req.allow_image_generation:
+                yield f"data: {json.dumps({'status': 'Finishing the character reply…'})}\n\n"
+            persisted = await _persist_character_reply(
+                req=req,
+                history=history,
+                message=message,
+                raw_reply=raw_reply,
+                input_attachment=input_attachment,
+                chat_model=turn["model"],
+            )
+            if req.allow_image_generation or not streamed_tokens:
+                yield f"data: {json.dumps({'token': persisted['reply']})}\n\n"
+
+            response_payload = {
+                "response_done": True,
+                "reply": persisted["reply"],
+                "model": turn["model"],
+                "backend": f"local:{turn['model']}:crewai",
+                "title": None,
+                "mode": "chat",
+                "character_id": turn["character"]["id"],
+                "character_name": turn["character"]["name"],
+            }
+            if persisted["image"] is not None:
+                response_payload["image"] = persisted["image"].model_dump()
+            if persisted["image_error"]:
+                response_payload["image_error"] = persisted["image_error"]
+            yield f"data: {json.dumps(response_payload)}\n\n"
+            yield f"data: {json.dumps({'status': 'Saving character memory…'})}\n\n"
+
+            title, memory_changed = await _extract_character_metadata(
+                req=req,
+                character=turn["character"],
+                message=message,
+                reply=persisted["reply"],
+                chat_model=turn["model"],
+                is_first_turn=persisted["is_first_turn"],
+            )
+            done_payload = {
+                **response_payload,
+                "done": True,
+                "response_done": True,
+                "title": title,
+                "memory_changed": memory_changed,
+            }
+            yield f"data: {json.dumps(done_payload)}\n\n"
+
+        return StreamingResponse(character_event_stream(), media_type="text/event-stream")
+
     system_prompt, workflow_model = await _prepare_workflow_prompt(
         session, settings, message, history, req.context or ""
     )
     if req.allow_image_generation:
         system_prompt = add_image_tool_instructions(system_prompt)
     chat_model = workflow_model
+    internet_enabled = _internet_enabled_for_session(session, settings)
 
     async def event_stream():
+        if internet_enabled:
+            status_updates: asyncio.Queue[str] = asyncio.Queue()
+
+            async def report_status(status: str) -> None:
+                await status_updates.put(status)
+
+            tool_task = asyncio.create_task(
+                call_local_with_internet_tools(
+                    history,
+                    message,
+                    system_prompt,
+                    chat_model,
+                    settings.get("mcp_servers", []),
+                    settings.get("tool_router_model", settings_store.DEFAULT_TOOL_ROUTER_MODEL),
+                    report_status,
+                )
+            )
+            try:
+                while not tool_task.done():
+                    try:
+                        status = await asyncio.wait_for(status_updates.get(), timeout=0.2)
+                    except TimeoutError:
+                        continue
+                    yield f"data: {json.dumps({'status': status})}\n\n"
+                while not status_updates.empty():
+                    yield f"data: {json.dumps({'status': status_updates.get_nowait()})}\n\n"
+                reply, tool_warnings = await tool_task
+                for warning in tool_warnings:
+                    print(f"[api/chat/stream] {warning}")
+                reply = reply.strip()
+            except ToolRouterUnavailableError as exc:
+                print(f"[api/chat/stream] tool router unavailable: {exc}")
+                yield f"data: {json.dumps({'error': 'This model cannot call tools and the configured tool router is unavailable.'})}\n\n"
+                return
+            except Exception as exc:
+                print(f"[api/chat/stream] local tool loop failed: {exc}")
+                yield f"data: {json.dumps({'error': 'internet-enabled chat failed, try again in a sec'})}\n\n"
+                return
+            if not reply:
+                yield f"data: {json.dumps({'error': 'chat backend returned an empty reply'})}\n\n"
+                return
+            yield f"data: {json.dumps({'token': reply})}\n\n"
+            is_first_turn = not history
+            await chat_store.append_turn(
+                req.session_id,
+                "USER",
+                message,
+                input_attachment.model_dump() if input_attachment else None,
+            )
+            await chat_store.append_turn(req.session_id, "CHATBOT", reply)
+            title = None
+            if is_first_turn:
+                title = await asyncio.to_thread(generate_title, message, reply, chat_model)
+                if title:
+                    await chat_store.update_session_metadata(req.session_id, req.user_id, title=title)
+            yield f"data: {json.dumps({'done': True, 'reply': reply, 'model': chat_model, 'backend': f'local:{chat_model}', 'title': title, 'mode': 'chat', 'image': None, 'image_error': None})}\n\n"
+            return
+
         # stream_local blocks on network reads, so it runs in its own thread
         # and hands chunks back across a plain queue.Queue.
         chunks: queue.Queue = queue.Queue()
@@ -2033,14 +3077,7 @@ async def archive_file(gen_id: str, user_id: str, x_internal_secret: str | None 
     return FileResponse(path, media_type=media_type, filename=generation["file_name"])
 
 
-@app.delete("/archive/{gen_id}")
-async def archive_delete(gen_id: str, user_id: str, x_internal_secret: str | None = Header(default=None)):
-    _require_internal_secret(x_internal_secret)
-
-    generation = await asyncio.to_thread(db.delete_generation, gen_id, user_id)
-    if generation is None:
-        raise HTTPException(status_code=404, detail="unknown generation")
-
+def _remove_archive_file(generation: dict) -> None:
     directory = image_models.IMAGE_DIR if generation["kind"] == "image" else video_models.VIDEO_DIR
     path = directory / generation["file_name"]
     path.unlink(missing_ok=True)
@@ -2055,6 +3092,27 @@ async def archive_delete(gen_id: str, user_id: str, x_internal_secret: str | Non
             inputs_root = (image_models.IMAGE_DIR / "inputs").resolve()
             if source_path.parent == inputs_root:
                 source_path.unlink(missing_ok=True)
+
+
+@app.delete("/archive")
+async def archive_delete_all(user_id: str, x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+
+    generations = await asyncio.to_thread(db.delete_all_generations, user_id)
+    for generation in generations:
+        _remove_archive_file(generation)
+    return {"ok": True, "deleted_count": len(generations)}
+
+
+@app.delete("/archive/{gen_id}")
+async def archive_delete(gen_id: str, user_id: str, x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+
+    generation = await asyncio.to_thread(db.delete_generation, gen_id, user_id)
+    if generation is None:
+        raise HTTPException(status_code=404, detail="unknown generation")
+
+    _remove_archive_file(generation)
     return {"ok": True}
 
 
@@ -2152,12 +3210,14 @@ async def _vram_warning(kind: str, model_key: str) -> str | None:
     not a measured runtime VRAM footprint, and ComfyUI does its own
     paging/offload, so this is a rough first-pass proxy (see
     ORCHESTRATION_PLAN.md §8), not a real admission check."""
-    models = await asyncio.to_thread(models_download.list_models, kind)
+    # These two bounded local reads are advisory-only and complete before a
+    # generation job is submitted.
+    models = models_download.list_models(kind)
+    snapshot = system_health.get_health_snapshot()
     profile = next((m for m in models if m["key"] == model_key), None)
     required_gb = profile.get("size_gb") if profile else None
     if not required_gb:
         return None
-    snapshot = await asyncio.to_thread(system_health.get_health_snapshot)
     free_gb = _free_vram_gb(snapshot["gpu"])
     if free_gb is None or required_gb <= free_gb:
         return None

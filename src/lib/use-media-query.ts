@@ -1,20 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 export function useMediaQuery(query: string) {
-  const [matches, setMatches] = useState(false);
-
-  useEffect(() => {
+  const subscribe = useCallback((onStoreChange: () => void) => {
     const mql = window.matchMedia(query);
-    const frame = requestAnimationFrame(() => setMatches(mql.matches));
-    const handler = (event: MediaQueryListEvent) => setMatches(event.matches);
-    mql.addEventListener("change", handler);
-    return () => {
-      cancelAnimationFrame(frame);
-      mql.removeEventListener("change", handler);
-    };
+    mql.addEventListener("change", onStoreChange);
+    return () => mql.removeEventListener("change", onStoreChange);
   }, [query]);
 
-  return matches;
+  const getSnapshot = useCallback(() => window.matchMedia(query).matches, [query]);
+
+  return useSyncExternalStore(subscribe, getSnapshot, () => false);
 }

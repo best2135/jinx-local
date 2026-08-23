@@ -35,26 +35,19 @@ edited beyond what a task specifically requires. This project uses shadcn's
 `shadcn init` again or change its style/baseColor without updating this file).
 Radix primitives (via the unified `radix-ui` package) sit underneath: Popover
 for the model picker, AlertDialog for confirmations, Dialog for the settings
-shell and archive preview, DropdownMenu for session actions, Tabs for the
-character context panel, Accordion only for optional model pulls and
-revoked-device details, RadioGroup for the pairing network choice, and Command
-(`cmdk`) for the model picker's search list. Settings navigation is a simple
-searchable list, not a tab strip or setup wizard.
+shell and archive preview, DropdownMenu for session and composer actions,
+Accordion only for optional model pulls and revoked-device details, RadioGroup
+for the pairing network choice, and Command (`cmdk`) for searchable pickers.
+Settings navigation is a simple searchable list, not a tab strip or setup
+wizard.
 
 Icons are lucide-react exclusively — no hand-drawn inline SVGs. `Logomark.tsx`
 is the one deliberate exception (the app's own mark, not a generic icon).
 
-**One documented exception**: `CharacterContextPanel.tsx`'s outer slide-in
-panel does **not** use shadcn's `Sheet`. Sheet wraps Radix Dialog, which is
-portal-rendered to `document.body`, viewport-fixed, and modal by default
-(traps focus, blocks the rest of the page). This panel is mounted inside
-`ChatClient.tsx`'s `relative` chat-panel card and is deliberately non-modal on
-desktop — `absolute inset-y-0 right-0` scoped to that card, with a dimming
-backdrop-to-close button appearing only at `lg:hidden` so the rest of the chat
-stays usable beside it on larger screens. Its internals (tabs, forms) are
-still built from shadcn primitives (`Tabs`, `Input`, `Textarea`, `Button`).
-Don't "fix" this to use Sheet — that would turn it into a full viewport-edge
-modal drawer and break the non-modal desktop behavior.
+Character profiles and their memories/lore belong in the Characters section
+of Settings. Chat only exposes the lightweight character picker and current
+character identity; do not bring the removed browser-context drawer back into
+the conversation workspace.
 
 **Button sizing**: a global `button, .action-target { min-width/min-height:
 2.75rem }` rule (44px) in `globals.css` sits on top of shadcn's own button
@@ -106,19 +99,17 @@ unless a future decision explicitly changes the tap-target policy.
 
 - `/chat` is a conversation workspace: on desktop (`md` and up) the session
   list (new/search/history) lives inside the widened `AppRail`, not as a
-  column inside the page itself — matching the merged nav+history rail seen
-  in Manus/Grok/ChatGPT. `AppRail.tsx` widens from `w-[4.25rem]` (icon-only)
-  to `w-[19rem]` while expanded, showing the route icons as a compact top
-  strip and rendering `ChatClient.tsx`'s session list below them. Expansion
+  column inside the page itself. `AppRail.tsx` widens from `w-[4.25rem]`
+  (icon-only) to `w-[19rem]` while expanded. Its primary route navigation is
+  always the same vertical list on every route; on `/chat`,
+  `ChatClient.tsx`'s session list fills the flexible region below that stable
+  navigation instead of replacing it with a route-specific horizontal icon
+  strip. Expansion
   defaults to on for `/chat` and off elsewhere, but a manual toggle button
   (under the logo, `PanelLeftClose`/`PanelLeftOpen`) lets the user override
   that default on any route; the override is persisted in `localStorage`
   (`jinx:rail-expanded`) and then wins on every route until toggled again.
-  The horizontal icon-strip-plus-portaled-session-list layout only renders
-  when `expanded && isChatRoute` — collapsing the rail while on `/chat` falls
-  through to the same vertical icon-only nav every other collapsed route
-  uses, rather than trying to lay out that strip at 4.25rem width. That
-  session list is owned entirely by `ChatClient.tsx` (all its state/handlers
+  The session list is owned entirely by `ChatClient.tsx` (all its state/handlers
   stay there); it reaches the rail via `ChatRailSlot.tsx`, a small context
   that hands `AppRail` a DOM node to register and `ChatClient` a node to
   `createPortal` its session-list JSX into — AppRail never owns chat-session
@@ -129,9 +120,11 @@ unless a future decision explicitly changes the tap-target policy.
   both at once, which is what keeps `#chat-sessions-heading`/
   `#conversation-search` from colliding. Messages stay in the center, composer
   anchored at the bottom; the composer is a single surface with model and
-  visual controls inside it. Its plus menu is intentionally local-only: add
-  photos and files, choose an image from Archive, or enter Create image mode;
-  external web/search/connectors do not belong in this workflow. Attached
+  visual controls inside it. Its plus menu can assign one active character to
+  an empty chat and toggle that chat's internet access, alongside adding photos
+  and files, choosing an image from Archive, or entering Create image mode.
+  Character assignment becomes disabled after the first message; the selected
+  character remains visible in the transcript and branches inherit it. Attached
   image previews and a small Create image/Edit image badge keep the inferred
   mode visible without turning the composer into a second panel. The image
   model picker appears in the same toolbar only when a visual action is
@@ -192,9 +185,10 @@ unless a future decision explicitly changes the tap-target policy.
   setting groups. Do not add onboarding chrome, assistant branding, a helper
   column, or nested cards.
 
-  `General` owns the optional system prompt and a link to the per-conversation
-  context panel (personas, memories, and lorebooks). Do not foreground the
-  assistant name or tagline. `Models` puts the default chat, image, and video
+  `General` owns the optional system prompt. `Characters` owns profile creation,
+  editing, archive/restore, default selection, model/tool permissions, memory
+  and lore review, and the one-time browser Context import. Do not foreground
+  the assistant name or tagline. `Models` puts the default chat, image, and video
   selectors in one consistent group, then lists downloadable image/video
   models as flat rows with friendly names, installed state, technical details,
   and real download progress. `Devices` owns pairing, route choice, active
@@ -245,27 +239,27 @@ unless a future decision explicitly changes the tap-target policy.
   chat work area.
 - `/` is the browser-facing marketing front door, not a workspace page — it is
   the one route `AppChrome.tsx` renders outside the `AppRail`/`Header`
-  workspace shell entirely, under its own minimal `LandingHeader.tsx` (logo,
-  a few route links, theme toggle, one primary "Open Jinx" CTA). It may
-  explain the product briefly, but it must send users into a task quickly
-  (one strong primary CTA, not a row of equally-weighted buttons).
+  workspace shell entirely, under its own minimal `LandingHeader.tsx` (logo
+  and one primary "Open Jinx" CTA). It may
+  explain the product briefly, but it must send users into a task quickly. The
+  landing header stays minimal with the Jinx logo and one primary `Open Jinx`
+  CTA, not a row of route links.
   **`/` is also the one documented exception to "no gradients/full-bleed
   color/decorative illustration"**: its hero band (`LandingHeader.tsx` +
   `page.tsx`'s hero `<section>`) is deliberately a fixed dark band
   (`bg-neutral-950`, literal white text/border utilities, not semantic
-  tokens) regardless of the app's own light/dark toggle, carrying
-  `ParticleField.tsx` — a small canvas pointer-reactive particle field —
-  as its background, referencing the marketing pages of LM Studio/Gemini the
-  product direction was explicitly modeled on. Below the hero, a framed
+  tokens) regardless of the app's own light/dark toggle. Below the hero, a framed
   "window chrome" preview of the real chat UI (`AppPreviewFrame` in
   `page.tsx`, hand-built from the same tokens/components as the real app —
   not a screenshot, so it never risks leaking real conversation data) mirrors
   LM Studio's screenshot-under-the-fold pattern, then the page reverts to
-  normal theme-aware surfaces for the capability list. This exception is
+  normal theme-aware surfaces for the capability section. The landing hero is
+  intentionally centered and sparse: one filled primary CTA, one quiet text
+  link, a short supporting sentence, and no implementation metadata row. The
+  capability section uses quiet three-column links rather than repeated
+  horizontal separator lines. This exception is
   scoped to `/` only — never reuse `bg-neutral-950`/literal white utilities
-  or `ParticleField` inside any workspace page. `ParticleField` skips its
-  animation loop and renders one static frame under
-  `prefers-reduced-motion: reduce`, per the motion rule below.
+  inside any workspace page.
 
 ## Engineering constraints
 

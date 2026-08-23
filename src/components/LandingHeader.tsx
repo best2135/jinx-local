@@ -1,14 +1,7 @@
 import Link from "next/link";
 
 import { Logomark } from "@/components/Logomark";
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button } from "@/components/ui/button";
-
-const LINKS = [
-  { href: "/chat", label: "Chat" },
-  { href: "/image", label: "Images" },
-  { href: "/video", label: "Video" },
-] as const;
 
 // Deliberately theme-independent (always dark), not token-based — it sits
 // directly on top of the hero band below it, matching the always-dark
@@ -25,22 +18,7 @@ export function LandingHeader() {
           <span className="font-display text-[16px] font-semibold tracking-[-0.02em]">jinx ai</span>
         </Link>
 
-        <nav aria-label="Primary" className="ml-2 hidden items-center gap-1 sm:flex">
-          {LINKS.map((l) => (
-            <Button
-              key={l.href}
-              asChild
-              variant="ghost"
-              size="sm"
-              className="text-white/70 hover:bg-white/10 hover:text-white"
-            >
-              <Link href={l.href}>{l.label}</Link>
-            </Button>
-          ))}
-        </nav>
-
         <div className="ml-auto flex items-center gap-2">
-          <ThemeToggle className="text-white/70 hover:bg-white/10 hover:text-white" />
           <Button asChild size="sm">
             <Link href="/chat">Open Jinx</Link>
           </Button>

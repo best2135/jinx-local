@@ -172,7 +172,7 @@ export function InstalledModelPicker({
                 title={selectedModel?.label}
                 className={cn(
                   "min-w-0 w-full cursor-pointer justify-between gap-2 rounded-lg font-normal transition-colors",
-                  compact && "h-9 rounded-md border-transparent bg-transparent px-1.5 text-[13px] shadow-none hover:bg-muted/70 focus-visible:bg-muted/70",
+                  compact && "rounded-lg border-transparent bg-transparent px-2 text-[13px] shadow-none hover:bg-muted/70 focus-visible:bg-muted/70",
                 )}
               >
                 <span className="min-w-0 flex-1 truncate text-left">
@@ -188,7 +188,7 @@ export function InstalledModelPicker({
             >
               <Command>
                 <CommandInput placeholder="Find model…" aria-label={`Find installed ${label} model`} />
-                <CommandList className="max-h-56">
+                <CommandList className="max-h-56 px-1 pt-1">
                   <CommandEmpty>No installed models match.</CommandEmpty>
                   {installedModels.map((model) => (
                     <CommandItem

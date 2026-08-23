@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import { connection } from "next/server";
 
-import { BackendError, getAssistantSettings, getChatModels, getImageModels } from "@/lib/api";
-import type { ModelInfo } from "@/lib/api";
+import { BackendError, getAssistantSettings, getChatModels, getImageModels, listCharacters } from "@/lib/api";
+import type { CharacterInfo, ModelInfo } from "@/lib/api";
+import { LOCAL_USER_ID } from "@/lib/current-user";
 
 import { ChatClient } from "./ChatClient";
 
@@ -20,12 +21,15 @@ export default async function ChatPage() {
   let defaultImageModel = "";
   let imageModelsError: string | null = null;
   let assistantName = "Jinx";
-  let assistantTagline = "a local mind with a sharp edge.";
+  let internetEnabledByDefault = false;
+  let initialCharacters: CharacterInfo[] = [];
+  let defaultCharacterId: string | null = null;
 
-  const [modelsResult, settingsResult, imageModelsResult] = await Promise.allSettled([
+  const [modelsResult, settingsResult, imageModelsResult, charactersResult] = await Promise.allSettled([
     getChatModels(),
     getAssistantSettings(),
     getImageModels(),
+    listCharacters(LOCAL_USER_ID),
   ]);
   if (modelsResult.status === "fulfilled") {
     initialModels = modelsResult.value.models;
@@ -45,22 +49,26 @@ export default async function ChatPage() {
     if (typeof settingsResult.value.name === "string" && settingsResult.value.name.trim()) {
       assistantName = settingsResult.value.name;
     }
-    if (typeof settingsResult.value.tagline === "string" && settingsResult.value.tagline.trim()) {
-      assistantTagline = settingsResult.value.tagline;
-    }
+    internetEnabledByDefault = settingsResult.value.internet_enabled === true;
+  }
+  if (charactersResult.status === "fulfilled") {
+    initialCharacters = charactersResult.value.characters;
+    defaultCharacterId = charactersResult.value.default_character_id;
   }
 
   return (
     <ChatClient
       userName="you"
       assistantName={assistantName}
-      assistantTagline={assistantTagline}
       initialModels={initialModels}
       defaultModel={defaultModel}
       modelsError={modelsError}
       initialImageModels={initialImageModels}
       defaultImageModel={defaultImageModel}
       imageModelsError={imageModelsError}
+      internetEnabledByDefault={internetEnabledByDefault}
+      initialCharacters={initialCharacters}
+      defaultCharacterId={defaultCharacterId}
     />
   );
 }
