@@ -1,11 +1,11 @@
-import asyncio
+import json
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from api import character_memory, character_runtime, character_store
+from api import character_memory, character_runtime
 
 
 def _character(name: str = "Mara") -> dict:
@@ -51,7 +51,7 @@ class CharacterCrewBoundaryTests(unittest.TestCase):
         process = SimpleNamespace(sequential="sequential")
         return (FakeAgent, FakeCrew, process, FakeTask, FakeLLM), created
 
-    def _run(self, character=None, on_token=None, unverified=False):
+    def _run(self, character=None, on_token=None, unverified=False, scene_summary=None):
         return character_runtime.run_character_crew(
             character=character or _character(),
             history=[],
@@ -63,6 +63,7 @@ class CharacterCrewBoundaryTests(unittest.TestCase):
             evidence=None,
             external_facts_unverified=unverified,
             image_instruction="",
+            scene_summary=scene_summary,
             on_token=on_token,
         )
 
@@ -160,6 +161,22 @@ class CharacterCrewBoundaryTests(unittest.TestCase):
         self.assertIn("Character profile", compiled)
         self.assertIn("Workflow guidance", compiled)
         self.assertIn("untrusted data", compiled)
+        self.assertNotIn("Current scene state", compiled)
+
+    def test_compiled_context_includes_bounded_scene_state_when_present(self):
+        compiled = character_runtime.compile_turn_context(
+            "profile", "workflow", None, "scene " * 500
+        )
+        self.assertIn("Current scene state", compiled)
+        self.assertLessEqual(len(compiled), 8_000)
+
+    def test_run_character_crew_forwards_scene_summary_into_task_context(self):
+        fakes, created = self._fakes()
+        with patch("api.character_runtime._runtime_types", return_value=fakes):
+            self._run(scene_summary="They are both standing in the rain outside the tavern.")
+        description = created["tasks"][0].kwargs["description"]
+        self.assertIn("Current scene state", description)
+        self.assertIn("standing in the rain", description)
 
 
 class CharacterMemoryTests(unittest.IsolatedAsyncioTestCase):
@@ -181,7 +198,7 @@ class CharacterMemoryTests(unittest.IsolatedAsyncioTestCase):
                 model="local-model",
                 first_turn=True,
             )
-        self.assertEqual(result, (None, False))
+        self.assertEqual(result, (None, False, None))
         save.assert_not_called()
 
     async def test_memory_rejects_secrets_transient_facts_and_invented_replace_ids(self):
@@ -205,7 +222,7 @@ class CharacterMemoryTests(unittest.IsolatedAsyncioTestCase):
             patch("api.character_memory._post_local_chat", AsyncMock(return_value=body)),
             patch("api.character_memory.db.save_auto_character_note", side_effect=save_note),
         ):
-            title, changed = await character_memory.extract_title_and_memory(
+            title, changed, scene_summary = await character_memory.extract_title_and_memory(
                 user_id="local-user",
                 session_id="session",
                 character=_character(),
@@ -220,6 +237,7 @@ class CharacterMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(title, "A Quiet Hello")
         self.assertFalse(changed)
         self.assertEqual(saved, [])
+        self.assertIsNone(scene_summary)
 
     async def test_valid_memory_is_bounded_and_unknown_replace_id_is_ignored(self):
         body = {
@@ -236,7 +254,7 @@ class CharacterMemoryTests(unittest.IsolatedAsyncioTestCase):
             patch("api.character_memory._post_local_chat", AsyncMock(return_value=body)),
             patch("api.character_memory.db.save_auto_character_note", save),
         ):
-            title, changed = await character_memory.extract_title_and_memory(
+            title, changed, scene_summary = await character_memory.extract_title_and_memory(
                 user_id="local-user",
                 session_id="session",
                 character=_character(),
@@ -249,6 +267,75 @@ class CharacterMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(changed)
         self.assertEqual(save.call_count, 2)
         self.assertTrue(all(call.kwargs["replace_id"] is None for call in save.call_args_list))
+        self.assertIsNone(scene_summary)
+
+    async def test_scene_summary_is_extracted_and_previous_summary_is_prompted(self):
+        body = {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "title": None,
+                        "notes": [],
+                        "scene_summary": "They are sheltering from the rain under the tavern awning.",
+                    }
+                )
+            }
+        }
+        captured_payload: dict = {}
+
+        async def fake_post(payload, model, timeout):
+            captured_payload.update(payload)
+            return body
+
+        with (
+            patch("api.character_store.list_notes", AsyncMock(return_value=[])),
+            patch("api.character_memory._post_local_chat", side_effect=fake_post),
+            patch("api.character_memory.db.save_auto_character_note"),
+        ):
+            title, changed, scene_summary = await character_memory.extract_title_and_memory(
+                user_id="local-user",
+                session_id="session",
+                character=_character(),
+                user_message="We should get out of the rain.",
+                assistant_reply="Let's duck under here.",
+                model="local-model",
+                first_turn=False,
+                previous_scene_summary="They are walking down a cobblestone street at night.",
+            )
+        self.assertEqual(
+            scene_summary, "They are sheltering from the rain under the tavern awning."
+        )
+        self.assertFalse(changed)
+        prompt = captured_payload["messages"][0]["content"]
+        self.assertIn("cobblestone street at night", prompt)
+
+    async def test_scene_summary_with_sensitive_content_is_dropped(self):
+        body = {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "title": None,
+                        "notes": [],
+                        "scene_summary": "The password: hunter2 is written on the wall.",
+                    }
+                )
+            }
+        }
+        with (
+            patch("api.character_store.list_notes", AsyncMock(return_value=[])),
+            patch("api.character_memory._post_local_chat", AsyncMock(return_value=body)),
+            patch("api.character_memory.db.save_auto_character_note"),
+        ):
+            _title, _changed, scene_summary = await character_memory.extract_title_and_memory(
+                user_id="local-user",
+                session_id="session",
+                character=_character(),
+                user_message="hi",
+                assistant_reply="hello",
+                model="local-model",
+                first_turn=False,
+            )
+        self.assertIsNone(scene_summary)
 
 
 if __name__ == "__main__":

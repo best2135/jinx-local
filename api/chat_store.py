@@ -71,12 +71,18 @@ async def get_messages(session_id: str, user_id: str) -> list[dict] | None:
     return await asyncio.to_thread(db.get_messages, session_id, user_id)
 
 
-async def recent_turns(session_id: str) -> list[dict]:
-    """Last HISTORY_SENT_TO_MODEL turns for this session, in the {"role","message"}
-    shape llm.py expects — excludes whatever the caller is about to append as the
-    latest turn.
+async def recent_turns(session_id: str, limit: int | None = None) -> list[dict]:
+    """Last ``limit`` (default HISTORY_SENT_TO_MODEL) turns for this session, in
+    the {"role","message"} shape llm.py expects — excludes whatever the caller
+    is about to append as the latest turn. Character sessions pass a larger
+    limit (api.config.CHARACTER_HISTORY_SENT_TO_MODEL) since roleplay needs
+    more raw continuity than plain chat.
     """
-    return await asyncio.to_thread(db.recent_turns, session_id, HISTORY_SENT_TO_MODEL)
+    return await asyncio.to_thread(db.recent_turns, session_id, limit or HISTORY_SENT_TO_MODEL)
+
+
+async def update_scene_summary(session_id: str, user_id: str, summary: str) -> bool:
+    return await asyncio.to_thread(db.update_scene_summary, session_id, user_id, summary)
 
 
 async def append_turn(session_id: str, role: str, message: str, attachment: dict | None = None):

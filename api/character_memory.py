@@ -27,6 +27,13 @@ def _safe_title(value: object) -> str | None:
     return text or None
 
 
+def _safe_scene_summary(value: object) -> str | None:
+    text = str(value or "").strip()[:900]
+    if not text or _SENSITIVE_RE.search(text):
+        return None
+    return text
+
+
 def _safe_note(candidate: object, allowed_replace_ids: set[str]) -> dict[str, str | None] | None:
     if not isinstance(candidate, dict):
         return None
@@ -55,8 +62,13 @@ async def extract_title_and_memory(
     assistant_reply: str,
     model: str,
     first_turn: bool,
-) -> tuple[str | None, bool]:
-    """Return ``(title, memory_changed)``; all failures are intentionally soft."""
+    previous_scene_summary: str | None = None,
+) -> tuple[str | None, bool, str | None]:
+    """Return ``(title, memory_changed, scene_summary)``; all failures are
+    intentionally soft. ``scene_summary`` is the rolling short-term "what's
+    happening right now" state (api/db.py's chat_sessions.scene_summary) —
+    distinct from the durable memory/lore notes below, which deliberately
+    exclude transient scene detail so it needs its own carrier."""
     notes = await character_store.list_notes(character["id"], user_id) or []
     auto_notes = [note for note in notes if note["auto_generated"]]
     replace_ids = {note["id"] for note in auto_notes}
@@ -73,13 +85,19 @@ async def extract_title_and_memory(
         "Save at most two durable notes. Durable means a stable user preference, relationship fact, character fact, "
         "or world rule likely to matter later. Never save greetings, credentials, secrets, URLs, raw tool output, "
         "or current/transient facts such as news, weather, prices, scores, or schedules. Use replace_id only when a "
-        "new note supersedes one of the supplied automatic note IDs; otherwise use null.\n\n"
+        "new note supersedes one of the supplied automatic note IDs; otherwise use null. Separately, update the "
+        "scene summary: one short paragraph (2-3 sentences max) describing what is happening RIGHT NOW — the "
+        "setting, who is present, the immediate physical situation, and any unresolved action. This is exactly "
+        "the kind of current/transient detail the durable notes must NOT contain, so it belongs only in "
+        "scene_summary. Rewrite it fresh from the previous scene summary plus this exchange; do not just append.\n\n"
         f"Character: {character['name']}\n"
         f"Existing automatic notes: {json.dumps(candidates, ensure_ascii=False)}\n"
+        f"Previous scene summary: {(previous_scene_summary or 'none yet').strip()[:900]}\n"
         f"User: {user_message[:2_000]}\n"
         f"Assistant: {assistant_reply[:3_000]}\n\n"
         "JSON shape: {\"title\": string|null, \"notes\": [{\"type\": \"memory\"|\"lore\", "
-        "\"title\": string, \"keywords\": string, \"content\": string, \"replace_id\": string|null}]}. "
+        "\"title\": string, \"keywords\": string, \"content\": string, \"replace_id\": string|null}], "
+        "\"scene_summary\": string}. "
         + (
             "Create a concise 3-6 word conversation title."
             if first_turn
@@ -93,7 +111,7 @@ async def extract_title_and_memory(
         "format": {
             "type": "object",
             "additionalProperties": False,
-            "required": ["title", "notes"],
+            "required": ["title", "notes", "scene_summary"],
             "properties": {
                 "title": {"type": ["string", "null"]},
                 "notes": {
@@ -112,9 +130,10 @@ async def extract_title_and_memory(
                         },
                     },
                 },
+                "scene_summary": {"type": "string"},
             },
         },
-        "options": {"temperature": 0.1, "num_predict": 320},
+        "options": {"temperature": 0.1, "num_predict": 400},
     }
     try:
         body = await asyncio.wait_for(
@@ -123,16 +142,17 @@ async def extract_title_and_memory(
         )
         raw = _THINK_RE.sub("", str((body.get("message") or {}).get("content") or "")).strip()
         parsed = json.loads(raw)
-        if not isinstance(parsed, dict) or set(parsed).difference({"title", "notes"}):
+        if not isinstance(parsed, dict) or set(parsed).difference({"title", "notes", "scene_summary"}):
             raise ValueError("metadata response has an invalid shape")
         raw_notes = parsed.get("notes")
         if not isinstance(raw_notes, list):
             raise ValueError("metadata notes must be a list")
     except Exception as exc:
         print(f"[api/character-memory] metadata skipped: {type(exc).__name__}")
-        return None, False
+        return None, False, None
 
     title = _safe_title(parsed.get("title")) if first_turn else None
+    scene_summary = _safe_scene_summary(parsed.get("scene_summary"))
     changed = False
     for raw_note in raw_notes[:2]:
         note = _safe_note(raw_note, replace_ids)
@@ -156,4 +176,4 @@ async def extract_title_and_memory(
             )
         except Exception as exc:
             print(f"[api/character-memory] note save skipped: {type(exc).__name__}")
-    return title, changed
+    return title, changed, scene_summary

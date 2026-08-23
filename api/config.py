@@ -34,6 +34,16 @@ COMFYUI_MODELS_DIR = os.getenv("COMFYUI_MODELS_DIR", "/opt/ComfyUI/models")
 # ── History / cooldown ────────────────────────────────────────────────────────
 HISTORY_SENT_TO_MODEL = 5
 
+# Character roleplay turns lose track of the scene fast at 5 raw turns — the
+# durable-memory extractor (api/character_memory.py) intentionally filters out
+# transient/current details, so short-term continuity has nowhere else to
+# live. A larger window costs more context budget per turn but CrewAI's
+# adapter reports a 16_384-token window (JinxOllamaLLM.get_context_window_size)
+# and the rest of the turn's context is already independently bounded
+# (api/character_runtime.py's compile_turn_context), so this stays well
+# inside budget even at full length.
+CHARACTER_HISTORY_SENT_TO_MODEL = 16
+
 
 def _env_flag(name: str, default: bool = False) -> bool:
     """Read a conventional boolean environment variable."""
