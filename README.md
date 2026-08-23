@@ -2,19 +2,34 @@
 
 A local-first AI web app for chat, image generation, and video generation.
 Everything runs on your own machine: a Next.js frontend talks to a
-self-contained FastAPI backend, which only ever calls a local Ollama server
-(chat) and a local ComfyUI instance (image/video). There are no cloud APIs,
-no accounts, and no sign-in. Nothing you type or generate leaves your
-machine.
+self-contained FastAPI backend, which uses a local Ollama server (chat) and
+a local ComfyUI instance (image/video). Inference never leaves your machine.
+Optional internet access can be enabled globally or per conversation for web
+search, page reading, and user-configured MCP servers; it is off by default.
+There are no accounts and no sign-in.
 
 ## Features
 
 - Chat with a local LLM served by Ollama
+- Opt-in web browsing and Streamable HTTP MCP tools, with local inference
 - Text-to-image generation with a choice of checkpoints (SDXL base 1.0,
   Juggernaut XL, Flux.1 Dev)
 - Text-to-video generation (Wan 2.2 14B)
 - Archive of past generations, with re-download and delete
 - Settings page for the assistant's name and system prompt
+
+## Optional internet and MCP access
+
+Internet tools are disabled by default. Turn them on globally in
+**Settings → Internet**, or for one conversation from the chat composer’s
+**+** menu. The selected Ollama model performs all reasoning and answer
+generation locally; only search queries, requested page URLs, and MCP tool
+arguments/results cross the configured network boundary.
+
+MCP connections currently use the standard Streamable HTTP transport. Add an
+endpoint such as `http://127.0.0.1:8001/mcp` in Settings and enable it. Local
+MCP endpoints are allowed, while the built-in page reader blocks private and
+loopback addresses to prevent web content from reaching local services.
 
 ## Tech stack
 

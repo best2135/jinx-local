@@ -40,12 +40,14 @@ function RailLink({
   Icon,
   active,
   expanded,
+  tooltipsEnabled,
 }: {
   href: string;
   label: string;
   Icon: React.ComponentType<{ className?: string }>;
   active: boolean;
   expanded: boolean;
+  tooltipsEnabled: boolean;
 }) {
   return (
     <Tooltip>
@@ -65,12 +67,12 @@ function RailLink({
           <span className={cn("truncate text-sm font-medium", expanded ? "inline" : "sr-only")}>{label}</span>
         </Link>
       </TooltipTrigger>
-      {!expanded && <TooltipContent side="right">{label}</TooltipContent>}
+      {!expanded && tooltipsEnabled && <TooltipContent side="right">{label}</TooltipContent>}
     </Tooltip>
   );
 }
 
-function HomeRailLink({ expanded }: { expanded: boolean }) {
+function HomeRailLink({ expanded, tooltipsEnabled }: { expanded: boolean; tooltipsEnabled: boolean }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -90,12 +92,12 @@ function HomeRailLink({ expanded }: { expanded: boolean }) {
           </span>
         </Link>
       </TooltipTrigger>
-      {!expanded && <TooltipContent side="right">Home</TooltipContent>}
+      {!expanded && tooltipsEnabled && <TooltipContent side="right">Home</TooltipContent>}
     </Tooltip>
   );
 }
 
-function RailToggle({ expanded, onClick }: { expanded: boolean; onClick: () => void }) {
+function RailToggle({ expanded, onClick, tooltipsEnabled }: { expanded: boolean; onClick: () => void; tooltipsEnabled: boolean }) {
   const Icon = expanded ? PanelLeftClose : PanelLeftOpen;
   const label = expanded ? "Collapse navigation" : "Expand navigation";
 
@@ -112,7 +114,7 @@ function RailToggle({ expanded, onClick }: { expanded: boolean; onClick: () => v
           <Icon className="size-4" />
         </button>
       </TooltipTrigger>
-      <TooltipContent side="right">{label}</TooltipContent>
+      {tooltipsEnabled && <TooltipContent side="right">{label}</TooltipContent>}
     </Tooltip>
   );
 }
@@ -123,6 +125,7 @@ export function AppRail() {
   const isChatRoute = isActivePath(pathname, "/chat");
   const { setSlot } = useChatRailSlot();
   const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
+  const [tooltipsEnabled, setTooltipsEnabled] = useState(false);
 
   // Reads localStorage only after mount, matching ThemeToggle's pattern —
   // avoids an SSR/hydration mismatch, since the stored value can't be known
@@ -139,8 +142,14 @@ export function AppRail() {
   // that explicit choice wins on every route until they toggle it again.
   const expanded = expandedOverride ?? isChatRoute;
 
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setTooltipsEnabled(true), 220);
+    return () => window.clearTimeout(timeout);
+  }, [expanded]);
+
   function toggleExpanded() {
     const next = !expanded;
+    setTooltipsEnabled(false);
     setExpandedOverride(next);
     try {
       window.localStorage.setItem(RAIL_EXPANDED_STORAGE_KEY, next ? "1" : "0");
@@ -158,12 +167,12 @@ export function AppRail() {
       aria-label="Workspace navigation"
     >
       <div className="flex shrink-0 items-center gap-1 px-2 pt-2">
-        <HomeRailLink expanded={expanded} />
-        {expanded && <RailToggle expanded={expanded} onClick={toggleExpanded} />}
+        <HomeRailLink expanded={expanded} tooltipsEnabled={tooltipsEnabled} />
+        {expanded && <RailToggle expanded={expanded} onClick={toggleExpanded} tooltipsEnabled={tooltipsEnabled} />}
       </div>
       {!expanded && (
         <div className="flex shrink-0 justify-center px-2 pt-1">
-          <RailToggle expanded={expanded} onClick={toggleExpanded} />
+          <RailToggle expanded={expanded} onClick={toggleExpanded} tooltipsEnabled={tooltipsEnabled} />
         </div>
       )}
 
@@ -179,6 +188,7 @@ export function AppRail() {
             Icon={Icon}
             active={isActivePath(pathname, href)}
             expanded={expanded}
+            tooltipsEnabled={tooltipsEnabled}
           />
         ))}
       </nav>
@@ -198,7 +208,14 @@ export function AppRail() {
           expanded ? "items-stretch" : "items-center",
         )}
       >
-        <RailLink href="/settings" label="Settings" Icon={Settings} active={settingsActive} expanded={expanded} />
+        <RailLink
+          href="/settings"
+          label="Settings"
+          Icon={Settings}
+          active={settingsActive}
+          expanded={expanded}
+          tooltipsEnabled={tooltipsEnabled}
+        />
       </div>
     </aside>
   );

@@ -188,17 +188,18 @@ body {
    accessibility floor kept from the original design system, applied on
    top of shadcn's own (visually more compact) default button sizing.
 
-   RadioGroupItem and Checkbox own their accessible hit area through an
+   RadioGroupItem, Checkbox, and Switch own their accessible hit area through an
    invisible pseudo-element, so their painted controls must stay at the
    component's intended 16px size instead of inheriting the button floor. */
-button:not([data-slot="radio-group-item"]):not([data-slot="checkbox"]),
+button:not([data-slot="radio-group-item"]):not([data-slot="checkbox"]):not([data-slot="switch"]),
 .action-target:not([data-slot="checkbox"]) {
   min-width: var(--control-min-size);
   min-height: var(--control-min-size);
 }
 
 [data-slot="radio-group-item"],
-[data-slot="checkbox"] {
+[data-slot="checkbox"],
+[data-slot="switch"] {
   min-width: 1rem;
   min-height: 1rem;
 }

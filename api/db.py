@@ -267,6 +267,12 @@ def _migration_workspace_index(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_chat_internet_access(conn: sqlite3.Connection) -> None:
+    # NULL inherits the global setting. Existing conversations therefore stay
+    # offline unless the user later enables internet access globally.
+    _add_column_if_missing(conn, "chat_sessions", "internet_enabled", "INTEGER")
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
@@ -276,6 +282,7 @@ _MIGRATIONS = (
     (6, _migration_chat_workflows),
     (7, _migration_workspaces),
     (8, _migration_workspace_index),
+    (9, _migration_chat_internet_access),
 )
 
 
@@ -688,14 +695,20 @@ def list_workspace_index_files(workspace_id: str) -> list[dict]:
 
 # --- chat sessions ---------------------------------------------------------
 
-def create_session(user_id: str, model: str | None = None, workflow: str = "general") -> str:
+def create_session(
+    user_id: str,
+    model: str | None = None,
+    workflow: str = "general",
+    internet_enabled: bool | None = None,
+) -> str:
     session_id = uuid.uuid4().hex
     now = _now()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO chat_sessions (id, user_id, title, model, workflow, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (session_id, user_id, "New chat", model, workflow, now, now),
+            "INSERT INTO chat_sessions "
+            "(id, user_id, title, model, workflow, internet_enabled, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, user_id, "New chat", model, workflow, internet_enabled, now, now),
         )
     return session_id
 
@@ -736,7 +749,7 @@ def list_sessions(
         if normalized_query:
             rows = conn.execute(
                 "SELECT s.id, s.title, s.updated_at, COALESCE(s.model, ?) AS model, "
-                "COALESCE(s.workflow, 'general') AS workflow, s.pinned "
+                "COALESCE(s.workflow, 'general') AS workflow, s.pinned, s.internet_enabled "
                 "FROM chat_sessions AS s "
                 "WHERE s.user_id = ? AND ("
                 "instr(lower(s.title), lower(?)) > 0 OR EXISTS ("
@@ -748,7 +761,7 @@ def list_sessions(
         else:
             rows = conn.execute(
                 "SELECT id, title, updated_at, COALESCE(model, ?) AS model, "
-                "COALESCE(workflow, 'general') AS workflow, pinned "
+                "COALESCE(workflow, 'general') AS workflow, pinned, internet_enabled "
                 "FROM chat_sessions WHERE user_id = ? ORDER BY pinned DESC, updated_at DESC",
                 (fallback_model, user_id),
             ).fetchall()
@@ -757,6 +770,8 @@ def list_sessions(
         for row in rows:
             session = dict(row)
             session["pinned"] = bool(session["pinned"])
+            if session["internet_enabled"] is not None:
+                session["internet_enabled"] = bool(session["internet_enabled"])
             session["snippet"] = (
                 _matching_message_snippet(conn, session["id"], normalized_query)
                 if normalized_query and normalized_query.lower() not in session["title"].lower()
@@ -770,7 +785,7 @@ def get_session(session_id: str, user_id: str, fallback_model: str | None = None
     with _connect() as conn:
         row = conn.execute(
             "SELECT id, title, updated_at, COALESCE(model, ?) AS model, "
-            "COALESCE(workflow, 'general') AS workflow, pinned "
+            "COALESCE(workflow, 'general') AS workflow, pinned, internet_enabled "
             "FROM chat_sessions WHERE id = ? AND user_id = ?",
             (fallback_model, session_id, user_id),
         ).fetchone()
@@ -778,6 +793,8 @@ def get_session(session_id: str, user_id: str, fallback_model: str | None = None
         return None
     session = dict(row)
     session["pinned"] = bool(session["pinned"])
+    if session["internet_enabled"] is not None:
+        session["internet_enabled"] = bool(session["internet_enabled"])
     session["snippet"] = None
     return session
 
@@ -798,6 +815,8 @@ def update_session_metadata(
     title: str | None = None,
     pinned: bool | None = None,
     workflow: str | None = None,
+    internet_enabled: bool | None = None,
+    update_internet: bool = False,
 ) -> bool:
     assignments: list[str] = []
     values: list[object] = []
@@ -818,6 +837,9 @@ def update_session_metadata(
             raise ValueError("workflow cannot be empty")
         assignments.append("workflow = ?")
         values.append(workflow)
+    if update_internet:
+        assignments.append("internet_enabled = ?")
+        values.append(None if internet_enabled is None else (1 if internet_enabled else 0))
     if not assignments:
         return False
 
@@ -931,7 +953,8 @@ def branch_session(
     """
     with _connect() as conn:
         source = conn.execute(
-            "SELECT id, user_id, title, model, workflow FROM chat_sessions WHERE id = ? AND user_id = ?",
+            "SELECT id, user_id, title, model, workflow, internet_enabled "
+            "FROM chat_sessions WHERE id = ? AND user_id = ?",
             (session_id, user_id),
         ).fetchone()
         if source is None:
@@ -950,8 +973,19 @@ def branch_session(
         branch_title = f"{title} · branch"
         effective_model = model or source["model"]
         conn.execute(
-            "INSERT INTO chat_sessions (id, user_id, title, model, workflow, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (new_id, user_id, branch_title[:120], effective_model, source["workflow"] or "general", now, now),
+            "INSERT INTO chat_sessions "
+            "(id, user_id, title, model, workflow, internet_enabled, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                new_id,
+                user_id,
+                branch_title[:120],
+                effective_model,
+                source["workflow"] or "general",
+                source["internet_enabled"],
+                now,
+                now,
+            ),
         )
         conn.executemany(
             "INSERT INTO chat_messages (session_id, role, message, attachment, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -972,6 +1006,9 @@ def branch_session(
         "updated_at": now,
         "model": effective_model,
         "workflow": source["workflow"] or "general",
+        "internet_enabled": (
+            bool(source["internet_enabled"]) if source["internet_enabled"] is not None else None
+        ),
         "pinned": False,
         "snippet": None,
     }

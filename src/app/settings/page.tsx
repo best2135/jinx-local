@@ -39,6 +39,9 @@ export default async function SettingsPage() {
     chat_model: "",
     image_model: "",
     video_model: "",
+    internet_enabled: false,
+    mcp_servers: [],
+    tool_router_model: "qwen3.5:9b",
   };
   const remoteSettings = settingsResult.status === "fulfilled" ? settingsResult.value : null;
   const settings = {
@@ -52,6 +55,12 @@ export default async function SettingsPage() {
     chat_model: typeof remoteSettings?.chat_model === "string" ? remoteSettings.chat_model : fallbackSettings.chat_model,
     image_model: typeof remoteSettings?.image_model === "string" ? remoteSettings.image_model : fallbackSettings.image_model,
     video_model: typeof remoteSettings?.video_model === "string" ? remoteSettings.video_model : fallbackSettings.video_model,
+    internet_enabled: remoteSettings?.internet_enabled === true,
+    mcp_servers: Array.isArray(remoteSettings?.mcp_servers) ? remoteSettings.mcp_servers : fallbackSettings.mcp_servers,
+    tool_router_model:
+      typeof remoteSettings?.tool_router_model === "string" && remoteSettings.tool_router_model
+        ? remoteSettings.tool_router_model
+        : fallbackSettings.tool_router_model,
   };
   const imageModels =
     imageModelsResult.status === "fulfilled" ? imageModelsResult.value.models : [];
@@ -83,6 +92,9 @@ export default async function SettingsPage() {
         initialChatModel={settings.chat_model}
         initialImageModel={settings.image_model}
         initialVideoModel={settings.video_model}
+        initialInternetEnabled={settings.internet_enabled}
+        initialMcpServers={settings.mcp_servers}
+        initialToolRouterModel={settings.tool_router_model}
         initialChatModelInstalled={chatModelInstalled}
         installedChatModels={installedChatModels}
         settingsAvailable={settingsAvailable}

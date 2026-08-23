@@ -1,11 +1,11 @@
 import Link from "next/link";
-import { Archive, ArrowRight, Image as ImageIcon, MessageSquare, Video } from "lucide-react";
+import { Archive, ArrowRight, Code2, Image as ImageIcon, MessageSquare, Settings, Video } from "lucide-react";
 
 import { Logomark } from "@/components/Logomark";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-const RAIL_ICONS = [MessageSquare, ImageIcon, Video, Archive] as const;
+const RAIL_ICONS = [MessageSquare, ImageIcon, Video, Archive, Code2] as const;
 
 // Fixed light styling, not semantic tokens — this is meant to read as a
 // static screenshot of the app (like LM Studio's own product screenshot),
@@ -51,7 +51,7 @@ function AppPreviewFrame() {
           </div>
           <div className="flex justify-end">
             <p className="max-w-[80%] rounded-2xl rounded-tr-md bg-neutral-900 px-3.5 py-2 text-sm leading-snug text-white">
-              Chat, images, and video — all rendered on your own GPU. Nothing leaves this machine.
+              Chat, images, and video. All rendered on your own GPU. Nothing leaves this machine.
             </p>
           </div>
           <div className="mt-auto flex items-center rounded-xl border border-neutral-200 bg-white px-3.5 py-2.5 text-sm text-neutral-400">
@@ -67,26 +67,50 @@ const CAPABILITIES = [
   {
     href: "/chat",
     number: "01",
-    title: "A model on your own GPU",
+    title: "Keep your conversations local",
     description:
-      "Chat runs on a local model through Ollama, no cloud in the loop. Nothing you type ever leaves your machine.",
+      "Choose a model per conversation, add local context, and optionally create roleplay visuals without sending your prompts to a hosted service.",
     Icon: MessageSquare,
   },
   {
     href: "/image",
     number: "02",
-    title: "Multiple image models, your pick",
+    title: "Create images on your own hardware",
     description:
-      "SDXL out of the box, with Juggernaut XL and Flux.1 Dev available as opt-in downloads. All rendered locally, no hosted fallback.",
+      "Use local image models through ComfyUI, with model choice and downloads managed from Settings.",
     Icon: ImageIcon,
   },
   {
     href: "/video",
     number: "03",
-    title: "Video generation, too",
+    title: "Turn prompts into local video",
     description:
-      "Wan 2.2 renders short clips from a prompt, same local ComfyUI instance that handles images.",
+      "Queue short clips, join several renders, and keep the work running on your own machine.",
     Icon: Video,
+  },
+  {
+    href: "/code",
+    number: "04",
+    title: "Work on projects with Jinx beside you",
+    description:
+      "Edit files with a project explorer, terminal, local context, and reviewable suggestions that never apply changes behind your back.",
+    Icon: Code2,
+  },
+  {
+    href: "/archive",
+    number: "05",
+    title: "Keep every generation within reach",
+    description:
+      "Review, download, reuse, upscale, animate, and delete local image and video work from one archive.",
+    Icon: Archive,
+  },
+  {
+    href: "/settings",
+    number: "06",
+    title: "Shape the local stack to your workflow",
+    description:
+      "Manage models, defaults, paired devices, service health, GPU status, and assistant behavior in one place.",
+    Icon: Settings,
   },
 ] as const;
 
@@ -106,7 +130,7 @@ export default function Home() {
           </h1>
 
           <p className="max-w-md text-base leading-relaxed text-white/60 text-pretty sm:text-lg">
-            Chat, create, and explore. Entirely on your machine.
+            Chat, create, code, and keep everything on your machine.
           </p>
 
           <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-3">
@@ -137,7 +161,7 @@ export default function Home() {
             </h2>
           </div>
 
-          <ol className="grid gap-4 sm:grid-cols-3">
+          <ol className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {CAPABILITIES.map(({ href, number, title, description, Icon }) => (
               <li key={href}>
                 <Link

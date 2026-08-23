@@ -47,6 +47,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     title?: unknown;
     pinned?: unknown;
     workflow?: unknown;
+    internetEnabled?: unknown;
   };
   if (body.model !== undefined && typeof body.model !== "string") {
     return NextResponse.json({ error: "model must be a string" }, { status: 400 });
@@ -59,6 +60,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   }
   if (body.workflow !== undefined && typeof body.workflow !== "string") {
     return NextResponse.json({ error: "workflow must be a string" }, { status: 400 });
+  }
+  if (body.internetEnabled !== undefined && typeof body.internetEnabled !== "boolean") {
+    return NextResponse.json({ error: "internetEnabled must be a boolean" }, { status: 400 });
   }
 
   const model = typeof body.model === "string" ? body.model.trim() : undefined;
@@ -76,7 +80,13 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (title && title.length > 120) {
     return NextResponse.json({ error: "title must be 120 characters or fewer" }, { status: 400 });
   }
-  if (model === undefined && title === undefined && body.pinned === undefined && workflow === undefined) {
+  if (
+    model === undefined &&
+    title === undefined &&
+    body.pinned === undefined &&
+    workflow === undefined &&
+    body.internetEnabled === undefined
+  ) {
     return NextResponse.json({ error: "at least one session field is required" }, { status: 400 });
   }
 
@@ -88,6 +98,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       ...(title !== undefined ? { title } : {}),
       ...(typeof body.pinned === "boolean" ? { pinned: body.pinned } : {}),
       ...(workflow !== undefined ? { workflow } : {}),
+      ...(typeof body.internetEnabled === "boolean"
+        ? { internet_enabled: body.internetEnabled, update_internet: true }
+        : {}),
     });
     return NextResponse.json(result);
   } catch (err) {

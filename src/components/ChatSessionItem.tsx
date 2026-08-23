@@ -20,6 +20,7 @@ export interface ChatSessionSummary {
   model: string;
   workflow?: string;
   pinned: boolean;
+  internet_enabled?: boolean | null;
   snippet?: string | null;
 }
 

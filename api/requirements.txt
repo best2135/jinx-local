@@ -5,8 +5,11 @@ fastapi==0.141.1
 uvicorn[standard]==0.52.0
 python-multipart==0.0.32
 requests==2.34.2
+httpx>=0.28,<1
 python_dotenv==1.2.2
 pydantic==2.13.4
+ddgs>=9,<10
+mcp>=1.27,<2
 # Optional workflow-engine dependencies. Set JINX_ENABLE_CHAT_WORKFLOWS=1 to
 # use them; LangFlow remains an optional local service configured through
 # LANGFLOW_BASE_URL/LANGFLOW_FLOW_IDS.

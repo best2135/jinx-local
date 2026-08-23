@@ -115,10 +115,12 @@ Next.js (16, App Router, TS, Tailwind v4) frontend + a self-contained FastAPI
 backend (`api/`) wrapping multiple local AI models behind one interface:
 chat, image generation, and video generation, plus an archive of past
 generations and a settings page for the assistant's name/system prompt.
-Fully standalone — no dependency on any sibling repo — and fully local: chat
-only ever calls a local Ollama server, and image/video generation renders
-through a local ComfyUI instance. No cloud LLM/image APIs are called
-anywhere; there's no config path that sends a prompt off this machine. The
+Fully standalone — no dependency on any sibling repo — and local-first: chat
+inference only ever calls a local Ollama server, and image/video generation
+renders through a local ComfyUI instance. No cloud LLM/image APIs are called.
+Opt-in internet tools can send search queries, requested public page URLs, and
+MCP tool arguments/results over the network, but they are disabled by default
+and all inference remains local. The
 whole stack (`web`, `api`, `ollama`, `comfyui`) ships as one Docker Compose
 bundle — see `compose.yaml` and "Deploy topology" below.
 

@@ -21,6 +21,7 @@ export default async function ChatPage() {
   let imageModelsError: string | null = null;
   let assistantName = "Jinx";
   let assistantTagline = "a local mind with a sharp edge.";
+  let internetEnabledByDefault = false;
 
   const [modelsResult, settingsResult, imageModelsResult] = await Promise.allSettled([
     getChatModels(),
@@ -48,6 +49,7 @@ export default async function ChatPage() {
     if (typeof settingsResult.value.tagline === "string" && settingsResult.value.tagline.trim()) {
       assistantTagline = settingsResult.value.tagline;
     }
+    internetEnabledByDefault = settingsResult.value.internet_enabled === true;
   }
 
   return (
@@ -61,6 +63,7 @@ export default async function ChatPage() {
       initialImageModels={initialImageModels}
       defaultImageModel={defaultImageModel}
       imageModelsError={imageModelsError}
+      internetEnabledByDefault={internetEnabledByDefault}
     />
   );
 }

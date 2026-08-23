@@ -162,6 +162,25 @@ class ChatSessionOrganizationTests(unittest.TestCase):
 
         self.assertIsNotNone(branch)
         self.assertFalse(branch["pinned"])
+
+    def test_internet_access_inherits_until_chat_override_is_saved(self):
+        session_id = self.create_chat()
+
+        session = db.get_session(session_id, "local-user")
+        self.assertIsNone(session["internet_enabled"])
+
+        self.assertTrue(
+            db.update_session_metadata(
+                session_id,
+                "local-user",
+                internet_enabled=True,
+                update_internet=True,
+            )
+        )
+        self.assertIs(db.get_session(session_id, "local-user")["internet_enabled"], True)
+
+        branch = db.branch_session(session_id, "local-user")
+        self.assertIs(branch["internet_enabled"], True)
         stored = db.get_session(branch["id"], "local-user", "fallback")
         self.assertFalse(stored["pinned"])
 

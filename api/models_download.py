@@ -144,6 +144,10 @@ def list_chat_models() -> list[dict]:
             if isinstance(size, int | float) and not isinstance(size, bool)
             else None
         )
+        advisory_capabilities = infer_chat_capabilities(tag)
+        runtime_capabilities = entry.get("capabilities")
+        if isinstance(runtime_capabilities, list) and "tools" in runtime_capabilities:
+            advisory_capabilities = [*advisory_capabilities, "tools"]
         models_by_tag[tag] = {
             "key": tag,
             "label": tag,
@@ -158,7 +162,7 @@ def list_chat_models() -> list[dict]:
             # labels are inferred from the tag so workflow routing can prefer
             # coding, education, or open-roleplay models without changing the
             # explicit model picker contract.
-            "capabilities": infer_chat_capabilities(tag),
+            "capabilities": advisory_capabilities,
         }
     return sorted(models_by_tag.values(), key=lambda model: model["key"].casefold())
 
@@ -180,6 +184,31 @@ def resolve_installed_chat_model(tag: str) -> str | None:
 
 def is_chat_model_installed(tag: str) -> bool:
     return resolve_installed_chat_model(tag) is not None
+
+
+def chat_model_supports(tag: str, capability: str) -> bool:
+    """Return Ollama's advertised runtime capability for an installed model.
+
+    This intentionally reads ``/api/tags`` instead of inferring support from
+    the model name. Community GGUF builds can share a family/tag pattern while
+    exposing very different capabilities (for example, completion-only versus
+    native tool calling).
+    """
+    candidate = tag.strip()
+    requested = capability.strip()
+    if not candidate or not requested:
+        return False
+    for entry in _ollama_tag_entries():
+        canonical = _canonical_chat_tag(entry)
+        name = entry.get("name")
+        aliases = {canonical}
+        if isinstance(name, str) and name.strip():
+            aliases.add(name.strip())
+        if candidate not in aliases:
+            continue
+        capabilities = entry.get("capabilities")
+        return isinstance(capabilities, list) and requested in capabilities
+    return False
 
 
 def list_models(kind: str) -> list[dict]:

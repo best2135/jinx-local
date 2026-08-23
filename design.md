@@ -243,10 +243,11 @@ unless a future decision explicitly changes the tap-target policy.
   chat work area.
 - `/` is the browser-facing marketing front door, not a workspace page — it is
   the one route `AppChrome.tsx` renders outside the `AppRail`/`Header`
-  workspace shell entirely, under its own minimal `LandingHeader.tsx` (logo,
-  a few route links, theme toggle, one primary "Open Jinx" CTA). It may
-  explain the product briefly, but it must send users into a task quickly
-  (one strong primary CTA, not a row of equally-weighted buttons).
+  workspace shell entirely, under its own minimal `LandingHeader.tsx` (logo
+  and one primary "Open Jinx" CTA). It may
+  explain the product briefly, but it must send users into a task quickly. The
+  landing header stays minimal with the Jinx logo and one primary `Open Jinx`
+  CTA, not a row of route links.
   **`/` is also the one documented exception to "no gradients/full-bleed
   color/decorative illustration"**: its hero band (`LandingHeader.tsx` +
   `page.tsx`'s hero `<section>`) is deliberately a fixed dark band

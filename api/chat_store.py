@@ -7,8 +7,13 @@ from api import db
 from api.config import HISTORY_SENT_TO_MODEL
 
 
-async def create_session(user_id: str, model: str | None = None, workflow: str = "general") -> str:
-    return await asyncio.to_thread(db.create_session, user_id, model, workflow)
+async def create_session(
+    user_id: str,
+    model: str | None = None,
+    workflow: str = "general",
+    internet_enabled: bool | None = None,
+) -> str:
+    return await asyncio.to_thread(db.create_session, user_id, model, workflow, internet_enabled)
 
 
 async def list_sessions(
@@ -34,6 +39,8 @@ async def update_session_metadata(
     title: str | None = None,
     pinned: bool | None = None,
     workflow: str | None = None,
+    internet_enabled: bool | None = None,
+    update_internet: bool = False,
 ) -> bool:
     return await asyncio.to_thread(
         db.update_session_metadata,
@@ -42,6 +49,8 @@ async def update_session_metadata(
         title=title,
         pinned=pinned,
         workflow=workflow,
+        internet_enabled=internet_enabled,
+        update_internet=update_internet,
     )
 
 

@@ -26,12 +26,19 @@ export async function POST(request: Request) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
 
-  const body = (await request.json().catch(() => ({}))) as { model?: unknown; workflow?: unknown };
+  const body = (await request.json().catch(() => ({}))) as {
+    model?: unknown;
+    workflow?: unknown;
+    internetEnabled?: unknown;
+  };
   if (body.model !== undefined && typeof body.model !== "string") {
     return NextResponse.json({ error: "model must be a string" }, { status: 400 });
   }
   if (body.workflow !== undefined && typeof body.workflow !== "string") {
     return NextResponse.json({ error: "workflow must be a string" }, { status: 400 });
+  }
+  if (body.internetEnabled !== undefined && typeof body.internetEnabled !== "boolean") {
+    return NextResponse.json({ error: "internetEnabled must be a boolean" }, { status: 400 });
   }
 
   const model = typeof body.model === "string" ? body.model.trim() : undefined;
@@ -41,7 +48,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await createChatSession(LOCAL_USER_ID, model || undefined, workflow || undefined);
+    const result = await createChatSession(
+      LOCAL_USER_ID,
+      model || undefined,
+      workflow || undefined,
+      typeof body.internetEnabled === "boolean" ? body.internetEnabled : undefined,
+    );
     return NextResponse.json(result);
   } catch (err) {
     return backendErrorResponse(err, "chat backend unreachable, try again in a sec");

@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import {
   ArrowUp,
   FileImage,
+  Globe2,
   Image as ImageIcon,
   ImagePlus,
   Library,
@@ -94,6 +95,44 @@ async function readJson(response: Response): Promise<Record<string, unknown>> {
   return response.json().catch(() => ({})) as Promise<Record<string, unknown>>;
 }
 
+async function readChatStream(
+  response: Response,
+  onStatus: (status: string) => void,
+  onToken: (token: string) => void,
+): Promise<Record<string, unknown>> {
+  if (!response.body) throw new Error("chat stream was unavailable");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let completed: Record<string, unknown> | null = null;
+
+  function consumeBlock(block: string) {
+    const payload = block
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart())
+      .join("\n");
+    if (!payload) return;
+    const event = JSON.parse(payload) as Record<string, unknown>;
+    if (typeof event.error === "string") throw new Error(event.error);
+    if (typeof event.status === "string") onStatus(event.status);
+    if (typeof event.token === "string" && event.token) onToken(event.token);
+    if (event.done === true) completed = event;
+  }
+
+  while (true) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    const blocks = buffer.split(/\r?\n\r?\n/);
+    buffer = blocks.pop() ?? "";
+    for (const block of blocks) consumeBlock(block);
+    if (done) break;
+  }
+  if (buffer.trim()) consumeBlock(buffer);
+  if (!completed) throw new Error("chat stream ended before the answer was ready");
+  return completed;
+}
+
 function responseError(data: Record<string, unknown>, fallback: string) {
   return typeof data.error === "string" && data.error ? data.error : fallback;
 }
@@ -173,6 +212,7 @@ function parseSessionSummary(value: unknown): ChatSessionSummary | null {
     workflow: isChatWorkflowId(candidate.workflow) ? candidate.workflow : "general",
     pinned: candidate.pinned === true,
     snippet: typeof candidate.snippet === "string" && candidate.snippet ? candidate.snippet : null,
+    internet_enabled: typeof candidate.internet_enabled === "boolean" ? candidate.internet_enabled : null,
   };
 }
 
@@ -193,6 +233,7 @@ interface ChatClientProps {
   initialImageModels: ModelInfo[];
   defaultImageModel: string;
   imageModelsError: string | null;
+  internetEnabledByDefault: boolean;
 }
 
 export function ChatClient({
@@ -205,6 +246,7 @@ export function ChatClient({
   initialImageModels,
   defaultImageModel,
   imageModelsError,
+  internetEnabledByDefault,
 }: ChatClientProps) {
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -220,6 +262,8 @@ export function ChatClient({
   const [mutatingSessionId, setMutatingSessionId] = useState<string | null>(null);
   const [sessionToDelete, setSessionToDelete] = useState<ChatSessionSummary | null>(null);
   const [pending, setPending] = useState(false);
+  const [activityStatus, setActivityStatus] = useState<string | null>(null);
+  const [streamingReply, setStreamingReply] = useState("");
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -233,6 +277,8 @@ export function ChatClient({
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [libraryError, setLibraryError] = useState<string | null>(null);
   const [visualsEnabled, setVisualsEnabled] = useState(false);
+  const [internetEnabled, setInternetEnabled] = useState(internetEnabledByDefault);
+  const [internetOverride, setInternetOverride] = useState<boolean | null>(null);
   const [visualsHydrated, setVisualsHydrated] = useState(false);
   const [modelUpdatePending, setModelUpdatePending] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
@@ -262,6 +308,80 @@ export function ChatClient({
   const sessionsRequestIdRef = useRef(0);
   const sessionsAbortRef = useRef<AbortController | null>(null);
   const sessionSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const revealTargetRef = useRef("");
+  const revealLengthRef = useRef(0);
+  const revealTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const revealWaitersRef = useRef<Array<() => void>>([]);
+  const autoFollowRef = useRef(true);
+
+  function stopRevealTimer() {
+    if (revealTimerRef.current) clearInterval(revealTimerRef.current);
+    revealTimerRef.current = null;
+  }
+
+  function resolveRevealWaiters() {
+    const waiters = revealWaitersRef.current.splice(0);
+    waiters.forEach((resolve) => resolve());
+  }
+
+  function resetStreamingReply() {
+    stopRevealTimer();
+    revealTargetRef.current = "";
+    revealLengthRef.current = 0;
+    setStreamingReply("");
+    resolveRevealWaiters();
+  }
+
+  function startRevealTimer() {
+    if (revealTimerRef.current) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      revealLengthRef.current = revealTargetRef.current.length;
+      setStreamingReply(revealTargetRef.current);
+      resolveRevealWaiters();
+      return;
+    }
+    revealTimerRef.current = setInterval(() => {
+      const remaining = revealTargetRef.current.length - revealLengthRef.current;
+      if (remaining <= 0) {
+        stopRevealTimer();
+        resolveRevealWaiters();
+        return;
+      }
+      revealLengthRef.current += Math.min(8, Math.max(1, Math.ceil(remaining / 10)));
+      setStreamingReply(revealTargetRef.current.slice(0, revealLengthRef.current));
+    }, 20);
+  }
+
+  function queueReplyToken(token: string) {
+    revealTargetRef.current += token;
+    setActivityStatus(null);
+    startRevealTimer();
+  }
+
+  function finishReplyReveal(fullReply: string): Promise<void> {
+    if (revealTargetRef.current !== fullReply) revealTargetRef.current = fullReply;
+    if (revealLengthRef.current >= revealTargetRef.current.length) return Promise.resolve();
+    return new Promise((resolve) => {
+      revealWaitersRef.current.push(resolve);
+      startRevealTimer();
+    });
+  }
+
+  useEffect(() => () => stopRevealTimer(), []);
+
+  useEffect(() => {
+    if (!autoFollowRef.current) return;
+    const frame = requestAnimationFrame(() => {
+      const list = listRef.current;
+      if (!list) return;
+      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      list.scrollTo({
+        top: list.scrollHeight,
+        behavior: reduceMotion || streamingReply ? "auto" : "smooth",
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [messages.length, pending, streamingReply]);
   const sessionSearchRef = useRef("");
   const modelUpdateInFlightRef = useRef(false);
   const modelOverrideRef = useRef(false);
@@ -345,15 +465,6 @@ export function ChatClient({
   function nextId() {
     idRef.current += 1;
     return `m${idRef.current}`;
-  }
-
-  function scrollToEnd() {
-    requestAnimationFrame(() => {
-      const list = listRef.current;
-      if (!list) return;
-      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      list.scrollTo({ top: list.scrollHeight, behavior: reduceMotion ? "auto" : "smooth" });
-    });
   }
 
   function scrollToStart() {
@@ -571,12 +682,18 @@ export function ChatClient({
       const sessionMessages = Array.isArray(data.messages) ? (data.messages as unknown as SessionMessage[]) : [];
       const detailModel = typeof data.model === "string" && data.model ? data.model : summaryModel || defaultModel;
       const detailWorkflow = isChatWorkflowId(data.workflow) ? data.workflow : "general";
+      const detailInternetOverride = typeof data.internet_enabled === "boolean" ? data.internet_enabled : null;
+      autoFollowRef.current = true;
       startTransition(() => {
         setSelectedModel(detailModel);
         setWorkflow(detailWorkflow);
+        setInternetOverride(detailInternetOverride);
+        setInternetEnabled(detailInternetOverride ?? internetEnabledByDefault);
         setSessions((prev) =>
           prev.map((session) =>
-            session.id === id ? { ...session, model: detailModel, workflow: detailWorkflow } : session,
+            session.id === id
+              ? { ...session, model: detailModel, workflow: detailWorkflow, internet_enabled: detailInternetOverride }
+              : session,
           ),
         );
         setMessages(
@@ -590,7 +707,6 @@ export function ChatClient({
           })),
         );
       });
-      if (sessionMessages.length > 0) scrollToEnd();
     } catch (err) {
       if (isAbortError(err) || conversationRequestIdRef.current !== requestId) return;
       setError(err instanceof Error ? err.message : "couldn't load that chat");
@@ -654,6 +770,8 @@ export function ChatClient({
       modelOverrideRef.current = false;
       setSelectedModel(sessionModel);
       setWorkflow("general");
+      setInternetOverride(null);
+      setInternetEnabled(internetEnabledByDefault);
       setMessages([]);
       resetImageComposer();
       scrollToStart();
@@ -669,6 +787,7 @@ export function ChatClient({
             model: sessionModel,
             workflow: "general",
             pinned: false,
+            internet_enabled: null,
           },
           ...prev,
         ]),
@@ -821,6 +940,7 @@ export function ChatClient({
         model: typeof data.model === "string" && data.model ? data.model : selectedModel,
         workflow: isChatWorkflowId(data.workflow) ? data.workflow : workflow,
         pinned: data.pinned === true,
+        internet_enabled: typeof data.internet_enabled === "boolean" ? data.internet_enabled : null,
       };
       changeSessionSearch("");
       setSessions((current) => sortSessions([branch, ...current.filter((session) => session.id !== branch.id)]));
@@ -829,6 +949,39 @@ export function ChatClient({
       setError(err instanceof Error ? err.message : "couldn't branch this chat");
     } finally {
       setBranchingMessageIndex(null);
+    }
+  }
+
+  async function setChatInternetEnabled(checked: boolean) {
+    if (pending || conversationLoading || creatingSession || mutatingSessionId !== null) return;
+    const sessionId = activeSessionRef.current;
+    const previousEnabled = internetEnabled;
+    const previousOverride = internetOverride;
+    setInternetEnabled(checked);
+    setInternetOverride(checked);
+    setError(null);
+
+    if (!sessionId) return;
+    setMutatingSessionId(sessionId);
+    try {
+      const res = await fetch(`/api/chat/sessions/${sessionId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ internetEnabled: checked }),
+      });
+      const data = await readJson(res);
+      if (!res.ok) throw new Error(responseError(data, "couldn't update internet access"));
+      setSessions((current) =>
+        current.map((session) =>
+          session.id === sessionId ? { ...session, internet_enabled: checked } : session,
+        ),
+      );
+    } catch (err) {
+      setInternetEnabled(previousEnabled);
+      setInternetOverride(previousOverride);
+      setError(err instanceof Error ? err.message : "couldn't update internet access");
+    } finally {
+      setMutatingSessionId(null);
     }
   }
 
@@ -852,7 +1005,10 @@ export function ChatClient({
       return;
 
     setError(null);
+    autoFollowRef.current = true;
     setPending(true);
+    setActivityStatus(internetEnabled ? "Checking whether tools are needed…" : "Thinking…");
+    resetStreamingReply();
 
     try {
       let sessionId = activeSessionRef.current;
@@ -863,6 +1019,7 @@ export function ChatClient({
           body: JSON.stringify({
             ...(workflow === "general" || modelOverrideRef.current ? { model: selectedModel } : {}),
             workflow,
+            ...(internetOverride !== null ? { internetEnabled: internetOverride } : {}),
           }),
         });
         const sessionData = await readJson(sessionRes);
@@ -875,10 +1032,14 @@ export function ChatClient({
         const sessionModel =
           typeof sessionData.model === "string" && sessionData.model ? sessionData.model : selectedModel;
         const sessionWorkflow = isChatWorkflowId(sessionData.workflow) ? sessionData.workflow : workflow;
+        const sessionInternetOverride =
+          typeof sessionData.internet_enabled === "boolean" ? sessionData.internet_enabled : internetOverride;
         selectSession(sessionId);
         modelOverrideRef.current = false;
         setSelectedModel(sessionModel);
         setWorkflow(sessionWorkflow);
+        setInternetOverride(sessionInternetOverride);
+        setInternetEnabled(sessionInternetOverride ?? internetEnabledByDefault);
         setSessionsError(null);
         changeSessionSearch("");
         setSessions((prev) =>
@@ -890,6 +1051,7 @@ export function ChatClient({
               model: sessionModel,
               workflow: sessionWorkflow,
               pinned: false,
+              internet_enabled: sessionInternetOverride,
             },
             ...prev,
           ]),
@@ -908,9 +1070,8 @@ export function ChatClient({
       });
       setDraft("");
       resetImageComposer();
-      scrollToEnd();
 
-      const res = await fetch("/api/chat", {
+      const res = await fetch("/api/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -933,11 +1094,15 @@ export function ChatClient({
             : {}),
         }),
       });
-      const data = await readJson(res);
-      if (!res.ok) throw new Error(responseError(data, "something broke"));
+      if (!res.ok) {
+        const errorData = await readJson(res);
+        throw new Error(responseError(errorData, "something broke"));
+      }
+      const data = await readChatStream(res, setActivityStatus, queueReplyToken);
       if (typeof data.reply !== "string") throw new Error("chat returned an empty response");
 
       if (activeSessionRef.current !== sessionId) return;
+      await finishReplyReveal(data.reply);
       const assistantMessage: Message = {
         id: nextId(),
         role: "assistant",
@@ -953,6 +1118,7 @@ export function ChatClient({
       const responseTitle = typeof data.title === "string" && data.title ? data.title : null;
       startTransition(() => {
         setMessages((prev) => [...prev, assistantMessage]);
+        setStreamingReply("");
 
         if (responseModel) {
           setSelectedModel(responseModel);
@@ -968,10 +1134,11 @@ export function ChatClient({
       });
       void refreshSessions();
     } catch (err) {
+      resetStreamingReply();
       setError(err instanceof Error ? err.message : "something broke, try again in a sec");
     } finally {
       setPending(false);
-      scrollToEnd();
+      setActivityStatus(null);
     }
   }
 
@@ -1192,6 +1359,12 @@ export function ChatClient({
         <div className="chat-panel relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <div
           ref={listRef}
+          onWheelCapture={(event) => {
+            if (event.deltaY < 0) autoFollowRef.current = false;
+          }}
+          onTouchMoveCapture={() => {
+            autoFollowRef.current = false;
+          }}
           role="log"
           aria-label="Conversation"
           aria-live="polite"
@@ -1314,14 +1487,21 @@ export function ChatClient({
               </span>
               <div className="max-w-[42rem] space-y-1.5">
                 <span className="block font-mono text-xs text-muted-foreground">{safeAssistantName}</span>
-                <p className="text-[15px] text-muted-foreground font-reply">
-                  <span className="sr-only">{safeAssistantName} is typing</span>
-                  <span aria-hidden className="inline-flex gap-1">
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground [animation-delay:0ms]" />
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground [animation-delay:150ms]" />
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground [animation-delay:300ms]" />
-                  </span>
-                </p>
+                {streamingReply ? (
+                  <div className="text-[15px] leading-relaxed text-pretty break-words font-reply">
+                    <MarkdownMessage>{streamingReply}</MarkdownMessage>
+                    <span aria-hidden className="ml-0.5 inline-block h-4 w-0.5 animate-pulse bg-muted-foreground align-[-0.1em]" />
+                  </div>
+                ) : (
+                  <p
+                    role="status"
+                    aria-live="polite"
+                    className="flex items-center gap-2 text-[15px] text-muted-foreground font-reply"
+                  >
+                    <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
+                    <span>{activityStatus ?? `${safeAssistantName} is thinking…`}</span>
+                  </p>
+                )}
               </div>
             </div>
           )}
@@ -1451,6 +1631,16 @@ export function ChatClient({
                     {contextCount > 0 && <DropdownMenuShortcut>{contextCount} ready</DropdownMenuShortcut>}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
+                  <DropdownMenuCheckboxItem
+                    checked={internetEnabled}
+                    disabled={pending || conversationLoading || creatingSession || mutatingSessionId !== null}
+                    onCheckedChange={(checked) => void setChatInternetEnabled(checked === true)}
+                    title="Allow this chat to search the web, read pages, and use enabled MCP servers. Inference stays local."
+                  >
+                    <Globe2 />
+                    <span>Internet access</span>
+                    <DropdownMenuShortcut>{internetOverride === null ? "global" : "this chat"}</DropdownMenuShortcut>
+                  </DropdownMenuCheckboxItem>
                   <DropdownMenuCheckboxItem
                     checked={visualsEnabled}
                     disabled={

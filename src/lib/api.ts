@@ -211,6 +211,7 @@ export interface ChatSession {
   workflow: string;
   pinned: boolean;
   snippet?: string | null;
+  internet_enabled?: boolean | null;
 }
 
 export function listChatSessions(userId: string, query?: string): Promise<{ sessions: ChatSession[] }> {
@@ -223,11 +224,13 @@ export function createChatSession(
   userId: string,
   model?: string,
   workflow?: string,
-): Promise<{ session_id: string; model: string; workflow: string }> {
-  return callBackend<{ session_id: string; model: string; workflow: string }>("/chat/sessions", {
+  internetEnabled?: boolean,
+): Promise<{ session_id: string; model: string; workflow: string; internet_enabled?: boolean | null }> {
+  return callBackend<{ session_id: string; model: string; workflow: string; internet_enabled?: boolean | null }>("/chat/sessions", {
     user_id: userId,
     ...(model ? { model } : {}),
     ...(workflow ? { workflow } : {}),
+    ...(internetEnabled !== undefined ? { internet_enabled: internetEnabled } : {}),
   });
 }
 
@@ -241,8 +244,8 @@ export interface ChatMessage {
 export function getSessionMessages(
   sessionId: string,
   userId: string,
-): Promise<{ messages: ChatMessage[]; model: string; workflow?: string }> {
-  return callBackendGet<{ messages: ChatMessage[]; model: string; workflow?: string }>(
+): Promise<{ messages: ChatMessage[]; model: string; workflow?: string; internet_enabled?: boolean | null }> {
+  return callBackendGet<{ messages: ChatMessage[]; model: string; workflow?: string; internet_enabled?: boolean | null }>(
     `/chat/sessions/${sessionId}/messages?user_id=${encodeURIComponent(userId)}`,
   );
 }
@@ -252,6 +255,8 @@ export interface ChatSessionUpdate {
   title?: string;
   pinned?: boolean;
   workflow?: string;
+  internet_enabled?: boolean | null;
+  update_internet?: boolean;
 }
 
 export function updateChatSession(
@@ -674,6 +679,7 @@ export interface ModelInfo {
   license_note: string | null;
   source_url: string | null;
   downloadable: boolean;
+  capabilities: string[];
 }
 
 export interface ModelListResult {
@@ -872,6 +878,15 @@ export interface AssistantSettings {
   chat_model: string;
   image_model: string;
   video_model: string;
+  internet_enabled: boolean;
+  mcp_servers: McpServerConfig[];
+  tool_router_model: string;
+}
+
+export interface McpServerConfig {
+  name: string;
+  url: string;
+  enabled: boolean;
 }
 
 export function getAssistantSettings(): Promise<AssistantSettings> {
@@ -886,6 +901,9 @@ export async function updateAssistantSettings(
   chatModel: string,
   imageModel = "",
   videoModel = "",
+  internetEnabled = false,
+  mcpServers: McpServerConfig[] = [],
+  toolRouterModel = "qwen3.5:9b",
 ): Promise<AssistantSettings> {
   const res = await fetch(`${FASTAPI_URL}/settings`, {
     method: "PUT",
@@ -901,6 +919,9 @@ export async function updateAssistantSettings(
       chat_model: chatModel,
       image_model: imageModel,
       video_model: videoModel,
+      internet_enabled: internetEnabled,
+      mcp_servers: mcpServers,
+      tool_router_model: toolRouterModel,
     }),
   });
   return handleResponse<AssistantSettings>(res);
