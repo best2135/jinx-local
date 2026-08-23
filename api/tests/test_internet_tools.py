@@ -36,6 +36,45 @@ class InternetSettingsTests(unittest.TestCase):
 
 
 class LocalToolLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_character_casual_message_collects_no_tools_or_router(self):
+        with patch("api.internet_tools.available_tools", AsyncMock()) as available_tools:
+            packet = await llm.collect_internet_evidence(
+                [],
+                "hi",
+                "uncensored-local",
+                [],
+                "qwen3.8:27b",
+                allow_web_search=True,
+                allow_web_fetch=True,
+                allowed_mcp_urls=set(),
+            )
+        self.assertFalse(packet.required)
+        self.assertFalse(packet.tool_used)
+        self.assertIsNone(packet.text)
+        available_tools.assert_not_awaited()
+
+    async def test_character_with_no_approved_tools_skips_router(self):
+        with (
+            patch("api.internet_tools.available_tools", AsyncMock(return_value=([], {}, []))),
+            patch("api.models_download.resolve_installed_chat_model") as resolve,
+            patch("api.llm._post_local_async", AsyncMock()) as post_local,
+        ):
+            packet = await llm.collect_internet_evidence(
+                [],
+                "What is the latest score?",
+                "uncensored-local",
+                [],
+                "qwen3.8:27b",
+                allow_web_search=False,
+                allow_web_fetch=False,
+                allowed_mcp_urls=set(),
+            )
+        self.assertTrue(packet.required)
+        self.assertFalse(packet.tool_used)
+        self.assertIn("unverified", packet.text)
+        resolve.assert_not_called()
+        post_local.assert_not_awaited()
+
     async def test_tool_selection_and_final_answer_both_use_local_ollama(self):
         tool = internet_tools.Tool(
             spec={

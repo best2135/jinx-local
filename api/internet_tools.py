@@ -205,9 +205,16 @@ async def _list_mcp_server_tools(server: dict[str, Any]) -> list[Tool]:
     return tools
 
 
-async def available_tools(mcp_servers: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Tool], list[str]]:
-    tools = [
-        Tool(
+async def available_tools(
+    mcp_servers: list[dict[str, Any]],
+    *,
+    allow_web_search: bool = True,
+    allow_web_fetch: bool = True,
+    allowed_mcp_urls: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Tool], list[str]]:
+    tools: list[Tool] = []
+    if allow_web_search:
+        tools.append(Tool(
             spec={
                 "type": "function",
                 "function": {
@@ -224,8 +231,9 @@ async def available_tools(mcp_servers: list[dict[str, Any]]) -> tuple[list[dict[
                 },
             },
             call=_web_search,
-        ),
-        Tool(
+        ))
+    if allow_web_fetch:
+        tools.append(Tool(
             spec={
                 "type": "function",
                 "function": {
@@ -239,10 +247,21 @@ async def available_tools(mcp_servers: list[dict[str, Any]]) -> tuple[list[dict[
                 },
             },
             call=_web_fetch,
-        ),
-    ]
+        ))
     warnings: list[str] = []
     enabled_servers = [server for server in mcp_servers if server.get("enabled") is True]
+    if allowed_mcp_urls is not None:
+        from api.character_store import canonicalize_mcp_url
+
+        filtered_servers = []
+        for server in enabled_servers:
+            try:
+                canonical_url = canonicalize_mcp_url(server.get("url"))
+            except ValueError:
+                continue
+            if canonical_url in allowed_mcp_urls:
+                filtered_servers.append(server)
+        enabled_servers = filtered_servers
     if enabled_servers:
         results = await asyncio.gather(
             *(asyncio.wait_for(_list_mcp_server_tools(server), timeout=12) for server in enabled_servers),
@@ -250,7 +269,11 @@ async def available_tools(mcp_servers: list[dict[str, Any]]) -> tuple[list[dict[
         )
         for server, result in zip(enabled_servers, results, strict=True):
             if isinstance(result, BaseException):
-                warnings.append(f"{server.get('name') or 'MCP server'} unavailable: {result}")
+                print(
+                    "[api/internet-tools] MCP discovery failed for "
+                    f"{server.get('name') or 'MCP server'}: {type(result).__name__}"
+                )
+                warnings.append(f"{server.get('name') or 'MCP server'} is unavailable.")
             else:
                 tools.extend(result)
     registry = {str(tool.spec["function"]["name"]): tool for tool in tools}
@@ -264,4 +287,5 @@ async def execute_tool(registry: dict[str, Tool], name: str, arguments: dict[str
     try:
         return await asyncio.wait_for(tool.call(arguments), timeout=45)
     except Exception as exc:
-        return _bounded({"error": str(exc) or exc.__class__.__name__})
+        print(f"[api/internet-tools] tool {name!r} failed: {type(exc).__name__}")
+        return _bounded({"error": "The external tool is unavailable."})

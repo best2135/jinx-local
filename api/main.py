@@ -27,6 +27,8 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api import (
+    character_memory,
+    character_runtime,
     character_store,
     chat_store,
     code_assistant,
@@ -47,14 +49,16 @@ from api import (
     workspace_index,
     workspaces,
 )
-from api.chat_visuals import add_image_tool_instructions, extract_image_prompt
+from api.chat_visuals import IMAGE_TOOL_INSTRUCTIONS, add_image_tool_instructions, extract_image_prompt
 from api.image_intent import route_image_intent
 from api.image_models import MODEL_CHOICES
 from api.llm import (
     ToolRouterUnavailableError,
     _call_local,
     call_local_with_internet_tools,
+    collect_internet_evidence,
     generate_title,
+    needs_external_tools,
     stream_local,
 )
 from api.providers import comfyui
@@ -828,6 +832,78 @@ def _internet_enabled_for_session(session: dict, settings: dict) -> bool:
     return bool(settings.get("internet_enabled", False)) if override is None else bool(override)
 
 
+async def _character_turn_inputs(
+    *,
+    session: dict,
+    user_id: str,
+    settings: dict,
+    history: list[dict],
+    message: str,
+    on_status=None,
+) -> dict:
+    character_id = session.get("character_id")
+    if not character_id:
+        raise HTTPException(status_code=400, detail="this chat has no character")
+    character = await character_store.get_character(str(character_id), user_id)
+    if character is None:
+        raise HTTPException(status_code=409, detail="the assigned character is no longer available")
+
+    model = str(session.get("model") or settings["chat_model"])
+    model_warning = None
+    if character.get("model_override"):
+        try:
+            resolved = await asyncio.to_thread(
+                models_download.resolve_installed_chat_model,
+                str(character["model_override"]),
+            )
+        except models_download.OllamaUnavailableError:
+            resolved = None
+        if resolved:
+            model = resolved
+        else:
+            model_warning = (
+                f"Character model {character['model_override']} is unavailable; using {model}."
+            )
+
+    character_context = await character_store.compile_character_context(character, message)
+    internet_enabled = _internet_enabled_for_session(session, settings)
+    external_required = needs_external_tools(message, settings.get("mcp_servers", []))
+    evidence = None
+    evidence_used = False
+    tool_warnings: list[str] = []
+    if internet_enabled:
+        packet = await collect_internet_evidence(
+            history,
+            message,
+            model,
+            settings.get("mcp_servers", []),
+            settings.get("tool_router_model", settings_store.DEFAULT_TOOL_ROUTER_MODEL),
+            allow_web_search=character["allow_web_search"],
+            allow_web_fetch=character["allow_web_fetch"],
+            allowed_mcp_urls=set(character["allowed_mcp_urls"]),
+            on_status=on_status,
+        )
+        evidence = packet.text
+        evidence_used = packet.tool_used
+        tool_warnings = packet.warnings
+
+    workflow = workflows.normalize_workflow(session.get("workflow"))
+    return {
+        "character": character,
+        "model": model,
+        "model_warning": model_warning,
+        "character_context": character_context,
+        "application_guidance": settings_store.render_system_prompt(
+            settings["name"], settings["system_prompt"]
+        ),
+        "workflow_instruction": workflows.WORKFLOWS[workflow].instruction,
+        "evidence": evidence,
+        "evidence_used": evidence_used,
+        "external_facts_unverified": external_required and not evidence_used,
+        "tool_warnings": tool_warnings,
+    }
+
+
 async def _select_installed_image_model(candidate: str | None, *, require_edit: bool = False) -> str | None:
     """Return an installed image model, optionally constrained to img2img."""
 
@@ -982,6 +1058,87 @@ async def _render_chat_image(
         mode=mode,
     )
     return response, attachment
+
+
+async def _persist_character_reply(
+    *,
+    req: ChatRequest,
+    history: list[dict],
+    message: str,
+    raw_reply: str,
+    input_attachment: ChatInputAttachments | None,
+    chat_model: str,
+) -> dict:
+    visible_reply, image_prompt = (
+        extract_image_prompt(raw_reply)
+        if req.allow_image_generation
+        else (raw_reply.strip(), None)
+    )
+    image_response = None
+    image_attachment = None
+    image_error = None
+    if image_prompt:
+        image_model = await _select_installed_image_model(req.image_model)
+        if image_model is None:
+            image_error = "No installed image model is available. Download one in Settings to render scenes."
+        else:
+            try:
+                image_response, image_attachment = await _render_chat_image(
+                    req.user_id, image_prompt, image_model, req.session_id
+                )
+            except TimeoutError:
+                image_error = "The local image render timed out; the character reply was saved without an image."
+            except Exception as exc:
+                print(f"[api/character] local image render failed: {type(exc).__name__}")
+                image_error = "The local image model could not render this scene; the character reply was saved."
+    visible_reply = visible_reply or "I rendered the moment."
+    is_first_turn = not history
+    await chat_store.append_turn(
+        req.session_id,
+        "USER",
+        message,
+        input_attachment.model_dump() if input_attachment else None,
+    )
+    await chat_store.append_turn(
+        req.session_id,
+        "CHATBOT",
+        visible_reply,
+        image_attachment.model_dump() if image_attachment else None,
+    )
+    return {
+        "reply": visible_reply,
+        "image": image_response,
+        "image_error": image_error,
+        "is_first_turn": is_first_turn,
+        "model": chat_model,
+    }
+
+
+async def _extract_character_metadata(
+    *,
+    req: ChatRequest,
+    character: dict,
+    message: str,
+    reply: str,
+    chat_model: str,
+    is_first_turn: bool,
+) -> tuple[str | None, bool]:
+    try:
+        title, memory_changed = await character_memory.extract_title_and_memory(
+            user_id=req.user_id,
+            session_id=req.session_id,
+            character=character,
+            user_message=message,
+            assistant_reply=reply,
+            model=chat_model,
+            first_turn=is_first_turn,
+        )
+        if title:
+            await chat_store.update_session_metadata(req.session_id, req.user_id, title=title)
+        return title, memory_changed
+    except Exception as exc:
+        print(f"[api/character-memory] metadata persistence skipped: {type(exc).__name__}")
+        return None, False
 
 
 async def _handle_direct_image_chat(
@@ -2093,6 +2250,75 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
             req, session, settings, history, intent.route, sources, input_attachment
         )
 
+    if session.get("character_id"):
+        try:
+            turn = await _character_turn_inputs(
+                session=session,
+                user_id=req.user_id,
+                settings=settings,
+                history=history,
+                message=message,
+            )
+            raw_reply = await asyncio.to_thread(
+                character_runtime.run_character_crew,
+                character=turn["character"],
+                history=history,
+                latest_message=message,
+                model=turn["model"],
+                character_context=turn["character_context"],
+                application_guidance=turn["application_guidance"],
+                workflow_instruction=turn["workflow_instruction"],
+                evidence=turn["evidence"],
+                external_facts_unverified=turn["external_facts_unverified"],
+                image_instruction=IMAGE_TOOL_INSTRUCTIONS if req.allow_image_generation else "",
+            )
+        except ToolRouterUnavailableError as exc:
+            print(f"[api/character] tool router unavailable: {exc}")
+            raise HTTPException(
+                status_code=503,
+                detail="This character needs an installed tool-calling router for that request.",
+            ) from exc
+        except character_runtime.CrewAIUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            print(f"[api/character] local crew failed: {type(exc).__name__}")
+            raise HTTPException(
+                status_code=502, detail="the local character runtime is unavailable"
+            ) from exc
+        if turn["model_warning"]:
+            print(f"[api/character] {turn['model_warning']}")
+        for warning in turn["tool_warnings"]:
+            print(f"[api/character] tool warning: {warning}")
+        persisted = await _persist_character_reply(
+            req=req,
+            history=history,
+            message=message,
+            raw_reply=raw_reply,
+            input_attachment=input_attachment,
+            chat_model=turn["model"],
+        )
+        title, memory_changed = await _extract_character_metadata(
+            req=req,
+            character=turn["character"],
+            message=message,
+            reply=persisted["reply"],
+            chat_model=turn["model"],
+            is_first_turn=persisted["is_first_turn"],
+        )
+        return ChatResponse(
+            reply=persisted["reply"],
+            backend=f"local:{turn['model']}:crewai",
+            model=turn["model"],
+            image=persisted["image"],
+            image_error=persisted["image_error"],
+            title=title,
+            character_id=turn["character"]["id"],
+            character_name=turn["character"]["name"],
+            memory_changed=memory_changed,
+        )
+
     system_prompt, workflow_model = await _prepare_workflow_prompt(
         session, settings, message, history, req.context or ""
     )
@@ -2214,6 +2440,147 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
                 yield f"data: {json.dumps({'error': str(exc.detail)})}\n\n"
 
         return StreamingResponse(direct_stream(), media_type="text/event-stream")
+
+    if session.get("character_id"):
+        async def character_event_stream():
+            status_updates: asyncio.Queue[str] = asyncio.Queue()
+
+            async def report_status(status: str) -> None:
+                await status_updates.put(status)
+
+            try:
+                turn_task = asyncio.create_task(
+                    _character_turn_inputs(
+                        session=session,
+                        user_id=req.user_id,
+                        settings=settings,
+                        history=history,
+                        message=message,
+                        on_status=report_status,
+                    )
+                )
+                while not turn_task.done():
+                    try:
+                        status = await asyncio.wait_for(status_updates.get(), timeout=0.2)
+                    except TimeoutError:
+                        continue
+                    yield f"data: {json.dumps({'status': status})}\n\n"
+                while not status_updates.empty():
+                    yield f"data: {json.dumps({'status': status_updates.get_nowait()})}\n\n"
+                turn = await turn_task
+            except ToolRouterUnavailableError as exc:
+                print(f"[api/character/stream] tool router unavailable: {exc}")
+                yield f"data: {json.dumps({'error': 'This character needs an installed tool-calling router for that request.'})}\n\n"
+                return
+            except HTTPException as exc:
+                yield f"data: {json.dumps({'error': str(exc.detail)})}\n\n"
+                return
+            except Exception as exc:
+                print(f"[api/character/stream] turn setup failed: {type(exc).__name__}")
+                yield f"data: {json.dumps({'error': 'character turn setup failed'})}\n\n"
+                return
+
+            if turn["model_warning"]:
+                yield f"data: {json.dumps({'status': turn['model_warning']})}\n\n"
+            for warning in turn["tool_warnings"]:
+                print(f"[api/character/stream] tool warning: {warning}")
+            character_status = f"Responding as {turn['character']['name']}…"
+            yield f"data: {json.dumps({'status': character_status})}\n\n"
+
+            token_updates: asyncio.Queue[str] = asyncio.Queue()
+            loop = asyncio.get_running_loop()
+            streamed_tokens: list[str] = []
+
+            def receive_token(piece: str) -> None:
+                if req.allow_image_generation:
+                    return
+                loop.call_soon_threadsafe(token_updates.put_nowait, piece)
+
+            crew_task = asyncio.create_task(
+                asyncio.to_thread(
+                    character_runtime.run_character_crew,
+                    character=turn["character"],
+                    history=history,
+                    latest_message=message,
+                    model=turn["model"],
+                    character_context=turn["character_context"],
+                    application_guidance=turn["application_guidance"],
+                    workflow_instruction=turn["workflow_instruction"],
+                    evidence=turn["evidence"],
+                    external_facts_unverified=turn["external_facts_unverified"],
+                    image_instruction=IMAGE_TOOL_INSTRUCTIONS if req.allow_image_generation else "",
+                    on_token=receive_token,
+                )
+            )
+            try:
+                while not crew_task.done():
+                    try:
+                        piece = await asyncio.wait_for(token_updates.get(), timeout=0.1)
+                    except TimeoutError:
+                        continue
+                    streamed_tokens.append(piece)
+                    yield f"data: {json.dumps({'token': piece})}\n\n"
+                while not token_updates.empty():
+                    piece = token_updates.get_nowait()
+                    streamed_tokens.append(piece)
+                    yield f"data: {json.dumps({'token': piece})}\n\n"
+                raw_reply = await crew_task
+            except character_runtime.CrewAIUnavailableError as exc:
+                yield f"data: {json.dumps({'error': str(exc)})}\n\n"
+                return
+            except Exception as exc:
+                print(f"[api/character/stream] local crew failed: {type(exc).__name__}")
+                yield f"data: {json.dumps({'error': 'the local character runtime is unavailable'})}\n\n"
+                return
+
+            if req.allow_image_generation:
+                yield f"data: {json.dumps({'status': 'Finishing the character reply…'})}\n\n"
+            persisted = await _persist_character_reply(
+                req=req,
+                history=history,
+                message=message,
+                raw_reply=raw_reply,
+                input_attachment=input_attachment,
+                chat_model=turn["model"],
+            )
+            if req.allow_image_generation or not streamed_tokens:
+                yield f"data: {json.dumps({'token': persisted['reply']})}\n\n"
+
+            response_payload = {
+                "response_done": True,
+                "reply": persisted["reply"],
+                "model": turn["model"],
+                "backend": f"local:{turn['model']}:crewai",
+                "title": None,
+                "mode": "chat",
+                "character_id": turn["character"]["id"],
+                "character_name": turn["character"]["name"],
+            }
+            if persisted["image"] is not None:
+                response_payload["image"] = persisted["image"].model_dump()
+            if persisted["image_error"]:
+                response_payload["image_error"] = persisted["image_error"]
+            yield f"data: {json.dumps(response_payload)}\n\n"
+            yield f"data: {json.dumps({'status': 'Saving character memory…'})}\n\n"
+
+            title, memory_changed = await _extract_character_metadata(
+                req=req,
+                character=turn["character"],
+                message=message,
+                reply=persisted["reply"],
+                chat_model=turn["model"],
+                is_first_turn=persisted["is_first_turn"],
+            )
+            done_payload = {
+                **response_payload,
+                "done": True,
+                "response_done": True,
+                "title": title,
+                "memory_changed": memory_changed,
+            }
+            yield f"data: {json.dumps(done_payload)}\n\n"
+
+        return StreamingResponse(character_event_stream(), media_type="text/event-stream")
 
     system_prompt, workflow_model = await _prepare_workflow_prompt(
         session, settings, message, history, req.context or ""
