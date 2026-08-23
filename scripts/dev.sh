@@ -8,8 +8,20 @@ set -m  # job control: each background job gets its own process group, so we
 
 WEB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UVICORN="${UVICORN:-$WEB_DIR/api/.venv/bin/uvicorn}"
+API_PYTHON="${API_PYTHON:-$(dirname "$UVICORN")/python}"
 COMFYUI_DIR="${COMFYUI_DIR:-$HOME/Downloads/stable/ComfyUI}"
 COMFYUI_PYTHON="${COMFYUI_PYTHON:-$COMFYUI_DIR/.venv/bin/python}"
+
+if [ ! -x "$UVICORN" ] || [ ! -x "$API_PYTHON" ]; then
+  echo "[api] missing api/.venv — create it with Python 3.12 or 3.13 and install api/requirements.txt"
+  exit 1
+fi
+if ! "$API_PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] in {(3, 12), (3, 13)} else 1)'; then
+  api_version="$($API_PYTHON -c 'import platform; print(platform.python_version())')"
+  echo "[api] Python $api_version is unsupported; CrewAI requires a Python 3.12 or 3.13 virtual environment"
+  echo "[api] recreate api/.venv with python3.12 -m venv api/.venv (or python3.13)"
+  exit 1
+fi
 
 pids=()
 declare -A pid_names

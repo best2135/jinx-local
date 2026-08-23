@@ -66,6 +66,35 @@ class CharacterCrewBoundaryTests(unittest.TestCase):
             on_token=on_token,
         )
 
+    def test_adapter_uses_only_jinx_transport_and_rejects_direct_crewai_tools(self):
+        try:
+            with patch("socket.create_connection") as cloud_connection:
+                *_, adapter_type = character_runtime._runtime_types()
+                adapter = adapter_type(
+                    model="local-model",
+                    provider="ollama",
+                    temperature=0.2,
+                    max_tokens=64,
+                )
+                with patch(
+                    "api.character_runtime.stream_local_messages",
+                    return_value=iter(["local ", "answer"]),
+                ) as local_transport:
+                    reply = adapter.call(
+                        [{"role": "user", "content": "hello"}]
+                    )
+                cloud_connection.assert_not_called()
+        except character_runtime.CrewAIUnavailableError:
+            self.skipTest("CrewAI is exercised in the Python 3.12 Docker test gate")
+
+        self.assertEqual(reply, "local answer")
+        local_transport.assert_called_once()
+        with self.assertRaisesRegex(RuntimeError, "Direct CrewAI tools are disabled"):
+            adapter.call(
+                [{"role": "user", "content": "hello"}],
+                tools=[{"type": "function"}],
+            )
+
     def test_creates_one_locked_down_sequential_crew_and_streams_only_final_output(self):
         fakes, created = self._fakes()
         chunks: list[str] = []

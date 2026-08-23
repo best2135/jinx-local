@@ -185,6 +185,7 @@ browser → jinx-web (Next.js)
             └─ Route Handlers (app/api/chat[/sessions/[id]][/stream], app/api/image,
                app/api/video[/status/[jobId]][/result/[jobId]],
                app/api/archive[/[id]][/[id]/file], app/api/settings,
+               app/api/characters[/[...path]],
                app/api/models/{image,video,chat,chat-status,download[/status/[jobId]]},
                app/api/pairing/{start,complete}, app/api/devices[/[id]],
                app/api/system/health)
@@ -377,6 +378,21 @@ waiting on a background refresh. `db.py`'s original behavior — truncating
 the first user message to 40 chars — still runs first and stays as the
 fallback if title generation fails or the local LLM is unreachable.
 
+Web chats may optionally bind one CrewAI character before their first message.
+Character profiles, tool permissions, and reviewable memory/lore notes live in
+SQLite (`characters`, `character_notes`, and `chat_sessions.character_id`,
+migration 10). Character turns lazily load base CrewAI and run exactly one
+non-delegating sequential Agent/Task/Crew through `api/character_runtime.py`'s
+local Ollama adapter. Jinx—not CrewAI—owns tool routing/execution, persistence,
+and SSE; CrewAI tools, memory, knowledge, embeddings, cloud providers, tracing,
+and telemetry remain disabled. Evidence is collected before Crew kickoff from
+the intersection of global/chat/character permissions. The visible response is
+persisted before a bounded local metadata call extracts at most two durable
+notes, so metadata failure cannot discard an answer. Non-character chats keep
+their existing direct/LangGraph behavior. The web client sends its default
+character explicitly when creating a session; the backend never applies one
+implicitly, preserving compatibility with mobile clients that have no picker.
+
 When the Chat composer has an installed image model, its optional `visuals`
 mode lets the local chat model render a roleplay scene through a private
 `<image_prompt>...</image_prompt>` directive. FastAPI strips that directive
@@ -510,7 +526,7 @@ Ollama, ComfyUI, the FastAPI backend (`api/`, its own `api/.venv`), and
 ```bash
 npm install
 cp .env.local.example .env.local   # fill in API_SHARED_SECRET
-python3 -m venv api/.venv && api/.venv/bin/pip install -r api/requirements.txt
+python3.12 -m venv api/.venv && api/.venv/bin/pip install -r api/requirements.txt
 ./scripts/dev.sh
 ```
 

@@ -11,6 +11,7 @@ There are no accounts and no sign-in.
 ## Features
 
 - Chat with a local LLM served by Ollama
+- Optional single-character agents with durable local memory
 - Opt-in web browsing and Streamable HTTP MCP tools, with local inference
 - Text-to-image generation with a choice of checkpoints (SDXL base 1.0,
   Juggernaut XL, Flux.1 Dev)
@@ -30,6 +31,23 @@ MCP connections currently use the standard Streamable HTTP transport. Add an
 endpoint such as `http://127.0.0.1:8001/mcp` in Settings and enable it. Local
 MCP endpoints are allowed, while the built-in page reader blocks private and
 loopback addresses to prevent web content from reaching local services.
+
+## Character agents
+
+Create characters in **Settings → Characters**, then choose one from the chat
+composer's **+** menu before the first message. A character can define its role,
+goal, backstory, response style, preferred installed Ollama model, and exactly
+which internet tools it may use. The assignment locks after the conversation
+starts, and branches inherit it.
+
+Character turns use one local CrewAI agent for role and task orchestration. Jinx
+still owns the Ollama connection, tool permission checks, web/MCP execution,
+streaming, and SQLite persistence. CrewAI telemetry, hosted tracing, cloud model
+providers, direct CrewAI tools, and CrewAI memory are disabled. Durable memories
+and lore stay in Jinx's local database and can be reviewed or edited in Settings.
+
+The previous browser-only Context data can be imported once into a character.
+Importing is idempotent and leaves the original browser data untouched.
 
 ## Tech stack
 
@@ -87,7 +105,7 @@ permanently deletes it.
 
 ### Option 2: Local development (without Docker)
 
-Prerequisites: Node.js, Python 3, and local installs of Ollama and ComfyUI
+Prerequisites: Node.js, Python 3.12 or 3.13, and local installs of Ollama and ComfyUI
 (the Docker install handles these for you instead).
 
 ```bash
@@ -95,7 +113,7 @@ git clone https://github.com/best2135/jinx-local.git
 cd jinx-local
 npm install
 cp .env.local.example .env.local   # fill in API_SHARED_SECRET (openssl rand -hex 32)
-python3 -m venv api/.venv
+python3.12 -m venv api/.venv  # python3.13 is also supported
 api/.venv/bin/pip install -r api/requirements.txt
 ./scripts/dev.sh
 ```

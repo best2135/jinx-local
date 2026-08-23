@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from api import character_store, db
+from api import character_store, db, settings_store
 
 
 class CharacterPersistenceTests(unittest.TestCase):
@@ -128,6 +128,39 @@ class CharacterPersistenceTests(unittest.TestCase):
             )
         )
 
+    def test_auto_memory_skips_when_all_24_notes_are_protected(self):
+        character = self.create_character()
+        for index in range(24):
+            content = f"Manual memory {index}"
+            db.create_character_note(
+                character["id"],
+                "local-user",
+                note_type="memory",
+                title="Manual",
+                keywords="",
+                content=content,
+                normalized_hash=character_store.normalized_note_hash(content),
+            )
+        session_id = db.create_session("local-user", character_id=character["id"])
+
+        self.assertFalse(
+            db.save_auto_character_note(
+                character["id"],
+                "local-user",
+                note_type="memory",
+                title="Automatic",
+                keywords="",
+                content="A new automatic memory",
+                normalized_hash=character_store.normalized_note_hash(
+                    "A new automatic memory"
+                ),
+                source_session_id=session_id,
+            )
+        )
+        self.assertEqual(
+            len(db.list_character_notes(character["id"], "local-user")), 24
+        )
+
     def test_browser_context_import_is_idempotent_and_attaches_only_to_empty_chat(self):
         session_id = db.create_session("local-user")
         payload = {
@@ -162,6 +195,95 @@ class CharacterPersistenceTests(unittest.TestCase):
         db.append_turn(session_id, "USER", "Now locked")
         third = asyncio.run(character_store.import_browser_context("local-user", **payload))
         self.assertFalse(third["attached"])
+
+    def test_archiving_clears_default_but_existing_chat_keeps_character(self):
+        character = self.create_character()
+        session_id = db.create_session("local-user", character_id=character["id"])
+        asyncio.run(settings_store.set_default_character_id(character["id"]))
+
+        archived = asyncio.run(
+            character_store.set_archived(character["id"], "local-user", True)
+        )
+
+        self.assertIsNotNone(archived["archived_at"])
+        self.assertIsNone(asyncio.run(settings_store.get_default_character_id()))
+        session = db.get_session(session_id, "local-user")
+        self.assertEqual(session["character_id"], character["id"])
+        self.assertEqual(session["character_name"], "Nyx")
+
+    def test_note_foreign_keys_null_source_session_and_cascade_on_eventual_delete(self):
+        character = self.create_character()
+        source_session_id = db.create_session(
+            "local-user", character_id=character["id"]
+        )
+        historical_session_id = db.create_session(
+            "local-user", character_id=character["id"]
+        )
+        content = "The lantern room is always unlocked."
+        note = db.create_character_note(
+            character["id"],
+            "local-user",
+            note_type="lore",
+            title="Lantern room",
+            keywords="lantern",
+            content=content,
+            normalized_hash=character_store.normalized_note_hash(content),
+            source_session_id=source_session_id,
+            auto_generated=True,
+        )
+
+        self.assertTrue(db.delete_session(source_session_id, "local-user"))
+        notes = db.list_character_notes(character["id"], "local-user")
+        self.assertIsNone(notes[0]["source_session_id"])
+
+        # Hard deletion is intentionally not exposed in v1, but the schema is
+        # ready for an eventual delete path and cannot leave orphaned notes.
+        with db._connect() as conn:
+            conn.execute("DELETE FROM characters WHERE id = ?", (character["id"],))
+            remaining = conn.execute(
+                "SELECT COUNT(*) FROM character_notes WHERE id = ?", (note["id"],)
+            ).fetchone()[0]
+        self.assertEqual(remaining, 0)
+        self.assertIsNone(
+            db.get_session(historical_session_id, "local-user")["character_id"]
+        )
+
+    def test_migration_10_upgrades_an_existing_database_without_losing_sessions(self):
+        db._DB_FILE.unlink()
+        with db._connect() as conn:
+            conn.executescript(db._SCHEMA)
+            for version, migration in db._MIGRATIONS[:9]:
+                migration(conn)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (version, db._now()),
+                )
+                conn.execute(f"PRAGMA user_version = {version}")
+            now = db._now()
+            conn.execute(
+                "INSERT INTO chat_sessions "
+                "(id, user_id, title, model, workflow, internet_enabled, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ("legacy-session", "local-user", "Legacy", "local-model", "general", None, now, now),
+            )
+
+        db.init_db()
+
+        with db._connect() as conn:
+            columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(chat_sessions)")
+            }
+            versions = [
+                row["version"]
+                for row in conn.execute(
+                    "SELECT version FROM schema_migrations ORDER BY version"
+                )
+            ]
+        self.assertIn("character_id", columns)
+        self.assertEqual(versions, list(range(1, 11)))
+        self.assertEqual(
+            db.get_session("legacy-session", "local-user")["title"], "Legacy"
+        )
 
 
 class CharacterValidationTests(unittest.TestCase):

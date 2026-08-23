@@ -36,6 +36,25 @@ class InternetSettingsTests(unittest.TestCase):
 
 
 class LocalToolLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_changing_an_mcp_url_revokes_the_character_allowlist_entry(self):
+        discover = AsyncMock(return_value=[])
+        with patch("api.internet_tools._list_mcp_server_tools", discover):
+            specs, registry, warnings = await internet_tools.available_tools(
+                [
+                    {
+                        "name": "Local tools",
+                        "url": "http://127.0.0.1:8010/new-mcp",
+                        "enabled": True,
+                    }
+                ],
+                allow_web_search=False,
+                allow_web_fetch=False,
+                allowed_mcp_urls={"http://127.0.0.1:8010/old-mcp"},
+            )
+
+        self.assertEqual((specs, registry, warnings), ([], {}, []))
+        discover.assert_not_awaited()
+
     async def test_character_casual_message_collects_no_tools_or_router(self):
         with patch("api.internet_tools.available_tools", AsyncMock()) as available_tools:
             packet = await llm.collect_internet_evidence(
@@ -73,6 +92,43 @@ class LocalToolLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(packet.tool_used)
         self.assertIn("unverified", packet.text)
         resolve.assert_not_called()
+        post_local.assert_not_awaited()
+
+    async def test_completion_only_character_with_approved_tool_needs_a_capable_router(self):
+        tool = internet_tools.Tool(
+            spec={
+                "type": "function",
+                "function": {
+                    "name": "web_search",
+                    "description": "search",
+                    "parameters": {},
+                },
+            },
+            call=AsyncMock(),
+        )
+        with (
+            patch(
+                "api.internet_tools.available_tools",
+                AsyncMock(return_value=([tool.spec], {"web_search": tool}, [])),
+            ),
+            patch(
+                "api.models_download.resolve_installed_chat_model",
+                return_value=None,
+            ),
+            patch("api.models_download.chat_model_supports", return_value=False),
+            patch("api.llm._post_local_async", AsyncMock()) as post_local,
+        ):
+            with self.assertRaises(llm.ToolRouterUnavailableError):
+                await llm.collect_internet_evidence(
+                    [],
+                    "search for the latest result",
+                    "completion-only",
+                    [],
+                    "missing-router",
+                    allow_web_search=True,
+                    allow_web_fetch=False,
+                    allowed_mcp_urls=set(),
+                )
         post_local.assert_not_awaited()
 
     async def test_tool_selection_and_final_answer_both_use_local_ollama(self):

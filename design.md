@@ -35,26 +35,19 @@ edited beyond what a task specifically requires. This project uses shadcn's
 `shadcn init` again or change its style/baseColor without updating this file).
 Radix primitives (via the unified `radix-ui` package) sit underneath: Popover
 for the model picker, AlertDialog for confirmations, Dialog for the settings
-shell and archive preview, DropdownMenu for session actions, Tabs for the
-character context panel, Accordion only for optional model pulls and
-revoked-device details, RadioGroup for the pairing network choice, and Command
-(`cmdk`) for the model picker's search list. Settings navigation is a simple
-searchable list, not a tab strip or setup wizard.
+shell and archive preview, DropdownMenu for session and composer actions,
+Accordion only for optional model pulls and revoked-device details, RadioGroup
+for the pairing network choice, and Command (`cmdk`) for searchable pickers.
+Settings navigation is a simple searchable list, not a tab strip or setup
+wizard.
 
 Icons are lucide-react exclusively — no hand-drawn inline SVGs. `Logomark.tsx`
 is the one deliberate exception (the app's own mark, not a generic icon).
 
-**One documented exception**: `CharacterContextPanel.tsx`'s outer slide-in
-panel does **not** use shadcn's `Sheet`. Sheet wraps Radix Dialog, which is
-portal-rendered to `document.body`, viewport-fixed, and modal by default
-(traps focus, blocks the rest of the page). This panel is mounted inside
-`ChatClient.tsx`'s `relative` chat-panel card and is deliberately non-modal on
-desktop — `absolute inset-y-0 right-0` scoped to that card, with a dimming
-backdrop-to-close button appearing only at `lg:hidden` so the rest of the chat
-stays usable beside it on larger screens. Its internals (tabs, forms) are
-still built from shadcn primitives (`Tabs`, `Input`, `Textarea`, `Button`).
-Don't "fix" this to use Sheet — that would turn it into a full viewport-edge
-modal drawer and break the non-modal desktop behavior.
+Character profiles and their memories/lore belong in the Characters section
+of Settings. Chat only exposes the lightweight character picker and current
+character identity; do not bring the removed browser-context drawer back into
+the conversation workspace.
 
 **Button sizing**: a global `button, .action-target { min-width/min-height:
 2.75rem }` rule (44px) in `globals.css` sits on top of shadcn's own button
@@ -127,9 +120,11 @@ unless a future decision explicitly changes the tap-target policy.
   both at once, which is what keeps `#chat-sessions-heading`/
   `#conversation-search` from colliding. Messages stay in the center, composer
   anchored at the bottom; the composer is a single surface with model and
-  visual controls inside it. Its plus menu is intentionally local-only: add
-  photos and files, choose an image from Archive, or enter Create image mode;
-  external web/search/connectors do not belong in this workflow. Attached
+  visual controls inside it. Its plus menu can assign one active character to
+  an empty chat and toggle that chat's internet access, alongside adding photos
+  and files, choosing an image from Archive, or entering Create image mode.
+  Character assignment becomes disabled after the first message; the selected
+  character remains visible in the transcript and branches inherit it. Attached
   image previews and a small Create image/Edit image badge keep the inferred
   mode visible without turning the composer into a second panel. The image
   model picker appears in the same toolbar only when a visual action is
@@ -190,9 +185,10 @@ unless a future decision explicitly changes the tap-target policy.
   setting groups. Do not add onboarding chrome, assistant branding, a helper
   column, or nested cards.
 
-  `General` owns the optional system prompt and a link to the per-conversation
-  context panel (personas, memories, and lorebooks). Do not foreground the
-  assistant name or tagline. `Models` puts the default chat, image, and video
+  `General` owns the optional system prompt. `Characters` owns profile creation,
+  editing, archive/restore, default selection, model/tool permissions, memory
+  and lore review, and the one-time browser Context import. Do not foreground
+  the assistant name or tagline. `Models` puts the default chat, image, and video
   selectors in one consistent group, then lists downloadable image/video
   models as flat rows with friendly names, installed state, technical details,
   and real download progress. `Devices` owns pairing, route choice, active
