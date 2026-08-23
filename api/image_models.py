@@ -25,7 +25,13 @@ from api.model_registry import load_registry
 from api.providers.comfyui import ComfyUIProvider
 
 _NEGATIVE_PROMPT = "worst quality, low quality, blurry, deformed, extra limbs, watermark, text"
-_MAX_PROMPT_LEN = 400
+# Applied to both the raw user prompt and the enhanced rewrite prompt_enhancer.py
+# produces from it. 400 was tight enough that the enhancer's "detailed generation
+# prompt" instruction routinely got chopped mid-sentence before reaching ComfyUI.
+# ComfyUI's CLIPTextEncode already chunks long text into multiple 77-token
+# segments rather than hard-truncating, so this cap exists to bound job/DB
+# storage size, not to match a text-encoder limit.
+_MAX_PROMPT_LEN = 2_000
 IMAGE_DIR = Path(__file__).resolve().parent / "data" / "images"
 
 _comfy = ComfyUIProvider()
