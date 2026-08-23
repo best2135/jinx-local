@@ -42,7 +42,9 @@ DEFAULT_MODEL = "wan22"
 _comfy = ComfyUIProvider()
 
 _NEGATIVE_PROMPT = "worst quality, low quality, blurry, static, watermark, text"
-_MAX_PROMPT_LEN = 400
+# See api/image_models.py's _MAX_PROMPT_LEN for why this isn't 400 anymore —
+# same fix, same reasoning, applied to both the raw and enhancer-rewritten prompt.
+_MAX_PROMPT_LEN = 2_000
 # ComfyUI-TeaCache (custom node, not core ComfyUI) has no Wan 2.2 entry in its
 # model_type dropdown — only Wan 2.1. Wan 2.2's 14B experts reuse the same
 # comfy.ldm.wan.model.WanModel class Wan 2.1's 14B checkpoints use (confirmed
