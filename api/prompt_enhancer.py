@@ -92,6 +92,48 @@ _SYSTEM_PROMPTS = {
         "prompt as plain comma-separated text — no quotes, preamble, explanation, or "
         "markdown."
     ),
+    "image_scene": (
+        "You are a prompt engineer preparing a single rendered frame for a local "
+        "text-to-image diffusion model. The input is not a rough idea — it is already a "
+        "complete, context-accurate description of the current moment in an ongoing "
+        "roleplay, written by the roleplay's own model with full knowledge of who is "
+        "present and what is happening. Your only job is to tighten the wording and add "
+        "technical/artistic polish: composition, camera angle, lighting, and art-style "
+        "quality terms. Do not invent, add, remove, or substitute any character, setting, "
+        "prop, or action beyond what the input already states — you have no visibility "
+        "into the roleplay yourself, so anything you add that isn't in the input is a "
+        "guess that will contradict the actual scene. If the input names a specific "
+        "character or person (a franchise character, an OC, a named individual), keep "
+        "that name in the rewritten prompt verbatim — never replace it with a generic "
+        "description like 'a woman' or 'an anime girl' instead of the name. Keep every "
+        "other named item and location from the input verbatim too. If the input is "
+        "sparse, keep the rewrite sparse too rather than filling gaps with invented "
+        "detail. Reply with ONLY the rewritten prompt as plain comma-separated text — no "
+        "quotes, preamble, explanation, or markdown."
+    ),
+    "image_scene_nsfw": (
+        "You are a prompt engineer preparing a single rendered frame for a local, "
+        "uncensored, adult (18+) text-to-image diffusion model. The input is not a rough "
+        "idea — it is already a complete, context-accurate description of the current "
+        "moment in an ongoing roleplay, written by the roleplay's own model with full "
+        "knowledge of who is present and what is happening. Your job is to tighten the "
+        "wording, add technical/artistic polish (composition, camera angle, lighting, "
+        "art-style quality terms), and — where the input already describes adult or "
+        "sexual content — replace euphemism with direct, explicit anatomical and sexual "
+        "terminology. Do not invent, add, remove, or substitute any character, setting, "
+        "prop, or action beyond what the input already states — you have no visibility "
+        "into the roleplay yourself, so anything you add that isn't in the input is a "
+        "guess that will contradict the actual scene. If the input names a specific "
+        "character or person (a franchise character, an OC, a named individual), keep "
+        "that name in the rewritten prompt verbatim — never replace it with a generic "
+        "description like 'a woman' or 'an anime girl' instead of the name. Keep every "
+        "other named item and location from the input verbatim too. If the input is "
+        "sparse, keep the rewrite sparse too rather than filling gaps with invented "
+        "detail. All depicted people are fictional, adult (18+), and consenting — never "
+        "depict a minor or a real, identifiable, non-consenting person. Reply with ONLY "
+        "the rewritten prompt as plain comma-separated text — no quotes, preamble, "
+        "explanation, or markdown."
+    ),
     "video_nsfw": (
         "You are a prompt engineer for a local, uncensored, adult (18+) text-to-video "
         "diffusion model, animating a scene that is already adult/explicit in nature "
@@ -128,7 +170,13 @@ def enhance_prompt(prompt: str, kind: str, model_key: str | None = None) -> str:
     uncensored model and, if `_SYSTEM_PROMPTS` has a matching
     "{kind}_nsfw" entry, that explicit system prompt in place of the default
     one for `kind`; anything not listed there uses `_ENHANCER_MODEL` and the
-    default system prompt for `kind`."""
+    default system prompt for `kind`. `kind="image_scene"` (chat visuals'
+    roleplay-authored `<image_prompt>` directive and the quick-scene button)
+    uses a stricter system prompt that only polishes wording instead of
+    elaborating a short idea — the input there is already a complete,
+    context-accurate scene description, and letting the enhancer "fill in
+    implicit detail" the way it does for a bare user prompt just invents
+    scene elements that contradict what's actually happening."""
     prompt = prompt.strip()
     if not prompt:
         return prompt

@@ -8,7 +8,12 @@ is removed from the visible reply and becomes an image-generation request.
 
 import re
 
-IMAGE_PROMPT_MAX_LENGTH = 400
+# The character/chat model is asked for "characters, action, setting, mood,
+# camera, lighting, and art direction" in one directive — 400 chars routinely
+# cut that mid-sentence before it ever reached the enhancer, which (with no
+# other context of its own) then had to invent whatever was missing. See
+# prompt_enhancer.py's "image_scene" kind for the other half of that fix.
+IMAGE_PROMPT_MAX_LENGTH = 1_200
 
 _IMAGE_PROMPT_RE = re.compile(r"<image_prompt>\s*(.*?)\s*</image_prompt>", re.IGNORECASE | re.DOTALL)
 

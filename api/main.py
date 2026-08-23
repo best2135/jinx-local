@@ -1043,7 +1043,14 @@ async def _render_chat_image(
     source_bytes: bytes | None = None,
     parent_id: str | None = None,
     source_metadata: list[dict] | None = None,
+    prompt_kind: str = "image",
 ) -> tuple[ChatImageResponse, ChatAttachment]:
+    """`prompt_kind="image_scene"` marks `prompt` as an already-authored,
+    context-accurate roleplay scene description (the model's own
+    <image_prompt> directive, or the deterministic quick-scene brief) rather
+    than a short idea to elaborate — see prompt_enhancer.py's "image_scene"
+    system prompt for why that distinction matters. Only relevant to the
+    text-to-image path; a direct user edit request always elaborates."""
     generation_id = uuid.uuid4().hex
     if mode == "image-to-image":
         if source_bytes is None:
@@ -1069,6 +1076,7 @@ async def _render_chat_image(
             session_id=session_id,
             operation="chat_image",
             params_extra={"mode": "text-to-image"},
+            enhancer_kind=prompt_kind,
         )
     data = await _await_image_job(job_id, user_id)
     attachment = ChatAttachment(kind="image", generation_id=generation_id, prompt=prompt, model=model, mode=mode)
@@ -1106,7 +1114,7 @@ async def _persist_character_reply(
         else:
             try:
                 image_response, image_attachment = await _render_chat_image(
-                    req.user_id, image_prompt, image_model, req.session_id
+                    req.user_id, image_prompt, image_model, req.session_id, prompt_kind="image_scene"
                 )
             except TimeoutError:
                 image_error = "The local image render timed out; the character reply was saved without an image."
@@ -2357,6 +2365,7 @@ async def generate_chat_scene(
             prompt,
             image_model,
             req.session_id,
+            prompt_kind="image_scene",
         )
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail="The local image render timed out.") from exc
@@ -2531,7 +2540,7 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
         else:
             try:
                 image_response, image_attachment = await _render_chat_image(
-                    req.user_id, image_prompt, image_model, req.session_id
+                    req.user_id, image_prompt, image_model, req.session_id, prompt_kind="image_scene"
                 )
             except TimeoutError:
                 image_error = "The local image render timed out; the roleplay reply was saved without an image."
@@ -2859,7 +2868,7 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
             else:
                 try:
                     image_response, image_attachment = await _render_chat_image(
-                        req.user_id, image_prompt, image_model, req.session_id
+                        req.user_id, image_prompt, image_model, req.session_id, prompt_kind="image_scene"
                     )
                 except TimeoutError:
                     image_error = "The local image render timed out; the roleplay reply was saved without an image."
