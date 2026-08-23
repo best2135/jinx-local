@@ -45,6 +45,7 @@ from api import (
     system_health,
     terminal_sessions,
     video_models,
+    visual_reference,
     workflows,
     workspace_fs,
     workspace_index,
@@ -130,6 +131,15 @@ class ChatAttachment(BaseModel):
     prompt: str
     model: str
     mode: str = "text-to-image"
+    # Generation method — becomes the reference's "method" provenance field
+    # if this image later becomes the chat's latest visual reference, and is
+    # how a branch (see db.branch_session) reconstructs that provenance from
+    # copied messages alone. One of "chat_scene" (Generate scene button),
+    # "chat_visual" (roleplay/chat visuals auto-directive), or
+    # "chat_direct_generate"/"chat_direct_edit" (explicit in-chat request).
+    source: str = "chat_visual"
+    reference_status: str | None = None
+    reference_message: str | None = None
 
 
 class ChatInputImage(BaseModel):
@@ -149,6 +159,8 @@ class ChatImageResponse(BaseModel):
     model: str
     image_base64: str
     mode: Literal["text-to-image", "image-to-image"] = "text-to-image"
+    reference_status: str | None = None
+    reference_message: str | None = None
 
 
 class ChatResponse(BaseModel):
@@ -1044,15 +1056,57 @@ async def _render_chat_image(
     parent_id: str | None = None,
     source_metadata: list[dict] | None = None,
     prompt_kind: str = "image",
+    operation: str = "chat_visual",
+    use_visual_reference: bool = False,
+    character: dict | None = None,
+    character_id: str | None = None,
 ) -> tuple[ChatImageResponse, ChatAttachment]:
     """`prompt_kind="image_scene"` marks `prompt` as an already-authored,
     context-accurate roleplay scene description (the model's own
     <image_prompt> directive, or the deterministic quick-scene brief) rather
     than a short idea to elaborate — see prompt_enhancer.py's "image_scene"
     system prompt for why that distinction matters. Only relevant to the
-    text-to-image path; a direct user edit request always elaborates."""
+    text-to-image path; a direct user edit request always elaborates.
+
+    `use_visual_reference=True` (the scene-authoring call sites — the
+    roleplay/chat visuals directive and the quick-scene button) resolves the
+    chat's saved visual reference — the character portrait, or its own latest
+    generated image, whichever is more recent, see api/visual_reference.py —
+    and generates through the local image-to-image workflow when a usable
+    one exists, falling back to plain text-to-image otherwise. `character`
+    (the full record, needed to read its portrait) is required for this mode
+    to actually use a portrait, but resolution still degrades safely without
+    it. Every mode updates the chat's stored reference to this image on
+    success, regardless of `use_visual_reference` — a direct request or edit
+    still becomes the new reference — but never on failure, which leaves
+    whatever reference already existed untouched. `character_id` overrides
+    the character recorded in that provenance update when the caller has an
+    id but not (or doesn't need) the full character record."""
     generation_id = uuid.uuid4().hex
-    if mode == "image-to-image":
+    reference_status: str | None = None
+    reference_message: str | None = None
+
+    if use_visual_reference:
+        stored_reference = await chat_store.get_visual_reference(session_id, user_id) if session_id else None
+        resolved = visual_reference.resolve_reference(user_id, character, stored_reference)
+        reference_status, reference_message = resolved.status, resolved.message
+        # Mirrors start_scene_job's own routing decision so the reported mode
+        # (attachment/response/archive params) matches which workflow it
+        # actually used, rather than the text-to-image default no scene
+        # caller overrides.
+        mode = "image-to-image" if (resolved.image_bytes and image_models.supports_reference(model)) else "text-to-image"
+        job_id = await asyncio.to_thread(
+            image_models.start_scene_job,
+            prompt,
+            user_id,
+            model,
+            resolved.image_bytes,
+            gen_id=generation_id,
+            session_id=session_id,
+            operation=operation,
+            params_extra={"mode": mode, "reference_status": resolved.status},
+        )
+    elif mode == "image-to-image":
         if source_bytes is None:
             raise ValueError("an image is required for editing")
         job_id = await asyncio.to_thread(
@@ -1065,6 +1119,7 @@ async def _render_chat_image(
             session_id,
             source_metadata,
             generation_id,
+            operation=operation,
         )
     else:
         job_id = await asyncio.to_thread(
@@ -1074,18 +1129,43 @@ async def _render_chat_image(
             model,
             gen_id=generation_id,
             session_id=session_id,
-            operation="chat_image",
+            operation=operation,
             params_extra={"mode": "text-to-image"},
             enhancer_kind=prompt_kind,
         )
     data = await _await_image_job(job_id, user_id)
-    attachment = ChatAttachment(kind="image", generation_id=generation_id, prompt=prompt, model=model, mode=mode)
+
+    if session_id:
+        await chat_store.set_visual_reference(
+            session_id,
+            user_id,
+            visual_reference.reference_after_success(
+                session_id=session_id,
+                character_id=character_id or (character["id"] if character else None),
+                generation_id=generation_id,
+                model=model,
+                method=operation,
+            ),
+        )
+
+    attachment = ChatAttachment(
+        kind="image",
+        generation_id=generation_id,
+        prompt=prompt,
+        model=model,
+        mode=mode,
+        source=operation,
+        reference_status=reference_status,
+        reference_message=reference_message,
+    )
     response = ChatImageResponse(
         generation_id=generation_id,
         prompt=prompt,
         model=model,
         image_base64=base64.b64encode(data).decode("ascii"),
         mode=mode,
+        reference_status=reference_status,
+        reference_message=reference_message,
     )
     return response, attachment
 
@@ -1093,6 +1173,7 @@ async def _render_chat_image(
 async def _persist_character_reply(
     *,
     req: ChatRequest,
+    character: dict,
     history: list[dict],
     message: str,
     raw_reply: str,
@@ -1114,7 +1195,14 @@ async def _persist_character_reply(
         else:
             try:
                 image_response, image_attachment = await _render_chat_image(
-                    req.user_id, image_prompt, image_model, req.session_id, prompt_kind="image_scene"
+                    req.user_id,
+                    image_prompt,
+                    image_model,
+                    req.session_id,
+                    prompt_kind="image_scene",
+                    operation="chat_visual",
+                    use_visual_reference=True,
+                    character=character,
                 )
             except TimeoutError:
                 image_error = "The local image render timed out; the character reply was saved without an image."
@@ -1214,6 +1302,8 @@ async def _handle_direct_image_chat(
                 source_bytes=source_bytes,
                 parent_id=(sources[0][1].get("source_generation_id") if sources else None),
                 source_metadata=[metadata for _, metadata in sources] or None,
+                operation="chat_direct_edit" if intent == "image_edit" else "chat_direct_generate",
+                character_id=session.get("character_id"),
             )
             visible_reply = "I created that image." if intent == "image_generate" else "I edited the image."
         except TimeoutError:
@@ -2349,6 +2439,7 @@ async def generate_chat_scene(
         )
 
     character = None
+    character_context = None
     if session.get("character_id"):
         character = await character_store.get_character(
             str(session["character_id"]), req.user_id
@@ -2358,7 +2449,14 @@ async def generate_chat_scene(
                 status_code=409,
                 detail="the assigned character is no longer available",
             )
-    prompt = scene_generation_prompt(history, character)
+        latest_message = next(
+            (str(turn.get("message") or "") for turn in reversed(history) if str(turn.get("message") or "").strip()),
+            "",
+        )
+        character_context = await character_store.compile_character_context(character, latest_message)
+    prompt = scene_generation_prompt(
+        history, character, character_context=character_context, scene_summary=session.get("scene_summary")
+    )
     try:
         image_response, image_attachment = await _render_chat_image(
             req.user_id,
@@ -2366,6 +2464,9 @@ async def generate_chat_scene(
             image_model,
             req.session_id,
             prompt_kind="image_scene",
+            operation="chat_scene",
+            use_visual_reference=True,
+            character=character,
         )
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail="The local image render timed out.") from exc
@@ -2466,6 +2567,7 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
             print(f"[api/character] tool warning: {warning}")
         persisted = await _persist_character_reply(
             req=req,
+            character=turn["character"],
             history=history,
             message=message,
             raw_reply=raw_reply,
@@ -2540,7 +2642,13 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
         else:
             try:
                 image_response, image_attachment = await _render_chat_image(
-                    req.user_id, image_prompt, image_model, req.session_id, prompt_kind="image_scene"
+                    req.user_id,
+                    image_prompt,
+                    image_model,
+                    req.session_id,
+                    prompt_kind="image_scene",
+                    operation="chat_visual",
+                    use_visual_reference=True,
                 )
             except TimeoutError:
                 image_error = "The local image render timed out; the roleplay reply was saved without an image."
@@ -2711,6 +2819,7 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
                 yield f"data: {json.dumps({'status': 'Finishing the character reply…'})}\n\n"
             persisted = await _persist_character_reply(
                 req=req,
+                character=turn["character"],
                 history=history,
                 message=message,
                 raw_reply=raw_reply,
@@ -2868,7 +2977,13 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
             else:
                 try:
                     image_response, image_attachment = await _render_chat_image(
-                        req.user_id, image_prompt, image_model, req.session_id, prompt_kind="image_scene"
+                        req.user_id,
+                        image_prompt,
+                        image_model,
+                        req.session_id,
+                        prompt_kind="image_scene",
+                        operation="chat_visual",
+                        use_visual_reference=True,
                     )
                 except TimeoutError:
                     image_error = "The local image render timed out; the roleplay reply was saved without an image."

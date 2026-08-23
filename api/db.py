@@ -346,6 +346,16 @@ def _migration_scene_summary(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "chat_sessions", "scene_summary", "TEXT")
 
 
+def _migration_visual_reference(conn: sqlite3.Connection) -> None:
+    # One JSON provenance record per session describing whichever image
+    # should seed the *next* scene render — either the character's own
+    # profile picture or a previously generated image (see
+    # api/visual_reference.py). Kept as a single JSON blob (same pattern as
+    # chat_messages.attachment) rather than several columns, since it's
+    # always read/written as one unit and never queried by field.
+    _add_column_if_missing(conn, "chat_sessions", "visual_reference_json", "TEXT")
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
@@ -359,6 +369,7 @@ _MIGRATIONS = (
     (10, _migration_character_agents),
     (11, _migration_character_avatars),
     (12, _migration_scene_summary),
+    (13, _migration_visual_reference),
 )
 
 
@@ -1210,7 +1221,7 @@ def get_session(session_id: str, user_id: str, fallback_model: str | None = None
         row = conn.execute(
             "SELECT s.id, s.title, s.updated_at, COALESCE(s.model, ?) AS model, "
             "COALESCE(s.workflow, 'general') AS workflow, s.pinned, s.internet_enabled, "
-            "s.character_id, c.name AS character_name, s.scene_summary, "
+            "s.character_id, c.name AS character_name, s.scene_summary, s.visual_reference_json, "
             "EXISTS(SELECT 1 FROM chat_messages AS lock_m WHERE lock_m.session_id = s.id) AS character_locked "
             "FROM chat_sessions AS s LEFT JOIN characters AS c ON c.id = s.character_id "
             "WHERE s.id = ? AND s.user_id = ?",
@@ -1224,6 +1235,7 @@ def get_session(session_id: str, user_id: str, fallback_model: str | None = None
     if session["internet_enabled"] is not None:
         session["internet_enabled"] = bool(session["internet_enabled"])
     session["snippet"] = None
+    session["visual_reference"] = _decode_attachment(session.pop("visual_reference_json"))
     return session
 
 
@@ -1241,6 +1253,32 @@ def update_scene_summary(session_id: str, user_id: str, summary: str) -> bool:
         cur = conn.execute(
             "UPDATE chat_sessions SET scene_summary = ? WHERE id = ? AND user_id = ?",
             (summary, session_id, user_id),
+        )
+    return cur.rowcount > 0
+
+
+def get_visual_reference(session_id: str, user_id: str) -> dict | None:
+    """The chat's current "what image should seed the next scene" pointer —
+    see api/visual_reference.py. Returns None for an unknown session/owner or
+    a session with no reference set yet (a brand-new chat with nothing
+    generated), not just a JSON decode failure."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT visual_reference_json FROM chat_sessions WHERE id = ? AND user_id = ?",
+            (session_id, user_id),
+        ).fetchone()
+    return _decode_attachment(row["visual_reference_json"]) if row else None
+
+
+def set_visual_reference(session_id: str, user_id: str, reference: dict) -> bool:
+    """Only ever called after a successful generation — a failed one must
+    leave the previous reference (if any) untouched, so there is no
+    corresponding "clear" function; callers simply don't call this on
+    failure."""
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE chat_sessions SET visual_reference_json = ? WHERE id = ? AND user_id = ?",
+            (json.dumps(reference, separators=(",", ":")), session_id, user_id),
         )
     return cur.rowcount > 0
 
@@ -1450,10 +1488,40 @@ def branch_session(
             if source["character_id"] is not None
             else None
         )
+        # Re-derived from the copied messages rather than copying the source's
+        # current visual_reference_json verbatim — that pointer may already
+        # describe an image generated *after* a partial branch's cut point.
+        # Scanning the (already-sliced) copied rows for the last generated
+        # image is correct for both a partial branch and a full one (which is
+        # just the case where every row is copied). No match at all — a
+        # branch taken before any image existed — leaves the column NULL, so
+        # the runtime resolver in api/visual_reference.py falls back to the
+        # character portrait exactly as a brand-new chat would.
+        branch_visual_reference = None
+        for row in reversed(rows):
+            if row["role"] != "CHATBOT":
+                continue
+            attachment = _decode_attachment(row["attachment"])
+            if attachment is None or attachment.get("kind") != "image" or not attachment.get("generation_id"):
+                continue
+            branch_visual_reference = json.dumps(
+                {
+                    "type": "generated_image",
+                    "generation_id": attachment["generation_id"],
+                    "model": attachment.get("model"),
+                    "method": attachment.get("source") or "chat_visual",
+                    "character_id": source["character_id"],
+                    "session_id": new_id,
+                    "created_at": now,
+                },
+                separators=(",", ":"),
+            )
+            break
         conn.execute(
             "INSERT INTO chat_sessions "
-            "(id, user_id, title, model, workflow, internet_enabled, character_id, scene_summary, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(id, user_id, title, model, workflow, internet_enabled, character_id, scene_summary, "
+            "visual_reference_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 new_id,
                 user_id,
@@ -1463,6 +1531,7 @@ def branch_session(
                 source["internet_enabled"],
                 source["character_id"],
                 branch_scene_summary,
+                branch_visual_reference,
                 now,
                 now,
             ),

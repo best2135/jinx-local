@@ -189,6 +189,9 @@ function parseImageAttachment(value: unknown): InlineImageAttachment | undefined
       ? { image_base64: candidate.image_base64 }
       : {}),
     ...(candidate.mode === "image-to-image" ? { mode: "image-to-image" as const } : {}),
+    ...(typeof candidate.reference_message === "string" && candidate.reference_message
+      ? { reference_message: candidate.reference_message }
+      : {}),
   };
 }
 
@@ -1745,6 +1748,9 @@ export function ChatClient({
                       prompt={m.attachment.prompt}
                       generationId={m.attachment.generation_id}
                     />
+                  )}
+                  {m.attachment?.reference_message && (
+                    <p className="text-xs leading-relaxed text-muted-foreground">{m.attachment.reference_message}</p>
                   )}
                   {m.imageError && <p className="text-xs leading-relaxed text-destructive">{m.imageError}</p>}
                   <div className="flex min-h-5 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">

@@ -146,6 +146,13 @@ def _workflow(
 _UPSCALE_SCALE_BY = 1.5  # conservative — a bigger factor drifts further from the source at a fixed denoise
 _UPSCALE_DENOISE = 0.4  # low enough to preserve the source's composition; high enough to add real detail
 _EDIT_DENOISE = 0.68  # stronger than upscale: enough freedom for a requested restyle, still source-aware
+# Weaker than _EDIT_DENOISE: a roleplay scene reference (character_pfp or the
+# chat's latest generated image) needs identity/appearance/clothing/style to
+# survive more reliably than an explicit "edit this image" request does, even
+# though the new prompt is still free to change location, pose, action,
+# lighting, and camera angle. Per-model override via image.json's
+# "reference_denoise" field — see start_scene_job.
+_REFERENCE_DENOISE_DEFAULT = 0.55
 
 
 def _png_dimensions(data: bytes) -> tuple[int, int] | None:
@@ -196,16 +203,23 @@ def _upscale_workflow(prompt: str, seed: int, model_key: str, image_name: str) -
     return graph, params
 
 
-def _edit_workflow(prompt: str, seed: int, model_key: str, image_name: str) -> tuple[dict, dict]:
+def _edit_workflow(
+    prompt: str, seed: int, model_key: str, image_name: str, denoise: float | None = None,
+) -> tuple[dict, dict]:
     """LoadImage -> VAEEncode -> KSampler -> VAEDecode for image editing.
 
     Editing keeps the source dimensions and composition instead of applying
-    the upscale operation's 1.5x resize. The denoise value is deliberately
-    exposed in the archive parameter snapshot so a later UI can offer a
-    controlled "preserve more / change more" setting without changing the
-    job contract.
+    the upscale operation's 1.5x resize. `denoise` defaults to `_EDIT_DENOISE`
+    (an explicit "edit this image" request) but callers doing reference-based
+    scene continuity (see start_scene_job) pass a lower, model-appropriate
+    value so identity/appearance/clothing/style survive while the prompt is
+    free to change location, pose, action, lighting, and camera angle. Either
+    way the value is exposed in the archive parameter snapshot so a later UI
+    can offer a controlled "preserve more / change more" setting without
+    changing the job contract.
     """
     profile = MODEL_CHOICES[model_key]
+    denoise = _EDIT_DENOISE if denoise is None else denoise
     clip_ref = ["2", 1]
     graph = {
         "1": {"class_type": "LoadImage", "inputs": {"image": image_name}},
@@ -221,7 +235,7 @@ def _edit_workflow(prompt: str, seed: int, model_key: str, image_name: str) -> t
                 "cfg": profile.get("cfg", 4),
                 "sampler_name": profile.get("sampler_name", "dpmpp_2m"),
                 "scheduler": profile.get("scheduler", "karras"),
-                "denoise": _EDIT_DENOISE,
+                "denoise": denoise,
                 "model": ["2", 0],
                 "positive": ["4", 0],
                 "negative": ["5", 0],
@@ -242,7 +256,7 @@ def _edit_workflow(prompt: str, seed: int, model_key: str, image_name: str) -> t
         "mode": "image-to-image",
         "seed": seed,
         "source_dimensions": "preserved",
-        "denoise": _EDIT_DENOISE,
+        "denoise": denoise,
         "steps": profile.get("steps", 30),
         "cfg": profile.get("cfg", 4),
         "negative_prompt": _NEGATIVE_PROMPT,
@@ -357,10 +371,12 @@ def _upscale_comfy_generate(image_bytes: bytes, prompt: str, model_key: str, job
     return data, params
 
 
-def _edit_comfy_generate(image_bytes: bytes, prompt: str, model_key: str, job_id: str | None = None) -> tuple[bytes, dict]:
+def _edit_comfy_generate(
+    image_bytes: bytes, prompt: str, model_key: str, job_id: str | None = None, denoise: float | None = None,
+) -> tuple[bytes, dict]:
     seed = random.randint(0, 2**32 - 1)
     image_name = _comfy.upload_image(image_bytes, filename="jinxweb-edit-src.png")
-    graph, params = _edit_workflow(prompt, seed, model_key, image_name)
+    graph, params = _edit_workflow(prompt, seed, model_key, image_name, denoise)
 
     prompt_id = _comfy.submit_workflow(graph)
 
@@ -421,8 +437,18 @@ def start_edit_job(
     session_id: str | None = None,
     source_metadata: list[dict] | None = None,
     gen_id: str | None = None,
+    *,
+    operation: str = "image_edit",
+    enhancer_kind: str = "image",
+    denoise: float | None = None,
+    params_extra: dict | None = None,
 ) -> str:
-    """Start a local image-to-image edit while preserving archive provenance."""
+    """Start a local image-to-image edit while preserving archive provenance.
+
+    Defaults match an explicit user "edit this image" request. start_scene_job
+    reuses this for reference-based scene continuity with a different
+    `operation` tag, the stricter "image_scene" enhancer kind, and a lower
+    `denoise` so identity/appearance/style survive the pass."""
     if model_key not in MODEL_CHOICES:
         raise ValueError(f"unknown image model: {model_key}")
     if "image_to_image" not in MODEL_CHOICES[model_key].get("capabilities", []):
@@ -435,8 +461,8 @@ def start_edit_job(
 
     def work():
         db.update_job(job_id, status_text="enhancing edit prompt…")
-        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "image", model_key)[:_MAX_PROMPT_LEN]
-        data, params = _edit_comfy_generate(image_bytes, enhanced_prompt, model_key, job_id=job_id)
+        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, enhancer_kind, model_key)[:_MAX_PROMPT_LEN]
+        data, params = _edit_comfy_generate(image_bytes, enhanced_prompt, model_key, job_id=job_id, denoise=denoise)
         IMAGE_DIR.mkdir(parents=True, exist_ok=True)
         inputs_dir = IMAGE_DIR / "inputs"
         inputs_dir.mkdir(parents=True, exist_ok=True)
@@ -458,17 +484,76 @@ def start_edit_job(
                 "height": height,
                 "aspect_ratio": f"{width}:{height}",
             })
+        if params_extra:
+            params.update(params_extra)
         file_name = f"{job_id}.png"
         (IMAGE_DIR / file_name).write_bytes(data)
         db.record_generation(
             user_id, "image", model_key, enhanced_prompt or "(image edit)", file_name,
-            gen_id=gen_id, job_id=job_id, parent_id=parent_id, operation="image_edit",
+            gen_id=gen_id, job_id=job_id, parent_id=parent_id, operation=operation,
             params_json=json.dumps(params, separators=(",", ":")), session_id=session_id,
         )
         return {"result_file": file_name}
 
     job_runner.run_job(job_id, work, label="image edit job")
     return job_id
+
+
+def supports_reference(model_key: str) -> bool:
+    """Whether `model_key` can drive the local image-to-image workflow at
+    all (used both by start_scene_job to decide its own routing, and by a
+    caller like api/main.py's _render_chat_image that needs to know in
+    advance which mode a scene render will actually use — e.g. flux has no
+    `image_to_image` capability in api/models/image.json)."""
+    return "image_to_image" in MODEL_CHOICES.get(model_key, {}).get("capabilities", [])
+
+
+def start_scene_job(
+    prompt: str,
+    user_id: str,
+    model_key: str,
+    reference_bytes: bytes | None,
+    *,
+    gen_id: str | None = None,
+    session_id: str | None = None,
+    operation: str = "chat_scene",
+    params_extra: dict | None = None,
+) -> str:
+    """Generate a roleplay scene image, continuing visually from
+    `reference_bytes` (a character portrait or the chat's latest generated
+    image — see api/visual_reference.py) through the local image-to-image
+    workflow when both a reference exists and `model_key` supports it;
+    otherwise falls back to a plain text-to-image render (e.g. flux, which
+    has no `image_to_image` capability in api/models/image.json). Always uses
+    the stricter "image_scene" enhancer kind — see prompt_enhancer.py — since
+    the prompt is already an authored, context-accurate scene description."""
+    if model_key not in MODEL_CHOICES:
+        model_key = DEFAULT_MODEL
+    if reference_bytes and supports_reference(model_key):
+        denoise = MODEL_CHOICES[model_key].get("reference_denoise", _REFERENCE_DENOISE_DEFAULT)
+        return start_edit_job(
+            reference_bytes, user_id, model_key, prompt,
+            session_id=session_id, gen_id=gen_id, operation=operation,
+            enhancer_kind="image_scene", denoise=denoise, params_extra=params_extra,
+        )
+    return start_job(
+        prompt, user_id, model_key, gen_id=gen_id, session_id=session_id,
+        operation=operation, params_extra=params_extra, enhancer_kind="image_scene",
+    )
+
+
+def get_generation_image_bytes(gen_id: str, user_id: str) -> bytes | None:
+    """Read back a previously generated image's bytes for use as a fresh
+    reference input — None for an unknown/foreign generation or one whose
+    file is missing (deleted from the archive, moved, etc.), so callers can
+    fall back safely instead of failing the whole scene render."""
+    generation = db.get_generation(gen_id, user_id)
+    if generation is None or generation["kind"] != "image":
+        return None
+    path = IMAGE_DIR / str(generation["file_name"])
+    if not path.is_file():
+        return None
+    return path.read_bytes()
 
 
 def get_job_status(job_id: str, user_id: str | None = None) -> dict | None:

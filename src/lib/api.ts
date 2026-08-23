@@ -99,12 +99,20 @@ export interface ChatReply {
   memory_changed?: boolean;
 }
 
+export type VisualReferenceStatus =
+  | "using_character_portrait"
+  | "continuing_from_latest_image"
+  | "generating_without_reference"
+  | "fallback_missing_reference";
+
 export interface ChatImageResult {
   generation_id: string;
   prompt: string;
   model: string;
   image_base64: string;
   mode?: "text-to-image" | "image-to-image";
+  reference_status?: VisualReferenceStatus | null;
+  reference_message?: string | null;
 }
 
 export interface ChatAttachment {
@@ -113,6 +121,9 @@ export interface ChatAttachment {
   prompt: string;
   model: string;
   mode?: "text-to-image" | "image-to-image";
+  source?: string;
+  reference_status?: VisualReferenceStatus | null;
+  reference_message?: string | null;
 }
 
 export interface ChatInputImage {

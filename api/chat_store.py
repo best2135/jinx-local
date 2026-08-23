@@ -85,6 +85,14 @@ async def update_scene_summary(session_id: str, user_id: str, summary: str) -> b
     return await asyncio.to_thread(db.update_scene_summary, session_id, user_id, summary)
 
 
+async def get_visual_reference(session_id: str, user_id: str) -> dict | None:
+    return await asyncio.to_thread(db.get_visual_reference, session_id, user_id)
+
+
+async def set_visual_reference(session_id: str, user_id: str, reference: dict) -> bool:
+    return await asyncio.to_thread(db.set_visual_reference, session_id, user_id, reference)
+
+
 async def append_turn(session_id: str, role: str, message: str, attachment: dict | None = None):
     await asyncio.to_thread(db.append_turn, session_id, role, message, attachment)
 

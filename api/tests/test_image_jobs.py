@@ -120,6 +120,97 @@ class ImageJobTests(unittest.TestCase):
         job_id = db.create_job("local", "image", "juggernaut")
         self.assertIsNone(image_models.get_job_result_path(job_id, "local"))
 
+    @patch("api.image_models._edit_comfy_generate")
+    def test_start_scene_job_uses_image_to_image_when_reference_and_capability_present(self, mock_edit_generate):
+        mock_edit_generate.return_value = (b"fake-png", {"seed": 5})
+        with patch("api.image_models._comfy.upload_image", return_value="uploaded.png"):
+            job_id = image_models.start_scene_job("a scene", "local", "juggernaut", b"reference-bytes")
+            job = self._wait_for_terminal(job_id)
+        self.assertEqual(job["status"], job_states.DONE)
+        mock_edit_generate.assert_called_once()
+        self.assertEqual(mock_edit_generate.call_args[0][0], b"reference-bytes")
+
+    @patch("api.image_models._comfy_generate")
+    def test_start_scene_job_falls_back_to_text_to_image_without_a_reference(self, mock_generate):
+        mock_generate.return_value = (b"fake-png", {"seed": 6})
+        job_id = image_models.start_scene_job("a scene", "local", "juggernaut", None)
+        job = self._wait_for_terminal(job_id)
+        self.assertEqual(job["status"], job_states.DONE)
+        mock_generate.assert_called_once()
+
+    @patch("api.image_models._comfy_generate")
+    def test_start_scene_job_falls_back_to_text_to_image_for_unsupported_model(self, mock_generate):
+        # flux has no "image_to_image" capability in api/models/image.json.
+        self.assertNotIn("image_to_image", image_models.MODEL_CHOICES["flux"].get("capabilities", []))
+        mock_generate.return_value = (b"fake-png", {"seed": 7})
+        job_id = image_models.start_scene_job("a scene", "local", "flux", b"reference-bytes")
+        job = self._wait_for_terminal(job_id)
+        self.assertEqual(job["status"], job_states.DONE)
+        mock_generate.assert_called_once()
+
+    @patch("api.image_models._edit_comfy_generate")
+    def test_start_scene_job_uses_the_reference_denoise_default_not_the_edit_denoise(self, mock_edit_generate):
+        mock_edit_generate.return_value = (b"fake-png", {"seed": 8})
+        with patch("api.image_models._comfy.upload_image", return_value="uploaded.png"):
+            job_id = image_models.start_scene_job("a scene", "local", "juggernaut", b"reference-bytes")
+            self._wait_for_terminal(job_id)
+        self.assertEqual(mock_edit_generate.call_args.kwargs["denoise"], image_models._REFERENCE_DENOISE_DEFAULT)
+        self.assertNotEqual(image_models._REFERENCE_DENOISE_DEFAULT, image_models._EDIT_DENOISE)
+
+    @patch("api.image_models._edit_comfy_generate")
+    def test_start_scene_job_honors_a_per_model_reference_denoise_override(self, mock_edit_generate):
+        mock_edit_generate.return_value = (b"fake-png", {"seed": 9})
+        overridden = dict(image_models.MODEL_CHOICES["juggernaut"], reference_denoise=0.33)
+        with (
+            patch.dict(image_models.MODEL_CHOICES, {"juggernaut": overridden}),
+            patch("api.image_models._comfy.upload_image", return_value="uploaded.png"),
+        ):
+            job_id = image_models.start_scene_job("a scene", "local", "juggernaut", b"reference-bytes")
+            self._wait_for_terminal(job_id)
+        self.assertEqual(mock_edit_generate.call_args.kwargs["denoise"], 0.33)
+
+    @patch("api.image_models._edit_comfy_generate")
+    def test_start_scene_job_uses_the_image_scene_enhancer_kind(self, mock_edit_generate):
+        mock_edit_generate.return_value = (b"fake-png", {"seed": 10})
+        captured_kinds = []
+        with (
+            patch("api.image_models._comfy.upload_image", return_value="uploaded.png"),
+            patch(
+                "api.prompt_enhancer.enhance_prompt",
+                side_effect=lambda prompt, kind, model_key=None: captured_kinds.append(kind) or prompt,
+            ),
+        ):
+            job_id = image_models.start_scene_job("a scene", "local", "juggernaut", b"reference-bytes")
+            self._wait_for_terminal(job_id)
+        self.assertEqual(captured_kinds, ["image_scene"])
+
+    @patch("api.image_models._edit_comfy_generate")
+    def test_start_scene_job_persists_reference_status_in_generation_provenance(self, mock_edit_generate):
+        mock_edit_generate.return_value = (b"fake-png", {"seed": 11})
+        with patch("api.image_models._comfy.upload_image", return_value="uploaded.png"):
+            job_id = image_models.start_scene_job(
+                "a scene", "local", "juggernaut", b"reference-bytes",
+                params_extra={"reference_status": "continuing_from_latest_image"},
+            )
+            job = self._wait_for_terminal(job_id)
+        self.assertEqual(job["status"], job_states.DONE)
+        generations = db.list_generations("local")
+        self.assertEqual(json.loads(generations[0]["params_json"])["reference_status"], "continuing_from_latest_image")
+        self.assertEqual(generations[0]["operation"], "chat_scene")
+
+    def test_get_generation_image_bytes_returns_none_for_unknown_generation(self):
+        self.assertIsNone(image_models.get_generation_image_bytes("does-not-exist", "local"))
+
+    def test_get_generation_image_bytes_returns_none_when_file_is_missing(self):
+        gen_id = db.record_generation("local", "image", "juggernaut", "a cat", "missing.png")
+        self.assertIsNone(image_models.get_generation_image_bytes(gen_id, "local"))
+
+    def test_get_generation_image_bytes_reads_the_file_when_present(self):
+        image_models.IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+        gen_id = db.record_generation("local", "image", "juggernaut", "a cat", "present.png")
+        (image_models.IMAGE_DIR / "present.png").write_bytes(b"real-bytes")
+        self.assertEqual(image_models.get_generation_image_bytes(gen_id, "local"), b"real-bytes")
+
     @patch("api.image_models._comfy")
     def test_cancel_requested_stops_the_job_and_cancels_the_comfy_prompt(self, mock_comfy):
         # Regression test: _comfy_generate must actually check cancellation

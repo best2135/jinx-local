@@ -284,8 +284,9 @@ class CharacterPersistenceTests(unittest.TestCase):
             ]
         self.assertIn("character_id", columns)
         self.assertIn("scene_summary", columns)
+        self.assertIn("visual_reference_json", columns)
         self.assertIn("avatar_updated_at", character_columns)
-        self.assertEqual(versions, list(range(1, 13)))
+        self.assertEqual(versions, list(range(1, 14)))
         self.assertEqual(
             db.get_session("legacy-session", "local-user")["title"], "Legacy"
         )

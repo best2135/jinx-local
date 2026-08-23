@@ -303,6 +303,7 @@ class CharacterStreamTests(unittest.IsolatedAsyncioTestCase):
         ):
             persisted = await main._persist_character_reply(
                 req=request,
+                character={"id": "character", "user_id": "local-user"},
                 history=[],
                 message=request.message,
                 raw_reply=raw_reply,
@@ -352,6 +353,7 @@ class CharacterStreamTests(unittest.IsolatedAsyncioTestCase):
         ):
             await main._persist_character_reply(
                 req=request,
+                character={"id": "character", "user_id": "local-user"},
                 history=[],
                 message=request.message,
                 raw_reply=raw_reply,
@@ -360,7 +362,14 @@ class CharacterStreamTests(unittest.IsolatedAsyncioTestCase):
             )
 
         render.assert_awaited_once_with(
-            "local-user", "a lantern-lit room", "base", "session", prompt_kind="image_scene"
+            "local-user",
+            "a lantern-lit room",
+            "base",
+            "session",
+            prompt_kind="image_scene",
+            operation="chat_visual",
+            use_visual_reference=True,
+            character={"id": "character", "user_id": "local-user"},
         )
 
     async def test_scene_generation_saves_only_an_image_assistant_turn(self):
@@ -383,6 +392,7 @@ class CharacterStreamTests(unittest.IsolatedAsyncioTestCase):
         )
         character = {
             "id": "character",
+            "user_id": "local-user",
             "name": "Mara",
             "role": "Guide",
             "backstory": "A lantern keeper",
@@ -410,6 +420,10 @@ class CharacterStreamTests(unittest.IsolatedAsyncioTestCase):
                 ),
             ),
             patch("api.main.character_store.get_character", AsyncMock(return_value=character)),
+            patch(
+                "api.main.character_store.compile_character_context",
+                AsyncMock(return_value="Character name: Mara\n\nDurable memory:\n- Mara fears deep water."),
+            ) as compile_context,
             patch("api.main._select_installed_image_model", AsyncMock(return_value="base")),
             patch(
                 "api.main._render_chat_image",
@@ -421,8 +435,14 @@ class CharacterStreamTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.reply, "")
         self.assertEqual(response.image.generation_id, "generation")
-        self.assertIn("Mara", render.await_args.args[1])
+        # Draws from character profile + durable memory (compile_character_context,
+        # keyed off the latest real message) and recent conversation history.
+        compile_context.assert_awaited_once_with(character, "Warm light fills the room.")
+        self.assertIn("fears deep water", render.await_args.args[1])
         self.assertIn("Warm light", render.await_args.args[1])
+        self.assertEqual(render.await_args.kwargs["operation"], "chat_scene")
+        self.assertTrue(render.await_args.kwargs["use_visual_reference"])
+        self.assertEqual(render.await_args.kwargs["character"], character)
         append_turn.assert_awaited_once_with(
             "session", "CHATBOT", "", attachment.model_dump()
         )

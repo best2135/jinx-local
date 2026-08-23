@@ -69,12 +69,25 @@ def attachment_context(attachment: dict | None) -> str:
     return f"\n[The assistant generated an image with {model}. Image prompt: {prompt}]"
 
 
-def scene_generation_prompt(history: list[dict], character: dict | None = None) -> str:
+def scene_generation_prompt(
+    history: list[dict],
+    character: dict | None = None,
+    *,
+    character_context: str | None = None,
+    scene_summary: str | None = None,
+) -> str:
     """Build a bounded visual brief from saved chat state, with no fake turn.
 
-    The image pipeline performs its normal local prompt-enhancement pass after
-    this. Keeping this step deterministic avoids a second LLM call when the
-    user explicitly clicks the scene button.
+    Draws from the current conversation (`history`), the character profile
+    and durable memories/lore (`character_context` — pass
+    api.character_store.compile_character_context's result; falls back to a
+    bare name/role/backstory/style summary when omitted, e.g. for a
+    non-character chat), the current scene state (`scene_summary` — see
+    api.character_memory's rolling per-session summary), and relevant recent
+    events (also `history`). The image pipeline performs its normal local
+    prompt-enhancement pass after this. Keeping this step deterministic
+    avoids a second LLM call when the user explicitly clicks the scene
+    button.
     """
 
     def compact(value: object, limit: int) -> str:
@@ -88,8 +101,8 @@ def scene_generation_prompt(history: list[dict], character: dict | None = None) 
         first = max(1, (limit - 3) // 2)
         return f"{text[:first]}...{text[-(limit - first - 3):]}"
 
-    identity = ""
-    if character:
+    identity = compact(character_context, 500) if character_context else ""
+    if not identity and character:
         details = [
             compact(character.get("name"), 60),
             compact(character.get("role"), 80),
@@ -109,7 +122,10 @@ def scene_generation_prompt(history: list[dict], character: dict | None = None) 
 
     prefix = "Depict the current roleplay moment as one still image. "
     if identity:
-        prefix += f"Character: {compact(identity, 175)}. "
+        prefix += f"Character: {identity}. "
+    scene_state = compact(scene_summary, 300) if scene_summary else ""
+    if scene_state:
+        prefix += f"Current scene state: {scene_state}. "
     prefix += "Recent scene: "
     remaining = max(0, IMAGE_PROMPT_MAX_LENGTH - len(prefix))
     return f"{prefix}{compact(recent, remaining)}"[:IMAGE_PROMPT_MAX_LENGTH].strip()
