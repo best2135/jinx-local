@@ -1,8 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Activity, Cpu, Globe2, Plus, Search, SlidersHorizontal, Smartphone, Trash2 } from "lucide-react";
+import { Activity, Bot, Cpu, Globe2, Plus, Search, SlidersHorizontal, Smartphone, Trash2 } from "lucide-react";
 import QRCode from "qrcode";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -11,6 +10,7 @@ import { useGeneration } from "@/components/GenerationProvider";
 import { InstalledModelPicker } from "@/components/InstalledModelPicker";
 import { ProgressBar } from "@/components/ProgressBar";
 import { SettingsSystemPanel } from "@/components/SettingsSystemPanel";
+import { CharacterSettings } from "./CharacterSettings";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,7 +21,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import type { McpServerConfig, ModelInfo, ModelKind } from "@/lib/api";
+import type { CharacterInfo, McpServerConfig, ModelInfo, ModelKind } from "@/lib/api";
 
 interface DeviceInfo {
   id: string;
@@ -588,7 +588,7 @@ function SettingsModelSelector({
   );
 }
 
-type SettingsSection = "general" | "internet" | "models" | "devices" | "system";
+type SettingsSection = "general" | "characters" | "internet" | "models" | "devices" | "system";
 
 const SETTINGS_SECTIONS: Array<{
   id: SettingsSection;
@@ -596,7 +596,8 @@ const SETTINGS_SECTIONS: Array<{
   description: string;
   Icon: typeof SlidersHorizontal;
 }> = [
-  { id: "general", label: "General", description: "Behavior and context", Icon: SlidersHorizontal },
+  { id: "general", label: "General", description: "Assistant behavior", Icon: SlidersHorizontal },
+  { id: "characters", label: "Characters", description: "Agents, memory, and lore", Icon: Bot },
   { id: "internet", label: "Internet", description: "Web browsing and MCP servers", Icon: Globe2 },
   { id: "models", label: "Models", description: "Chat, image, and video", Icon: Cpu },
   { id: "devices", label: "Devices", description: "Pairing and access", Icon: Smartphone },
@@ -605,7 +606,7 @@ const SETTINGS_SECTIONS: Array<{
 
 function normalizeSettingsSection(value: string | null): SettingsSection | null {
   if (value === "assistant" || value === "general") return "general";
-  if (value === "internet" || value === "models" || value === "devices" || value === "system") return value;
+  if (value === "characters" || value === "internet" || value === "models" || value === "devices" || value === "system") return value;
   return null;
 }
 
@@ -627,6 +628,9 @@ export function SettingsClient({
   imageModelsAvailable,
   videoModels,
   videoModelsAvailable,
+  initialCharacters,
+  initialDefaultCharacterId,
+  charactersAvailable,
 }: {
   initialName: string;
   initialTagline: string;
@@ -645,6 +649,9 @@ export function SettingsClient({
   imageModelsAvailable: boolean;
   videoModels: ModelInfo[];
   videoModelsAvailable: boolean;
+  initialCharacters: CharacterInfo[];
+  initialDefaultCharacterId: string | null;
+  charactersAvailable: boolean;
 }) {
   const [name, setName] = useState(initialName);
   const [tagline, setTagline] = useState(initialTagline);
@@ -836,7 +843,7 @@ export function SettingsClient({
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">
-          Configure Jinx behavior, local models, paired devices, and system status.
+          Configure Jinx behavior, character agents, local models, paired devices, and system status.
         </DialogDescription>
 
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
@@ -932,18 +939,6 @@ export function SettingsClient({
                     aria-describedby="system-prompt-help"
                     className="min-h-40 font-mono text-sm"
                   />
-                </div>
-
-                <div className="flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <h4 className="text-sm font-semibold">Conversation context</h4>
-                    <p className="mt-1 max-w-xl text-sm leading-relaxed text-muted-foreground">
-                      Personas, memories, and lorebooks belong to each conversation, so different chats can keep different worlds and voices.
-                    </p>
-                  </div>
-                  <Button type="button" variant="outline" asChild className="shrink-0">
-                    <Link href="/chat">Open context panel</Link>
-                  </Button>
                 </div>
 
                 <div className="flex flex-col gap-3 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
@@ -1275,6 +1270,19 @@ export function SettingsClient({
           </div>
         )}
           </form>
+
+          {activeSection === "characters" && (
+            <section id="characters" aria-label="Character agents">
+              <CharacterSettings
+                initialCharacters={initialCharacters}
+                initialDefaultCharacterId={initialDefaultCharacterId}
+                charactersAvailable={charactersAvailable}
+                installedChatModels={installedChatModels}
+                mcpServers={mcpServers}
+                assistantName={name}
+              />
+            </section>
+          )}
 
           {activeSection === "devices" && (
             <section id="devices" aria-labelledby="devices-heading" className="flex flex-col gap-5">

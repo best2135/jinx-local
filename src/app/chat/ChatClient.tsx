@@ -4,6 +4,7 @@ import { startTransition, useEffect, useRef, useState, ViewTransition } from "re
 import { createPortal } from "react-dom";
 import {
   ArrowUp,
+  Bot,
   FileImage,
   Globe2,
   Image as ImageIcon,
@@ -13,7 +14,7 @@ import {
   Paperclip,
   Plus,
   Search,
-  Sparkles,
+  Upload,
   WandSparkles,
   X,
 } from "lucide-react";
@@ -22,7 +23,6 @@ import { Artifact } from "@/components/chat/Artifact";
 
 import { ChatModelPicker } from "@/components/ChatModelPicker";
 import { ChatSessionItem, type ChatSessionSummary } from "@/components/ChatSessionItem";
-import { CharacterContextPanel } from "@/components/CharacterContextPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ModelPicker } from "@/components/ModelPicker";
 import { Logomark } from "@/components/Logomark";
@@ -34,8 +34,13 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
@@ -44,9 +49,8 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { useMediaQuery } from "@/lib/use-media-query";
-import type { ChatAttachment, ModelInfo } from "@/lib/api";
-import { consumeChatImageDraft, loadVisualPreference, saveVisualPreference } from "@/lib/chat-storage";
-import { useChatContext } from "@/app/chat/useChatContext";
+import type { CharacterInfo, ChatAttachment, ModelInfo } from "@/lib/api";
+import { consumeChatImageDraft, loadChatContext, loadVisualPreference, saveVisualPreference } from "@/lib/chat-storage";
 import { useChatRailSlot } from "@/components/ChatRailSlot";
 import { isChatWorkflowId, type ChatWorkflowId } from "@/lib/workflows";
 
@@ -213,6 +217,9 @@ function parseSessionSummary(value: unknown): ChatSessionSummary | null {
     pinned: candidate.pinned === true,
     snippet: typeof candidate.snippet === "string" && candidate.snippet ? candidate.snippet : null,
     internet_enabled: typeof candidate.internet_enabled === "boolean" ? candidate.internet_enabled : null,
+    character_id: typeof candidate.character_id === "string" ? candidate.character_id : null,
+    character_name: typeof candidate.character_name === "string" ? candidate.character_name : null,
+    character_locked: candidate.character_locked === true,
   };
 }
 
@@ -226,7 +233,6 @@ function sortSessions(sessions: ChatSessionSummary[]) {
 interface ChatClientProps {
   userName: string;
   assistantName: string;
-  assistantTagline: string;
   initialModels: ModelInfo[];
   defaultModel: string;
   modelsError: string | null;
@@ -234,12 +240,13 @@ interface ChatClientProps {
   defaultImageModel: string;
   imageModelsError: string | null;
   internetEnabledByDefault: boolean;
+  initialCharacters: CharacterInfo[];
+  defaultCharacterId: string | null;
 }
 
 export function ChatClient({
   userName,
   assistantName,
-  assistantTagline,
   initialModels,
   defaultModel,
   modelsError,
@@ -247,6 +254,8 @@ export function ChatClient({
   defaultImageModel,
   imageModelsError,
   internetEnabledByDefault,
+  initialCharacters,
+  defaultCharacterId,
 }: ChatClientProps) {
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -282,23 +291,14 @@ export function ChatClient({
   const [visualsHydrated, setVisualsHydrated] = useState(false);
   const [modelUpdatePending, setModelUpdatePending] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
-  const {
-    contextOpen,
-    contextTab,
-    contextPrompt,
-    contextCount,
-    persona,
-    memories,
-    lore,
-    setContextOpen,
-    setContextTab,
-    setPersona,
-    addMemory,
-    addLore,
-    removeMemory,
-    removeLore,
-    openContext,
-  } = useChatContext();
+  const [characters, setCharacters] = useState(initialCharacters);
+  const [webDefaultCharacterId, setWebDefaultCharacterId] = useState(defaultCharacterId);
+  const [selectedCharacterId, setSelectedCharacterId] = useState<string | null>(defaultCharacterId);
+  const [selectedCharacterName, setSelectedCharacterName] = useState<string | null>(
+    initialCharacters.find((character) => character.id === defaultCharacterId)?.name ?? null,
+  );
+  const [characterLocked, setCharacterLocked] = useState(false);
+  const [characterUpdatePending, setCharacterUpdatePending] = useState(false);
   const [branchingMessageIndex, setBranchingMessageIndex] = useState<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const idRef = useRef(0);
@@ -668,6 +668,9 @@ export function ChatClient({
     setError(null);
     setModelError(null);
     setSelectedModel(summaryModel || defaultModel);
+    setSelectedCharacterId(null);
+    setSelectedCharacterName(null);
+    setCharacterLocked(false);
     setMessages([]);
     resetImageComposer();
     scrollToStart();
@@ -683,16 +686,30 @@ export function ChatClient({
       const detailModel = typeof data.model === "string" && data.model ? data.model : summaryModel || defaultModel;
       const detailWorkflow = isChatWorkflowId(data.workflow) ? data.workflow : "general";
       const detailInternetOverride = typeof data.internet_enabled === "boolean" ? data.internet_enabled : null;
+      const detailCharacterId = typeof data.character_id === "string" ? data.character_id : null;
+      const detailCharacterName = typeof data.character_name === "string" ? data.character_name : null;
+      const detailCharacterLocked = data.character_locked === true;
       autoFollowRef.current = true;
       startTransition(() => {
         setSelectedModel(detailModel);
         setWorkflow(detailWorkflow);
         setInternetOverride(detailInternetOverride);
         setInternetEnabled(detailInternetOverride ?? internetEnabledByDefault);
+        setSelectedCharacterId(detailCharacterId);
+        setSelectedCharacterName(detailCharacterName);
+        setCharacterLocked(detailCharacterLocked);
         setSessions((prev) =>
           prev.map((session) =>
             session.id === id
-              ? { ...session, model: detailModel, workflow: detailWorkflow, internet_enabled: detailInternetOverride }
+              ? {
+                  ...session,
+                  model: detailModel,
+                  workflow: detailWorkflow,
+                  internet_enabled: detailInternetOverride,
+                  character_id: detailCharacterId,
+                  character_name: detailCharacterName,
+                  character_locked: detailCharacterLocked,
+                }
               : session,
           ),
         );
@@ -756,7 +773,10 @@ export function ChatClient({
       const res = await fetch("/api/chat/sessions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: defaultModel }),
+        body: JSON.stringify({
+          model: defaultModel,
+          ...(webDefaultCharacterId ? { characterId: webDefaultCharacterId } : {}),
+        }),
       });
       const data = await readJson(res);
       if (!res.ok) throw new Error(responseError(data, "couldn't start a new chat"));
@@ -772,6 +792,11 @@ export function ChatClient({
       setWorkflow("general");
       setInternetOverride(null);
       setInternetEnabled(internetEnabledByDefault);
+      const sessionCharacterId = typeof data.character_id === "string" ? data.character_id : null;
+      const sessionCharacterName = typeof data.character_name === "string" ? data.character_name : null;
+      setSelectedCharacterId(sessionCharacterId);
+      setSelectedCharacterName(sessionCharacterName);
+      setCharacterLocked(data.character_locked === true);
       setMessages([]);
       resetImageComposer();
       scrollToStart();
@@ -788,6 +813,9 @@ export function ChatClient({
             workflow: "general",
             pinned: false,
             internet_enabled: null,
+            character_id: sessionCharacterId,
+            character_name: sessionCharacterName,
+            character_locked: data.character_locked === true,
           },
           ...prev,
         ]),
@@ -899,6 +927,11 @@ export function ChatClient({
         setConversationLoading(false);
         setSelectedModel(defaultModel);
         setModelError(null);
+        setSelectedCharacterId(webDefaultCharacterId);
+        setSelectedCharacterName(
+          characters.find((character) => character.id === webDefaultCharacterId)?.name ?? null,
+        );
+        setCharacterLocked(false);
       }
       setSessionToDelete(null);
     } catch (err) {
@@ -941,6 +974,9 @@ export function ChatClient({
         workflow: isChatWorkflowId(data.workflow) ? data.workflow : workflow,
         pinned: data.pinned === true,
         internet_enabled: typeof data.internet_enabled === "boolean" ? data.internet_enabled : null,
+        character_id: typeof data.character_id === "string" ? data.character_id : null,
+        character_name: typeof data.character_name === "string" ? data.character_name : null,
+        character_locked: data.character_locked === true,
       };
       changeSessionSearch("");
       setSessions((current) => sortSessions([branch, ...current.filter((session) => session.id !== branch.id)]));
@@ -985,6 +1021,106 @@ export function ChatClient({
     }
   }
 
+  async function assignCharacter(characterId: string | null) {
+    if (
+      characterLocked ||
+      pending ||
+      conversationLoading ||
+      creatingSession ||
+      characterUpdatePending
+    ) return;
+    const character = characters.find((item) => item.id === characterId) ?? null;
+    const sessionId = activeSessionRef.current;
+    setError(null);
+    if (!sessionId) {
+      setSelectedCharacterId(characterId);
+      setSelectedCharacterName(character?.name ?? null);
+      return;
+    }
+
+    setCharacterUpdatePending(true);
+    try {
+      const response = await fetch(`/api/chat/sessions/${sessionId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ characterId }),
+      });
+      const data = await readJson(response);
+      if (!response.ok) throw new Error(responseError(data, "couldn’t assign that character"));
+      const assignedId = typeof data.character_id === "string" ? data.character_id : null;
+      const assignedName = typeof data.character_name === "string" ? data.character_name : null;
+      setSelectedCharacterId(assignedId);
+      setSelectedCharacterName(assignedName);
+      setCharacterLocked(data.character_locked === true);
+      setSessions((current) =>
+        current.map((session) =>
+          session.id === sessionId
+            ? {
+                ...session,
+                character_id: assignedId,
+                character_name: assignedName,
+                character_locked: data.character_locked === true,
+              }
+            : session,
+        ),
+      );
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn’t assign that character");
+    } finally {
+      setCharacterUpdatePending(false);
+    }
+  }
+
+  async function importSavedContext() {
+    if (characterLocked || pending || characterUpdatePending) return;
+    const context = loadChatContext();
+    if (!context.persona.trim() && context.memories.length === 0 && context.lore.length === 0) {
+      setError("No saved browser Context was found to import.");
+      return;
+    }
+    setCharacterUpdatePending(true);
+    setError(null);
+    try {
+      const sessionId = activeSessionRef.current;
+      const response = await fetch("/api/characters/import-context", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          assistant_name: assistantName,
+          persona: context.persona,
+          memories: context.memories,
+          lore: context.lore,
+          ...(sessionId ? { active_session_id: sessionId } : {}),
+        }),
+      });
+      const data = await readJson(response);
+      if (!response.ok) throw new Error(responseError(data, "couldn’t import saved Context"));
+      if (!data.character || typeof data.character !== "object") throw new Error("the imported character was incomplete");
+      const imported = data.character as unknown as CharacterInfo;
+      setCharacters((current) => [imported, ...current.filter((character) => character.id !== imported.id)]);
+      setWebDefaultCharacterId(imported.id);
+      if (!sessionId || data.attached === true) {
+        setSelectedCharacterId(imported.id);
+        setSelectedCharacterName(imported.name);
+        if (sessionId) {
+          setSessions((current) =>
+            current.map((session) =>
+              session.id === sessionId
+                ? { ...session, character_id: imported.id, character_name: imported.name, character_locked: false }
+                : session,
+            ),
+          );
+        }
+      } else {
+        throw new Error("The saved Context was imported, but this chat already has messages and cannot be changed.");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn’t import saved Context");
+    } finally {
+      setCharacterUpdatePending(false);
+    }
+  }
+
   async function send(text: string) {
     const trimmed = text.trim();
     const outgoingMode = imageMode;
@@ -1000,6 +1136,7 @@ export function ChatClient({
       creatingSession ||
       deletingSessionId !== null ||
       conversationLoading ||
+      characterUpdatePending ||
       modelUpdateInFlightRef.current
     )
       return;
@@ -1007,7 +1144,13 @@ export function ChatClient({
     setError(null);
     autoFollowRef.current = true;
     setPending(true);
-    setActivityStatus(internetEnabled ? "Checking whether tools are needed…" : "Thinking…");
+    setActivityStatus(
+      selectedCharacterId
+        ? `Starting ${selectedCharacterName ?? "character"}…`
+        : internetEnabled
+          ? "Checking whether tools are needed…"
+          : "Thinking…",
+    );
     resetStreamingReply();
 
     try {
@@ -1020,6 +1163,7 @@ export function ChatClient({
             ...(workflow === "general" || modelOverrideRef.current ? { model: selectedModel } : {}),
             workflow,
             ...(internetOverride !== null ? { internetEnabled: internetOverride } : {}),
+            ...(selectedCharacterId ? { characterId: selectedCharacterId } : {}),
           }),
         });
         const sessionData = await readJson(sessionRes);
@@ -1034,12 +1178,21 @@ export function ChatClient({
         const sessionWorkflow = isChatWorkflowId(sessionData.workflow) ? sessionData.workflow : workflow;
         const sessionInternetOverride =
           typeof sessionData.internet_enabled === "boolean" ? sessionData.internet_enabled : internetOverride;
+        const sessionCharacterId =
+          typeof sessionData.character_id === "string" ? sessionData.character_id : selectedCharacterId;
+        const sessionCharacterName =
+          typeof sessionData.character_name === "string"
+            ? sessionData.character_name
+            : characters.find((character) => character.id === sessionCharacterId)?.name ?? null;
         selectSession(sessionId);
         modelOverrideRef.current = false;
         setSelectedModel(sessionModel);
         setWorkflow(sessionWorkflow);
         setInternetOverride(sessionInternetOverride);
         setInternetEnabled(sessionInternetOverride ?? internetEnabledByDefault);
+        setSelectedCharacterId(sessionCharacterId);
+        setSelectedCharacterName(sessionCharacterName);
+        setCharacterLocked(sessionData.character_locked === true);
         setSessionsError(null);
         changeSessionSearch("");
         setSessions((prev) =>
@@ -1052,6 +1205,9 @@ export function ChatClient({
               workflow: sessionWorkflow,
               pinned: false,
               internet_enabled: sessionInternetOverride,
+              character_id: sessionCharacterId,
+              character_name: sessionCharacterName,
+              character_locked: sessionData.character_locked === true,
             },
             ...prev,
           ]),
@@ -1077,7 +1233,6 @@ export function ChatClient({
         body: JSON.stringify({
           message: trimmed,
           sessionId,
-          ...(contextPrompt ? { context: contextPrompt } : {}),
           ...(visualsEnabled && imageModel && outgoingMode === "auto" && outgoingImages.length === 0
             ? { allowImageGeneration: true, imageModel }
             : {}),
@@ -1116,11 +1271,20 @@ export function ChatClient({
       };
       const responseModel = typeof data.model === "string" && data.model ? data.model : null;
       const responseTitle = typeof data.title === "string" && data.title ? data.title : null;
+      const responseCharacterId = typeof data.character_id === "string" ? data.character_id : selectedCharacterId;
+      const responseCharacterName =
+        typeof data.character_name === "string" ? data.character_name : selectedCharacterName;
       startTransition(() => {
         setMessages((prev) => [...prev, assistantMessage]);
         setStreamingReply("");
+        setCharacterLocked(true);
+        setSessions((prev) =>
+          prev.map((session) =>
+            session.id === sessionId ? { ...session, character_locked: true } : session,
+          ),
+        );
 
-        if (responseModel) {
+        if (responseModel && !responseCharacterId) {
           setSelectedModel(responseModel);
           setSessions((prev) =>
             prev.map((session) => (session.id === sessionId ? { ...session, model: responseModel } : session)),
@@ -1129,6 +1293,23 @@ export function ChatClient({
         if (responseTitle) {
           setSessions((prev) =>
             sortSessions(prev.map((session) => (session.id === sessionId ? { ...session, title: responseTitle } : session))),
+          );
+        }
+        if (responseCharacterId) {
+          setSelectedCharacterId(responseCharacterId);
+          setSelectedCharacterName(responseCharacterName);
+          setCharacterLocked(true);
+          setSessions((prev) =>
+            prev.map((session) =>
+              session.id === sessionId
+                ? {
+                    ...session,
+                    character_id: responseCharacterId,
+                    character_name: responseCharacterName,
+                    character_locked: true,
+                  }
+                : session,
+            ),
           );
         }
       });
@@ -1199,9 +1380,9 @@ export function ChatClient({
     (model) => model.installed && model.key === defaultModel,
   );
   const sessionControlsPending =
-    pending || creatingSession || deletingSessionId !== null || modelUpdatePending || branchingMessageIndex !== null;
+    pending || creatingSession || deletingSessionId !== null || modelUpdatePending || characterUpdatePending || branchingMessageIndex !== null;
   const composerUnavailable =
-    conversationLoading || creatingSession || deletingSessionId !== null || modelUpdatePending || branchingMessageIndex !== null;
+    conversationLoading || creatingSession || deletingSessionId !== null || modelUpdatePending || characterUpdatePending || branchingMessageIndex !== null;
   const modelReady = Boolean(selectedModel) && (modelsError ? activeSessionId !== null : selectedModelInstalled);
   const canCreateDefaultSession = Boolean(defaultModel) && !modelsError && defaultModelInstalled;
   const selectedImageModelInstalled = initialImageModels.some(
@@ -1220,8 +1401,12 @@ export function ChatClient({
           ? `${composerImages.length} image${composerImages.length === 1 ? "" : "s"} attached`
           : null;
   const safeAssistantName = (typeof assistantName === "string" ? assistantName.trim() : "") || "Jinx";
-  const safeAssistantTagline =
-    (typeof assistantTagline === "string" ? assistantTagline.trim() : "") || "a local mind with a sharp edge.";
+  const activeAssistantName = selectedCharacterName || safeAssistantName;
+  const characterPickerLocked =
+    characterLocked || pending || conversationLoading || creatingSession || characterUpdatePending;
+  const selectedCharacterMissing = Boolean(
+    selectedCharacterId && !characters.some((character) => character.id === selectedCharacterId),
+  );
 
   // Rendered inline on mobile (no desktop rail) and portaled into AppRail's
   // chat-route slot on desktop — see the mount call below. Only one of those
@@ -1403,7 +1588,7 @@ export function ChatClient({
                 )}
                 <div className="max-w-[42rem] space-y-1.5">
                   <span className="block font-mono text-xs text-muted-foreground">
-                    {m.role === "user" ? userName : safeAssistantName} · {m.time}
+                    {m.role === "user" ? userName : activeAssistantName} · {m.time}
                   </span>
                   {m.text && (
                     <div
@@ -1454,18 +1639,6 @@ export function ChatClient({
                   )}
                   {m.imageError && <p className="text-xs leading-relaxed text-destructive">{m.imageError}</p>}
                   <div className="flex min-h-5 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                    {m.role === "assistant" && m.text && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          addMemory(m.text);
-                          openContext("memory");
-                        }}
-                        className="rounded px-1.5 py-1 font-mono text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-                      >
-                        remember
-                      </button>
-                    )}
                     <button
                       type="button"
                       disabled={sessionControlsPending || !activeSessionId}
@@ -1486,11 +1659,17 @@ export function ChatClient({
                 <Logomark size={15} />
               </span>
               <div className="max-w-[42rem] space-y-1.5">
-                <span className="block font-mono text-xs text-muted-foreground">{safeAssistantName}</span>
+                <span className="block font-mono text-xs text-muted-foreground">{activeAssistantName}</span>
                 {streamingReply ? (
                   <div className="text-[15px] leading-relaxed text-pretty break-words font-reply">
                     <MarkdownMessage>{streamingReply}</MarkdownMessage>
                     <span aria-hidden className="ml-0.5 inline-block h-4 w-0.5 animate-pulse bg-muted-foreground align-[-0.1em]" />
+                    {activityStatus && (
+                      <span role="status" className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+                        <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" />
+                        {activityStatus}
+                      </span>
+                    )}
                   </div>
                 ) : (
                   <p
@@ -1499,7 +1678,7 @@ export function ChatClient({
                     className="flex items-center gap-2 text-[15px] text-muted-foreground font-reply"
                   >
                     <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
-                    <span>{activityStatus ?? `${safeAssistantName} is thinking…`}</span>
+                    <span>{activityStatus ?? `${activeAssistantName} is thinking…`}</span>
                   </p>
                 )}
               </div>
@@ -1535,8 +1714,15 @@ export function ChatClient({
               event.currentTarget.value = "";
             }}
           />
-          {(composerImages.length > 0 || composerModeLabel) && (
+          {(composerImages.length > 0 || composerModeLabel || selectedCharacterId) && (
             <div className="flex min-w-0 flex-wrap items-center gap-2 px-1 pt-0.5">
+              {selectedCharacterId && (
+                <Badge variant="secondary" className="h-7 gap-1.5 rounded-md px-2.5">
+                  <Bot className="size-3.5" />
+                  {selectedCharacterName ?? "Archived character"}
+                  {characterLocked && <span className="font-mono text-[10px] text-muted-foreground">locked</span>}
+                </Badge>
+              )}
               {composerImages.map((image) => (
                 <div key={image.id} className="group relative flex items-center gap-2 rounded-lg border bg-background/60 p-1.5 pr-7">
                   {/* eslint-disable-next-line @next/next/no-img-element -- local FileReader preview */}
@@ -1625,11 +1811,39 @@ export function ChatClient({
                   )}
                   <DropdownMenuSeparator />
                   <DropdownMenuLabel>Chat tools</DropdownMenuLabel>
-                  <DropdownMenuItem onSelect={() => openContext()}>
-                    <Sparkles />
-                    <span>Context</span>
-                    {contextCount > 0 && <DropdownMenuShortcut>{contextCount} ready</DropdownMenuShortcut>}
-                  </DropdownMenuItem>
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger title={characterLocked ? "Characters are locked after the first message." : undefined}>
+                      <Bot />
+                      <span>Character</span>
+                      {selectedCharacterName && <DropdownMenuShortcut>{selectedCharacterName}</DropdownMenuShortcut>}
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="w-64">
+                      <DropdownMenuLabel>{characterLocked ? "Locked for this chat" : "Choose before the first message"}</DropdownMenuLabel>
+                      <DropdownMenuRadioGroup
+                        value={selectedCharacterId ?? "__none__"}
+                        onValueChange={(value) => void assignCharacter(value === "__none__" ? null : value)}
+                      >
+                        <DropdownMenuRadioItem value="__none__" disabled={characterPickerLocked}>No character</DropdownMenuRadioItem>
+                        {characters.map((character) => (
+                          <DropdownMenuRadioItem key={character.id} value={character.id} disabled={characterPickerLocked}>
+                            {character.name}
+                          </DropdownMenuRadioItem>
+                        ))}
+                        {selectedCharacterMissing && selectedCharacterId && (
+                          <DropdownMenuRadioItem value={selectedCharacterId} disabled>
+                            {selectedCharacterName ?? "Archived character"}
+                          </DropdownMenuRadioItem>
+                        )}
+                      </DropdownMenuRadioGroup>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem disabled={characterPickerLocked} onSelect={() => void importSavedContext()}>
+                        <Upload /> Import saved Context
+                      </DropdownMenuItem>
+                      <DropdownMenuItem asChild>
+                        <a href="/settings?section=characters"><Bot /> Manage characters</a>
+                      </DropdownMenuItem>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
                   <DropdownMenuSeparator />
                   <DropdownMenuCheckboxItem
                     checked={internetEnabled}
@@ -1712,28 +1926,6 @@ export function ChatClient({
         </form>
         </div>
 
-        {contextOpen && (
-          <div id="character-context-panel">
-            <CharacterContextPanel
-              assistantName={safeAssistantName}
-              assistantTagline={safeAssistantTagline}
-              modelLabel={selectedModel}
-              activeTab={contextTab}
-              persona={persona}
-              memories={memories}
-              lore={lore}
-              branchDisabled={sessionControlsPending || conversationLoading || !activeSessionId}
-              onTabChange={setContextTab}
-              onPersonaChange={(value) => setPersona(value.slice(0, 1600))}
-              onAddMemory={addMemory}
-              onRemoveMemory={removeMemory}
-              onAddLore={addLore}
-              onRemoveLore={removeLore}
-              onBranch={() => void branchFromMessage()}
-              onClose={() => setContextOpen(false)}
-            />
-          </div>
-        )}
         </div>
 
       </div>

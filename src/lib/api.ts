@@ -94,6 +94,9 @@ export interface ChatReply {
   image_error?: string | null;
   title?: string | null;
   mode?: "chat" | "image_generate" | "image_edit";
+  character_id?: string | null;
+  character_name?: string | null;
+  memory_changed?: boolean;
 }
 
 export interface ChatImageResult {
