@@ -339,6 +339,13 @@ def _migration_character_avatars(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "characters", "avatar_updated_at", "TEXT")
 
 
+def _migration_scene_summary(conn: sqlite3.Connection) -> None:
+    # A short, continuously-updated "what's happening right now" paragraph per
+    # session (api/character_memory.py), distinct from characters' durable
+    # memory/lore notes which deliberately exclude transient scene state.
+    _add_column_if_missing(conn, "chat_sessions", "scene_summary", "TEXT")
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
@@ -351,6 +358,7 @@ _MIGRATIONS = (
     (9, _migration_chat_internet_access),
     (10, _migration_character_agents),
     (11, _migration_character_avatars),
+    (12, _migration_scene_summary),
 )
 
 
@@ -1202,7 +1210,7 @@ def get_session(session_id: str, user_id: str, fallback_model: str | None = None
         row = conn.execute(
             "SELECT s.id, s.title, s.updated_at, COALESCE(s.model, ?) AS model, "
             "COALESCE(s.workflow, 'general') AS workflow, s.pinned, s.internet_enabled, "
-            "s.character_id, c.name AS character_name, "
+            "s.character_id, c.name AS character_name, s.scene_summary, "
             "EXISTS(SELECT 1 FROM chat_messages AS lock_m WHERE lock_m.session_id = s.id) AS character_locked "
             "FROM chat_sessions AS s LEFT JOIN characters AS c ON c.id = s.character_id "
             "WHERE s.id = ? AND s.user_id = ?",
@@ -1224,6 +1232,15 @@ def update_session_model(session_id: str, user_id: str, model: str) -> bool:
         cur = conn.execute(
             "UPDATE chat_sessions SET model = ? WHERE id = ? AND user_id = ?",
             (model, session_id, user_id),
+        )
+    return cur.rowcount > 0
+
+
+def update_scene_summary(session_id: str, user_id: str, summary: str) -> bool:
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE chat_sessions SET scene_summary = ? WHERE id = ? AND user_id = ?",
+            (summary, session_id, user_id),
         )
     return cur.rowcount > 0
 
@@ -1404,12 +1421,17 @@ def branch_session(
     """
     with _connect() as conn:
         source = conn.execute(
-            "SELECT id, user_id, title, model, workflow, internet_enabled, character_id "
+            "SELECT id, user_id, title, model, workflow, internet_enabled, character_id, scene_summary "
             "FROM chat_sessions WHERE id = ? AND user_id = ?",
             (session_id, user_id),
         ).fetchone()
         if source is None:
             return None
+        # A summary reflecting the full original conversation may describe
+        # turns past a partial cut point, so only carry it forward on a full
+        # branch — a partial one regenerates its own summary within a turn or
+        # two from the copied messages that remain.
+        branch_scene_summary = source["scene_summary"] if message_index is None else None
 
         rows = conn.execute(
             "SELECT role, message, attachment, created_at FROM chat_messages WHERE session_id = ? ORDER BY id ASC",
@@ -1430,8 +1452,8 @@ def branch_session(
         )
         conn.execute(
             "INSERT INTO chat_sessions "
-            "(id, user_id, title, model, workflow, internet_enabled, character_id, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(id, user_id, title, model, workflow, internet_enabled, character_id, scene_summary, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 new_id,
                 user_id,
@@ -1440,6 +1462,7 @@ def branch_session(
                 source["workflow"] or "general",
                 source["internet_enabled"],
                 source["character_id"],
+                branch_scene_summary,
                 now,
                 now,
             ),

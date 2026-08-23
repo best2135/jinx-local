@@ -56,6 +56,7 @@ from api.chat_visuals import (
     extract_image_prompt,
     scene_generation_prompt,
 )
+from api.config import CHARACTER_HISTORY_SENT_TO_MODEL
 from api.image_intent import route_image_intent
 from api.image_models import MODEL_CHOICES
 from api.llm import (
@@ -90,6 +91,13 @@ def _require_internal_secret(secret: str | None):
     the internet."""
     if not INTERNAL_SECRET or secret != INTERNAL_SECRET:
         raise HTTPException(status_code=401, detail="missing or invalid internal secret")
+
+
+def _history_limit_for(session: dict) -> int | None:
+    """Character roleplay needs more raw continuity than plain chat — see
+    api.config.CHARACTER_HISTORY_SENT_TO_MODEL. None keeps chat_store's
+    default (HISTORY_SENT_TO_MODEL) for non-character sessions."""
+    return CHARACTER_HISTORY_SENT_TO_MODEL if session.get("character_id") else None
 
 
 class ChatImageInput(BaseModel):
@@ -906,6 +914,7 @@ async def _character_turn_inputs(
         "model": model,
         "model_warning": model_warning,
         "character_context": character_context,
+        "scene_summary": session.get("scene_summary"),
         "application_guidance": settings_store.render_system_prompt(
             settings["name"], settings["system_prompt"]
         ),
@@ -1135,9 +1144,10 @@ async def _extract_character_metadata(
     reply: str,
     chat_model: str,
     is_first_turn: bool,
+    previous_scene_summary: str | None = None,
 ) -> tuple[str | None, bool]:
     try:
-        title, memory_changed = await character_memory.extract_title_and_memory(
+        title, memory_changed, scene_summary = await character_memory.extract_title_and_memory(
             user_id=req.user_id,
             session_id=req.session_id,
             character=character,
@@ -1145,9 +1155,12 @@ async def _extract_character_metadata(
             assistant_reply=reply,
             model=chat_model,
             first_turn=is_first_turn,
+            previous_scene_summary=previous_scene_summary,
         )
         if title:
             await chat_store.update_session_metadata(req.session_id, req.user_id, title=title)
+        if scene_summary:
+            await chat_store.update_scene_summary(req.session_id, req.user_id, scene_summary)
         return title, memory_changed
     except Exception as exc:
         print(f"[api/character-memory] metadata persistence skipped: {type(exc).__name__}")
@@ -2314,7 +2327,7 @@ async def generate_chat_scene(
     session = await chat_store.get_session(req.session_id, req.user_id)
     if session is None:
         raise HTTPException(status_code=404, detail="unknown session")
-    history = await chat_store.recent_turns(req.session_id)
+    history = await chat_store.recent_turns(req.session_id, limit=_history_limit_for(session))
     if not any(str(turn.get("message") or "").strip() for turn in history):
         raise HTTPException(
             status_code=409,
@@ -2386,7 +2399,7 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
         raise HTTPException(status_code=404, detail="unknown session")
 
     history, settings = await asyncio.gather(
-        chat_store.recent_turns(req.session_id),
+        chat_store.recent_turns(req.session_id, limit=_history_limit_for(session)),
         settings_store.get_assistant_settings(),
     )
     sources, input_attachment = await _prepare_chat_attachments(req.attachments, req.user_id)
@@ -2421,6 +2434,7 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
                 evidence=turn["evidence"],
                 external_facts_unverified=turn["external_facts_unverified"],
                 image_instruction=IMAGE_TOOL_INSTRUCTIONS if req.allow_image_generation else "",
+                scene_summary=turn["scene_summary"],
             )
         except ToolRouterUnavailableError as exc:
             print(f"[api/character] tool router unavailable: {exc}")
@@ -2456,6 +2470,7 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
             reply=persisted["reply"],
             chat_model=turn["model"],
             is_first_turn=persisted["is_first_turn"],
+            previous_scene_summary=turn["scene_summary"],
         )
         return ChatResponse(
             reply=persisted["reply"],
@@ -2570,7 +2585,7 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
         raise HTTPException(status_code=404, detail="unknown session")
 
     history, settings = await asyncio.gather(
-        chat_store.recent_turns(req.session_id),
+        chat_store.recent_turns(req.session_id, limit=_history_limit_for(session)),
         settings_store.get_assistant_settings(),
     )
     sources, input_attachment = await _prepare_chat_attachments(req.attachments, req.user_id)
@@ -2720,6 +2735,7 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
                 reply=persisted["reply"],
                 chat_model=turn["model"],
                 is_first_turn=persisted["is_first_turn"],
+                previous_scene_summary=turn["scene_summary"],
             )
             done_payload = {
                 **response_payload,

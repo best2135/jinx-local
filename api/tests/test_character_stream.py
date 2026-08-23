@@ -38,6 +38,7 @@ class CharacterStreamTests(unittest.IsolatedAsyncioTestCase):
             "evidence_used": False,
             "external_facts_unverified": False,
             "tool_warnings": [],
+            "scene_summary": None,
         }
 
         def crew(**kwargs):
@@ -314,7 +315,7 @@ class CharacterStreamTests(unittest.IsolatedAsyncioTestCase):
 
         with patch(
             "api.main.character_memory.extract_title_and_memory",
-            AsyncMock(return_value=(None, False)),
+            AsyncMock(return_value=(None, False, None)),
         ) as extract:
             await main._extract_character_metadata(
                 req=request,
