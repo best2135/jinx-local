@@ -51,6 +51,7 @@ services:
       - .env.docker
     environment:
       LOCAL_LLM_URL: http://ollama:11434
+      CREWAI_DISABLE_TELEMETRY: "true"
       COMFYUI_URL: http://comfyui:8188
       COMFYUI_MODELS_DIR: /opt/ComfyUI/models
       # The API only sees this explicit mount. Browser requests contain a
