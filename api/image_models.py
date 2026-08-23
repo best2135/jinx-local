@@ -285,11 +285,11 @@ def _comfy_generate(
 def _run_job(
     job_id: str, prompt: str, model_key: str, user_id: str,
     width: int | None = None, height: int | None = None, gen_id: str | None = None, session_id: str | None = None,
-    operation: str | None = None, params_extra: dict | None = None,
+    operation: str | None = None, params_extra: dict | None = None, enhancer_kind: str = "image",
 ):
     def work():
         db.update_job(job_id, status_text="enhancing prompt…")
-        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "image", model_key)[:_MAX_PROMPT_LEN]
+        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, enhancer_kind, model_key)[:_MAX_PROMPT_LEN]
         data, params = _comfy_generate(enhanced_prompt, model_key, width, height, job_id=job_id)
         if params_extra:
             params.update(params_extra)
@@ -308,7 +308,7 @@ def _run_job(
 def start_job(
     prompt: str, user_id: str, model_key: str = DEFAULT_MODEL,
     width: int | None = None, height: int | None = None, gen_id: str | None = None, session_id: str | None = None,
-    *, operation: str | None = None, params_extra: dict | None = None,
+    *, operation: str | None = None, params_extra: dict | None = None, enhancer_kind: str = "image",
 ) -> str:
     """Returns a job_id immediately — width/height are optional per-request
     overrides (clamped to a multiple of 8 in [512, 2048] by `_workflow`),
@@ -318,13 +318,16 @@ def start_job(
     caller (chat_visuals) know the generation id up front, before the job
     finishes, without needing it echoed back through the job row. `session_id`
     links the resulting artifact back to the chat session that requested it,
-    when there is one."""
+    when there is one. `enhancer_kind` selects prompt_enhancer.py's system
+    prompt — "image_scene" for an already-authored roleplay scene description
+    that must not be embellished with invented detail, vs. the default
+    "image" for a short user idea meant to be elaborated."""
     if model_key not in MODEL_CHOICES:
         model_key = DEFAULT_MODEL
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
 
     job_id = db.create_job(user_id, "image", model_key)
-    _run_job(job_id, prompt, model_key, user_id, width, height, gen_id, session_id, operation, params_extra)
+    _run_job(job_id, prompt, model_key, user_id, width, height, gen_id, session_id, operation, params_extra, enhancer_kind)
     return job_id
 
 

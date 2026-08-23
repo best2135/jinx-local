@@ -329,6 +329,39 @@ class CharacterStreamTests(unittest.IsolatedAsyncioTestCase):
             "The lanterns glow softly.",
         )
 
+    async def test_visual_directive_render_uses_the_image_scene_enhancer_kind(self):
+        # The <image_prompt> directive is already a complete, context-accurate
+        # scene description authored by the chat model itself — it must not
+        # be run through the enhancer's generic "elaborate a short idea" path
+        # (prompt_enhancer.py's "image" kind), which invents unrelated detail.
+        request = main.ChatRequest(
+            user_id="local-user",
+            session_id="session",
+            message="Show me the room",
+            allow_image_generation=True,
+        )
+        raw_reply = "The lanterns glow softly.\n<image_prompt>a lantern-lit room</image_prompt>"
+        with (
+            patch("api.main._select_installed_image_model", AsyncMock(return_value="base")),
+            patch("api.main.chat_store.append_turn", AsyncMock()),
+            patch(
+                "api.main._render_chat_image",
+                AsyncMock(return_value=(None, None)),
+            ) as render,
+        ):
+            await main._persist_character_reply(
+                req=request,
+                history=[],
+                message=request.message,
+                raw_reply=raw_reply,
+                input_attachment=None,
+                chat_model="local-model",
+            )
+
+        render.assert_awaited_once_with(
+            "local-user", "a lantern-lit room", "base", "session", prompt_kind="image_scene"
+        )
+
     async def test_scene_generation_saves_only_an_image_assistant_turn(self):
         request = main.ChatSceneRequest(
             user_id="local-user",

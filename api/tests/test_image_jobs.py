@@ -92,6 +92,22 @@ class ImageJobTests(unittest.TestCase):
         self.assertEqual(job["error"], "comfyui exploded")
         self.assertIsNone(image_models.get_job_result_path(job_id, "local"))
 
+    @patch("api.image_models._comfy_generate")
+    def test_start_job_forwards_enhancer_kind_to_the_prompt_enhancer(self, mock_generate):
+        # Chat visuals pass enhancer_kind="image_scene" for an already-authored
+        # roleplay scene description; the plain /image endpoint's default
+        # "image" kind must keep going through unchanged.
+        mock_generate.return_value = (b"fake-png", {"seed": 4})
+        captured_kinds = []
+        with patch(
+            "api.prompt_enhancer.enhance_prompt",
+            side_effect=lambda prompt, kind, model_key=None: captured_kinds.append(kind) or prompt,
+        ):
+            job_id = image_models.start_job("a cat", "local", "juggernaut", enhancer_kind="image_scene")
+            self._wait_for_terminal(job_id)
+
+        self.assertEqual(captured_kinds, ["image_scene"])
+
     def test_start_job_falls_back_to_default_model_for_unknown_key(self):
         with patch("api.image_models._comfy_generate", return_value=(b"x", {})) as mock_generate:
             job_id = image_models.start_job("a cat", "local", "not-a-real-model")
