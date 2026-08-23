@@ -106,6 +106,7 @@ class CharacterCrewBoundaryTests(unittest.TestCase):
         self.assertEqual(len(created["crews"]), 1)
         agent = created["agents"][0].kwargs
         crew = created["crews"][0].kwargs
+        llm = created["llms"][0].kwargs
         self.assertFalse(agent["allow_delegation"])
         self.assertFalse(agent["reasoning"])
         self.assertFalse(agent["memory"])
@@ -116,6 +117,9 @@ class CharacterCrewBoundaryTests(unittest.TestCase):
         self.assertFalse(crew["cache"])
         self.assertFalse(crew["share_crew"])
         self.assertFalse(crew["tracing"])
+        self.assertEqual(
+            llm["max_tokens"], character_runtime._MAX_CHARACTER_OUTPUT_TOKENS
+        )
         self.assertEqual("".join(chunks), reply)
         self.assertNotIn("Character context", "".join(chunks))
 
@@ -143,6 +147,8 @@ class CharacterCrewBoundaryTests(unittest.TestCase):
 
     def test_telemetry_is_disabled_before_lazy_import(self):
         self.assertEqual(os.environ.get("CREWAI_DISABLE_TELEMETRY"), "true")
+        self.assertEqual(os.environ.get("CREWAI_TRACING_ENABLED"), "false")
+        self.assertEqual(os.environ.get("CREWAI_TESTING"), "true")
 
     def test_compiled_profile_workflow_and_evidence_context_is_bounded(self):
         compiled = character_runtime.compile_turn_context(

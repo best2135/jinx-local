@@ -10,9 +10,15 @@ from typing import Any
 
 from api.llm import stream_local_messages
 
-# CrewAI must see this before its telemetry modules are imported. Compose and
-# the API Dockerfile set it too; this protects direct/local process launches.
-os.environ.setdefault("CREWAI_DISABLE_TELEMETRY", "true")
+# CrewAI must see these before any of its listeners are imported. The testing
+# flag is narrowly used by CrewAI 1.15.17 to suppress its interactive first-run
+# tracing consent flow; without it, an API launched from a terminal can pause a
+# worker for 20 seconds waiting for hidden stdin even when tracing=False.
+os.environ["CREWAI_DISABLE_TELEMETRY"] = "true"
+os.environ["CREWAI_TRACING_ENABLED"] = "false"
+os.environ["CREWAI_TESTING"] = "true"
+
+_MAX_CHARACTER_OUTPUT_TOKENS = 512
 
 
 class CrewAIUnavailableError(RuntimeError):
@@ -157,7 +163,7 @@ def run_character_crew(
         model=model,
         provider="ollama",
         temperature=0.8,
-        max_tokens=-1,
+        max_tokens=_MAX_CHARACTER_OUTPUT_TOKENS,
         stream=True,
     )
     backstory = character["backstory"] or f"You are {character['name']}."

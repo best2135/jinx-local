@@ -313,6 +313,7 @@ export function ChatClient({
   const revealTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const revealWaitersRef = useRef<Array<() => void>>([]);
   const autoFollowRef = useRef(true);
+  const sendInFlightRef = useRef(false);
 
   function stopRevealTimer() {
     if (revealTimerRef.current) clearInterval(revealTimerRef.current);
@@ -1137,10 +1138,15 @@ export function ChatClient({
       deletingSessionId !== null ||
       conversationLoading ||
       characterUpdatePending ||
-      modelUpdateInFlightRef.current
+      modelUpdateInFlightRef.current ||
+      sendInFlightRef.current
     )
       return;
 
+    // React state updates on the next render. This ref closes the small window
+    // where two rapid submit events could both observe pending=false and start
+    // competing local model generations.
+    sendInFlightRef.current = true;
     setError(null);
     autoFollowRef.current = true;
     setPending(true);
@@ -1318,6 +1324,7 @@ export function ChatClient({
       resetStreamingReply();
       setError(err instanceof Error ? err.message : "something broke, try again in a sec");
     } finally {
+      sendInFlightRef.current = false;
       setPending(false);
       setActivityStatus(null);
     }
