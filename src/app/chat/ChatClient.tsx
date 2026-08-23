@@ -1680,14 +1680,14 @@ export function ChatClient({
 
           {messages.map((m, index) => (
             <ViewTransition key={m.id} enter="fade-in" default="none">
-              <div className={m.role === "user" ? "group flex justify-end" : "group flex items-start gap-2.5"}>
+              <div className={m.role === "user" ? "group flex justify-end" : "group flex items-start gap-3"}>
                 {m.role === "assistant" && (
                   selectedCharacterId ? (
                     <CharacterAvatar
                       characterId={selectedCharacterId}
                       name={activeAssistantName}
                       updatedAt={selectedCharacter?.avatar_updated_at}
-                      className="mt-0.5 size-8"
+                      className="mt-0.5 size-12"
                     />
                   ) : (
                     <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
@@ -1763,13 +1763,13 @@ export function ChatClient({
           ))}
 
           {pending && (
-            <div className="flex items-start gap-2.5">
+            <div className="flex items-start gap-3">
               {selectedCharacterId ? (
                 <CharacterAvatar
                   characterId={selectedCharacterId}
                   name={activeAssistantName}
                   updatedAt={selectedCharacter?.avatar_updated_at}
-                  className="size-8"
+                  className="size-12"
                 />
               ) : (
                 <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
@@ -1840,7 +1840,7 @@ export function ChatClient({
                     characterId={selectedCharacterId}
                     name={activeAssistantName}
                     updatedAt={selectedCharacter?.avatar_updated_at}
-                    className="size-4"
+                    className="size-5"
                   />
                   {selectedCharacterName ?? "Archived character"}
                   {characterLocked && <span className="font-mono text-[10px] text-muted-foreground">locked</span>}
