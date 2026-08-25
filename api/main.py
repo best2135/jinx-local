@@ -61,7 +61,6 @@ from api.chat_visuals import (
 from api.config import CHARACTER_HISTORY_SENT_TO_MODEL
 from api.image_intent import route_image_intent
 from api.image_models import MODEL_CHOICES
-from api.video_intent import route_video_intent
 from api.llm import (
     ToolRouterUnavailableError,
     _call_local,
@@ -72,6 +71,7 @@ from api.llm import (
     stream_local,
 )
 from api.providers import comfyui
+from api.video_intent import route_video_intent
 
 PAIRING_CODE_TTL_SECONDS = 300
 

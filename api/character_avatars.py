@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 
@@ -88,7 +88,7 @@ def save_avatar(
     try:
         avatar.save(temporary, format="WEBP", quality=88, method=4)
         temporary.replace(destination)
-        version = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        version = datetime.now(UTC).isoformat(timespec="microseconds")
         updated = db.set_character_avatar_updated_at(character_id, user_id, version)
         if updated is None:
             destination.unlink(missing_ok=True)
