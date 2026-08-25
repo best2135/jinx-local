@@ -52,6 +52,8 @@ async def update_session_metadata(
     workflow: str | None = None,
     internet_enabled: bool | None = None,
     update_internet: bool = False,
+    temperature: float | None = None,
+    max_output_tokens: int | None = None,
 ) -> bool:
     return await asyncio.to_thread(
         db.update_session_metadata,
@@ -62,6 +64,8 @@ async def update_session_metadata(
         workflow=workflow,
         internet_enabled=internet_enabled,
         update_internet=update_internet,
+        temperature=temperature,
+        max_output_tokens=max_output_tokens,
     )
 
 

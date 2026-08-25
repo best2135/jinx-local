@@ -236,10 +236,8 @@ class CharacterPersistenceTests(unittest.TestCase):
         notes = db.list_character_notes(character["id"], "local-user")
         self.assertIsNone(notes[0]["source_session_id"])
 
-        # Hard deletion is intentionally not exposed in v1, but the schema is
-        # ready for an eventual delete path and cannot leave orphaned notes.
+        self.assertTrue(db.delete_character(character["id"], "local-user"))
         with db._connect() as conn:
-            conn.execute("DELETE FROM characters WHERE id = ?", (character["id"],))
             remaining = conn.execute(
                 "SELECT COUNT(*) FROM character_notes WHERE id = ?", (note["id"],)
             ).fetchone()[0]
@@ -286,7 +284,7 @@ class CharacterPersistenceTests(unittest.TestCase):
         self.assertIn("scene_summary", columns)
         self.assertIn("visual_reference_json", columns)
         self.assertIn("avatar_updated_at", character_columns)
-        self.assertEqual(versions, list(range(1, 14)))
+        self.assertEqual(versions, list(range(1, len(db._MIGRATIONS) + 1)))
         self.assertEqual(
             db.get_session("legacy-session", "local-user")["title"], "Legacy"
         )

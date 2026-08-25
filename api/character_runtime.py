@@ -160,6 +160,9 @@ def run_character_crew(
     external_facts_unverified: bool,
     image_instruction: str,
     scene_summary: str | None = None,
+    temperature: float = 0.8,
+    max_output_tokens: int = _MAX_CHARACTER_OUTPUT_TOKENS,
+    response_length_instruction: str = "",
     on_token: Callable[[str], None] | None = None,
 ) -> str:
     """Run exactly one local Agent, one Task, and one sequential Crew."""
@@ -167,8 +170,12 @@ def run_character_crew(
     llm = JinxOllamaLLM(
         model=model,
         provider="ollama",
-        temperature=0.8,
-        max_tokens=_MAX_CHARACTER_OUTPUT_TOKENS,
+        temperature=temperature,
+        max_tokens=(
+            _MAX_CHARACTER_OUTPUT_TOKENS
+            if max_output_tokens == -1
+            else max_output_tokens
+        ),
         stream=True,
     )
     backstory = character["backstory"] or f"You are {character['name']}."
@@ -202,6 +209,7 @@ def run_character_crew(
             f"Turn context:\n{turn_context}\n\n"
             f"Recent conversation:\n{_history_text(history)}\n\n"
             f"Latest user message:\n{latest_message}\n\n"
+            f"{response_length_instruction}\n\n"
             f"{image_instruction}"
         ),
         expected_output="Only the character's polished final response to the user, with no analysis or agent labels.",

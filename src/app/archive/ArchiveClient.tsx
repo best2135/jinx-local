@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Download, Ellipsis, Images, Loader2, Pencil, RotateCcw, ScanLine, Trash2, Video, WandSparkles, X } from "lucide-react";
+import { Download, Ellipsis, Images, Loader2, MessageSquareText, Pencil, RotateCcw, ScanLine, Trash2, Video, WandSparkles, X } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useGeneration } from "@/components/GenerationProvider";
@@ -68,6 +68,7 @@ export function ArchiveClient() {
   const [generations, setGenerations] = useState<GenerationInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState<GenerationInfo | null>(null);
+  const [showPrompt, setShowPrompt] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<GenerationInfo | null>(null);
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
@@ -287,7 +288,10 @@ export function ArchiveClient() {
             >
               <button
                 type="button"
-                onClick={() => setActive(g)}
+                onClick={() => {
+                  setActive(g);
+                  setShowPrompt(false);
+                }}
                 aria-haspopup="dialog"
                 className="flex flex-1 flex-col overflow-hidden text-left"
               >
@@ -409,6 +413,11 @@ export function ArchiveClient() {
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="min-w-52">
+                          <DropdownMenuItem onSelect={() => setShowPrompt((prev) => !prev)}>
+                            <MessageSquareText />
+                            {showPrompt ? "Hide prompt" : "View prompt"}
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
                           <DropdownMenuItem
                             disabled={operationPendingKey !== null}
                             onSelect={() => void runOperation("upscale_image", active)}
@@ -443,17 +452,23 @@ export function ArchiveClient() {
                       </DropdownMenu>
                     </>
                   ) : (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setDeleteTarget(active)}
-                      disabled={deletingId === active.id}
-                      className="text-destructive"
-                    >
-                      <Trash2 />
-                      {deletingId === active.id ? "Deleting…" : "Delete"}
-                    </Button>
+                    <>
+                      <Button type="button" variant="outline" size="sm" onClick={() => setShowPrompt((prev) => !prev)}>
+                        <MessageSquareText />
+                        {showPrompt ? "Hide prompt" : "View prompt"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setDeleteTarget(active)}
+                        disabled={deletingId === active.id}
+                        className="text-destructive"
+                      >
+                        <Trash2 />
+                        {deletingId === active.id ? "Deleting…" : "Delete"}
+                      </Button>
+                    </>
                   )}
                 </div>
               </div>
@@ -477,7 +492,7 @@ export function ArchiveClient() {
                 )}
               </div>
               <div className="flex flex-col gap-1 px-5 py-3.5">
-                <p className="text-pretty break-words text-[15px]">{active.prompt}</p>
+                {showPrompt && <p className="text-pretty break-words text-[15px]">{active.prompt}</p>}
                 <span className="font-mono text-xs text-muted-foreground">
                   {active.model} · {formatDate(active.created_at)}
                   {operationLabel(active) && ` · ${operationLabel(active)}`}

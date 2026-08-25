@@ -13,7 +13,7 @@ import re
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
-from api import db, settings_store
+from api import character_avatars, db, image_loras, image_models, settings_store
 
 IMPORT_SOURCE_BROWSER_CONTEXT_V1 = "browser_context_v1"
 MAX_NOTES_PER_TYPE = 24
@@ -82,6 +82,10 @@ def normalize_character_fields(values: dict[str, Any], *, partial: bool = False)
         normalized["allowed_mcp_urls"] = normalize_allowed_mcp_urls(
             values.get("allowed_mcp_urls", [])
         )
+    if not partial or "lora_defaults" in values:
+        normalized["lora_defaults"] = image_loras.normalize_character_defaults(
+            values.get("lora_defaults", {}), image_models.MODEL_CHOICES
+        )
     return normalized
 
 
@@ -123,6 +127,7 @@ async def get_character(character_id: str, user_id: str) -> dict | None:
 
 async def update_character(character_id: str, user_id: str, values: dict[str, Any]) -> dict | None:
     fields = normalize_character_fields(values, partial=True)
+    lora_defaults = fields.pop("lora_defaults", None)
     if "allowed_mcp_urls" in fields:
         fields["allowed_mcp_urls_json"] = json.dumps(
             fields.pop("allowed_mcp_urls"), separators=(",", ":")
@@ -130,7 +135,20 @@ async def update_character(character_id: str, user_id: str, values: dict[str, An
     for field in ("allow_web_search", "allow_web_fetch"):
         if field in fields:
             fields[field] = 1 if fields[field] else 0
-    return await asyncio.to_thread(db.update_character, character_id, user_id, fields)
+    character = await asyncio.to_thread(db.update_character, character_id, user_id, fields)
+    if character is None:
+        return None
+    if lora_defaults is not None:
+        updated = await asyncio.to_thread(
+            db.replace_character_lora_defaults,
+            character_id,
+            user_id,
+            lora_defaults,
+        )
+        if not updated:
+            return None
+        character = await asyncio.to_thread(db.get_character, character_id, user_id)
+    return character
 
 
 async def set_archived(character_id: str, user_id: str, archived: bool) -> dict | None:
@@ -138,6 +156,16 @@ async def set_archived(character_id: str, user_id: str, archived: bool) -> dict 
     if character and archived and await settings_store.get_default_character_id() == character_id:
         await settings_store.set_default_character_id(None)
     return character
+
+
+async def delete_character(character_id: str, user_id: str) -> bool:
+    deleted = await asyncio.to_thread(db.delete_character, character_id, user_id)
+    if not deleted:
+        return False
+    await asyncio.to_thread(character_avatars.delete_avatar_file, character_id)
+    if await settings_store.get_default_character_id() == character_id:
+        await settings_store.set_default_character_id(None)
+    return True
 
 
 async def list_notes(character_id: str, user_id: str) -> list[dict] | None:

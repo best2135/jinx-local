@@ -98,19 +98,32 @@ function CharacterAvatar({
   name,
   updatedAt,
   className,
+  onView,
 }: {
   characterId: string;
   name: string;
   updatedAt?: string | null;
   className?: string;
+  onView?: () => void;
 }) {
-  return (
+  const avatar = (
     <Avatar className={className}>
       {updatedAt !== null && (
         <AvatarImage src={characterAvatarUrl(characterId, updatedAt)} alt={`${name} profile picture`} />
       )}
       <AvatarFallback>{name.trim().slice(0, 1).toUpperCase() || <Bot className="size-3.5" />}</AvatarFallback>
     </Avatar>
+  );
+  if (!onView || !updatedAt) return avatar;
+  return (
+    <button
+      type="button"
+      onClick={onView}
+      aria-label={`View ${name}’s profile picture`}
+      className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+    >
+      {avatar}
+    </button>
   );
 }
 
@@ -172,7 +185,7 @@ function parseImageAttachment(value: unknown): InlineImageAttachment | undefined
   if (!value || typeof value !== "object") return undefined;
   const candidate = value as Partial<InlineImageAttachment>;
   if (
-    candidate.kind !== "image" ||
+    (candidate.kind !== "image" && candidate.kind !== "video") ||
     typeof candidate.generation_id !== "string" ||
     !candidate.generation_id ||
     typeof candidate.prompt !== "string" ||
@@ -181,7 +194,7 @@ function parseImageAttachment(value: unknown): InlineImageAttachment | undefined
     return undefined;
   }
   return {
-    kind: "image",
+    kind: candidate.kind,
     generation_id: candidate.generation_id,
     prompt: candidate.prompt,
     model: candidate.model,
@@ -308,6 +321,7 @@ export function ChatClient({
   const [imageMode, setImageMode] = useState<ImageMode>("auto");
   const [composerImages, setComposerImages] = useState<ComposerImage[]>([]);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [viewedAvatar, setViewedAvatar] = useState<{ characterId: string; name: string; updatedAt: string } | null>(null);
   const [libraryImages, setLibraryImages] = useState<ArchiveImage[]>([]);
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [libraryError, setLibraryError] = useState<string | null>(null);
@@ -488,6 +502,11 @@ export function ChatClient({
       cancelled = true;
     };
   }, []);
+
+  function openAvatarView(characterId: string, name: string, updatedAt?: string | null) {
+    if (!updatedAt) return;
+    setViewedAvatar({ characterId, name, updatedAt });
+  }
 
   function nextId() {
     idRef.current += 1;
@@ -1298,8 +1317,15 @@ export function ChatClient({
         attachment:
           data.image && typeof data.image === "object"
             ? parseImageAttachment({ kind: "image", ...(data.image as Record<string, unknown>) })
+            : data.video && typeof data.video === "object"
+              ? parseImageAttachment({ kind: "video", ...(data.video as Record<string, unknown>) })
             : undefined,
-        imageError: typeof data.image_error === "string" ? data.image_error : undefined,
+        imageError:
+          typeof data.image_error === "string"
+            ? data.image_error
+            : typeof data.video_error === "string"
+              ? data.video_error
+              : undefined,
       };
       const responseModel = typeof data.model === "string" && data.model ? data.model : null;
       const responseTitle = typeof data.title === "string" && data.title ? data.title : null;
@@ -1671,6 +1697,7 @@ export function ChatClient({
                   name={activeAssistantName}
                   updatedAt={selectedCharacter?.avatar_updated_at}
                   className="size-16"
+                  onView={() => openAvatarView(selectedCharacterId, activeAssistantName, selectedCharacter?.avatar_updated_at)}
                 />
               ) : (
                 <span className="grid h-16 w-16 place-items-center rounded-3xl bg-primary text-primary-foreground shadow-[0_10px_30px_oklch(0%_0_0_/_0.12)]">
@@ -1691,6 +1718,7 @@ export function ChatClient({
                       name={activeAssistantName}
                       updatedAt={selectedCharacter?.avatar_updated_at}
                       className="mt-0.5 size-12"
+                      onView={() => openAvatarView(selectedCharacterId, activeAssistantName, selectedCharacter?.avatar_updated_at)}
                     />
                   ) : (
                     <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
@@ -1736,7 +1764,7 @@ export function ChatClient({
                   )}
                   {m.attachment && (
                     <Artifact
-                      kind="image"
+                      kind={m.attachment.kind}
                       src={
                         m.attachment.image_base64
                           ? `data:image/png;base64,${m.attachment.image_base64}`
@@ -1776,6 +1804,7 @@ export function ChatClient({
                   name={activeAssistantName}
                   updatedAt={selectedCharacter?.avatar_updated_at}
                   className="size-12"
+                  onView={() => openAvatarView(selectedCharacterId, activeAssistantName, selectedCharacter?.avatar_updated_at)}
                 />
               ) : (
                 <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted text-foreground">
@@ -2095,6 +2124,23 @@ export function ChatClient({
       </div>
 
       {isDesktopRail && railSlot ? createPortal(sessionsPanel, railSlot) : null}
+
+      <Dialog open={viewedAvatar !== null} onOpenChange={(open) => !open && setViewedAvatar(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{viewedAvatar?.name ?? "Profile picture"}</DialogTitle>
+            <DialogDescription className="sr-only">Full-size profile picture.</DialogDescription>
+          </DialogHeader>
+          {viewedAvatar && (
+            // eslint-disable-next-line @next/next/no-img-element -- full-size local avatar preview
+            <img
+              src={characterAvatarUrl(viewedAvatar.characterId, viewedAvatar.updatedAt)}
+              alt={`${viewedAvatar.name} profile picture`}
+              className="aspect-square w-full rounded-lg object-cover"
+            />
+          )}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={libraryOpen} onOpenChange={setLibraryOpen}>
         <DialogContent className="max-h-[min(38rem,calc(100dvh-3rem))] max-w-2xl overflow-y-auto">

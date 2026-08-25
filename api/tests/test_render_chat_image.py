@@ -79,6 +79,12 @@ class RenderChatImageReferenceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.mode, "text-to-image")
         self.assertEqual(attachment.mode, "text-to-image")
+        # A reference was resolved (portrait bytes exist), but flux can't use
+        # it — the reported status must say so, not claim "using_character_portrait"
+        # when the render is actually falling back to plain text-to-image.
+        self.assertEqual(response.reference_status, "model_unsupported")
+        self.assertEqual(attachment.reference_status, "model_unsupported")
+        self.assertEqual(response.reference_message, main.visual_reference.STATUS_MESSAGES["model_unsupported"])
 
     async def test_direct_generate_replaces_a_previous_reference_on_success(self):
         # "Normal image generation" (an explicit in-chat request) never

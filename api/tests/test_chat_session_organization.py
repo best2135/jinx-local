@@ -163,6 +163,29 @@ class ChatSessionOrganizationTests(unittest.TestCase):
         self.assertIsNotNone(branch)
         self.assertFalse(branch["pinned"])
 
+    def test_generation_controls_are_validated_persisted_and_inherited(self):
+        source_id = self.create_chat(title="Tuned chat", message="First turn")
+
+        self.assertTrue(
+            db.update_session_metadata(
+                source_id,
+                "local-user",
+                temperature=1.2,
+                max_output_tokens=800,
+            )
+        )
+        source = db.get_session(source_id, "local-user", "fallback")
+        self.assertEqual(source["temperature"], 1.2)
+        self.assertEqual(source["max_output_tokens"], 800)
+        with self.assertRaises(ValueError):
+            db.update_session_metadata(source_id, "local-user", temperature=2.1)
+        with self.assertRaises(ValueError):
+            db.update_session_metadata(source_id, "local-user", max_output_tokens=32)
+
+        branch = db.branch_session(source_id, "local-user", "test-model")
+        self.assertEqual(branch["temperature"], 1.2)
+        self.assertEqual(branch["max_output_tokens"], 800)
+
     def test_internet_access_inherits_until_chat_override_is_saved(self):
         session_id = self.create_chat()
 

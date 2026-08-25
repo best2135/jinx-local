@@ -51,7 +51,16 @@ class CharacterCrewBoundaryTests(unittest.TestCase):
         process = SimpleNamespace(sequential="sequential")
         return (FakeAgent, FakeCrew, process, FakeTask, FakeLLM), created
 
-    def _run(self, character=None, on_token=None, unverified=False, scene_summary=None):
+    def _run(
+        self,
+        character=None,
+        on_token=None,
+        unverified=False,
+        scene_summary=None,
+        temperature=0.8,
+        max_output_tokens=-1,
+        response_length_instruction="",
+    ):
         return character_runtime.run_character_crew(
             character=character or _character(),
             history=[],
@@ -64,6 +73,9 @@ class CharacterCrewBoundaryTests(unittest.TestCase):
             external_facts_unverified=unverified,
             image_instruction="",
             scene_summary=scene_summary,
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+            response_length_instruction=response_length_instruction,
             on_token=on_token,
         )
 
@@ -123,6 +135,23 @@ class CharacterCrewBoundaryTests(unittest.TestCase):
         )
         self.assertEqual("".join(chunks), reply)
         self.assertNotIn("Character context", "".join(chunks))
+
+    def test_character_llm_receives_per_chat_generation_controls(self):
+        fakes, created = self._fakes()
+        with patch("api.character_runtime._runtime_types", return_value=fakes):
+            self._run(temperature=1.2, max_output_tokens=800)
+
+        llm = created["llms"][0].kwargs
+        self.assertEqual(llm["temperature"], 1.2)
+        self.assertEqual(llm["max_tokens"], 800)
+
+    def test_character_task_is_told_to_finish_before_the_hard_limit(self):
+        fakes, created = self._fakes()
+        instruction = "Keep this concise and conclude naturally before the output limit."
+        with patch("api.character_runtime._runtime_types", return_value=fakes):
+            self._run(response_length_instruction=instruction)
+
+        self.assertIn(instruction, created["tasks"][0].kwargs["description"])
 
     def test_unverified_external_request_gets_deterministic_notice(self):
         fakes, _ = self._fakes()

@@ -105,3 +105,8 @@ def delete_avatar(character_id: str, user_id: str) -> dict | None:
         raise ValueError("restore this character before changing its profile picture")
     _avatar_path(character_id).unlink(missing_ok=True)
     return db.set_character_avatar_updated_at(character_id, user_id, None)
+
+
+def delete_avatar_file(character_id: str) -> None:
+    """Remove avatar bytes after an owner-scoped character deletion."""
+    _avatar_path(character_id).unlink(missing_ok=True)

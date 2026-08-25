@@ -283,8 +283,41 @@ class CharacterStreamTests(unittest.IsolatedAsyncioTestCase):
         direct.assert_awaited_once()
         character_inputs.assert_not_awaited()
         crew.assert_not_called()
-        self.assertTrue(events[0]["done"])
-        self.assertEqual(events[0]["mode"], "image_generate")
+        self.assertEqual(events[0]["status"], "Generating image…")
+        self.assertTrue(events[1]["done"])
+        self.assertEqual(events[1]["mode"], "image_generate")
+
+    async def test_direct_video_request_has_generation_status_and_bypasses_character_crew(self):
+        request = main.ChatRequest(
+            user_id="local-user",
+            session_id="session",
+            message="create a moonlit video",
+            image_mode="video_generate",
+        )
+        direct_result = main.ChatResponse(
+            reply="I created that video.",
+            backend="local:video:wan22",
+            model="local-model",
+            mode="video_generate",
+        )
+        with (
+            patch("api.main._require_internal_secret"),
+            patch("api.main.chat_store.get_session", AsyncMock(return_value={"id": "session", "character_id": "character"})),
+            patch("api.main.chat_store.recent_turns", AsyncMock(return_value=[])),
+            patch("api.main.settings_store.get_assistant_settings", AsyncMock(return_value={})),
+            patch("api.main._prepare_chat_attachments", AsyncMock(return_value=([], None))),
+            patch("api.main.route_video_intent", return_value=SimpleNamespace(generate=True)),
+            patch("api.main._handle_direct_video_chat", AsyncMock(return_value=direct_result)) as direct,
+            patch("api.main._character_turn_inputs", AsyncMock()) as character_inputs,
+        ):
+            response = await main.chat_stream(request, None)
+            events = [_event(chunk) async for chunk in response.body_iterator]
+
+        direct.assert_awaited_once()
+        character_inputs.assert_not_awaited()
+        self.assertEqual(events[0]["status"], "Generating video…")
+        self.assertTrue(events[1]["done"])
+        self.assertEqual(events[1]["mode"], "video_generate")
 
     async def test_visual_directive_is_stripped_before_memory_extraction(self):
         request = main.ChatRequest(
