@@ -10,10 +10,11 @@ export async function POST(request: Request) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
 
-  const { prompt, model, width, height, enhance, loras } = await request.json();
+  const { prompt, model, width, height, enhance, loras, negativePrompt, negative_prompt } = await request.json();
   if (typeof prompt !== "string" || !prompt.trim()) {
     return NextResponse.json({ error: "empty prompt" }, { status: 400 });
   }
+  const resolvedNegative = typeof negativePrompt === "string" ? negativePrompt : typeof negative_prompt === "string" ? negative_prompt : undefined;
   if (
     loras !== undefined &&
     (!Array.isArray(loras) ||
@@ -50,8 +51,10 @@ export async function POST(request: Request) {
       typeof height === "number" ? height : undefined,
       typeof enhance === "boolean" ? enhance : true,
       Array.isArray(loras) ? (loras as LoraSelection[]) : [],
+      resolvedNegative,
     );
     return NextResponse.json(job);
+
   } catch (err) {
     return backendErrorResponse(err, "image backend unreachable, try again in a sec");
   }

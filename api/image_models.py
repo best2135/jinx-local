@@ -105,6 +105,7 @@ def _build_positive_conditioning(
 def _workflow(
     prompt: str, seed: int, model_key: str, width: int | None = None, height: int | None = None,
     lora_stack: tuple[image_loras.ResolvedLora, ...] = (),
+    negative_prompt: str | None = None,
 ) -> tuple[dict, dict]:
     """Returns (graph, params) — `params` is the parameter snapshot captured
     into `generations.params_json` (see ORCHESTRATION_PLAN.md §6), built
@@ -113,7 +114,11 @@ def _workflow(
     profile = MODEL_CHOICES[model_key]
     width = _clamp_dim(width) if width else profile.get("width", 1024)
     height = _clamp_dim(height) if height else profile.get("height", 1024)
-    negative_prompt = profile.get("negative_prompt", _NEGATIVE_PROMPT)
+    resolved_negative = (
+        negative_prompt.strip()[:_MAX_PROMPT_LEN]
+        if negative_prompt and negative_prompt.strip()
+        else profile.get("negative_prompt", _NEGATIVE_PROMPT)
+    )
 
     if profile["type"] == "flux":
         model_ref, clip_ref = ["1", 0], ["2", 0]
@@ -162,7 +167,7 @@ def _workflow(
         })
         params = {
             "seed": seed, "width": width, "height": height, "steps": 20, "cfg": 1,
-            "negative_prompt": negative_prompt,
+            "negative_prompt": resolved_negative,
             "lora_plan": image_loras.plan_provenance(lora_stack),
         }
         return graph, params
@@ -198,17 +203,18 @@ def _workflow(
     pos_ref = _build_positive_conditioning(graph, clip_ref, prompt, lora_stack, base_node_id="6", start_extra_id=30)
     graph["3"]["inputs"]["positive"] = pos_ref
     graph.update({
-        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": negative_prompt, "clip": clip_ref}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": resolved_negative, "clip": clip_ref}},
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
         "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "jinxweb", "images": ["8", 0]}},
     })
     params = {
         "seed": seed, "width": width, "height": height,
         "steps": profile.get("steps", 30), "cfg": profile.get("cfg", 4),
-        "negative_prompt": negative_prompt,
+        "negative_prompt": resolved_negative,
         "lora_plan": image_loras.plan_provenance(lora_stack),
     }
     return graph, params
+
 
 
 
@@ -235,7 +241,9 @@ def _png_dimensions(data: bytes) -> tuple[int, int] | None:
     return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
 
 
-def _upscale_workflow(prompt: str, seed: int, model_key: str, image_name: str) -> tuple[dict, dict]:
+def _upscale_workflow(
+    prompt: str, seed: int, model_key: str, image_name: str, negative_prompt: str | None = None,
+) -> tuple[dict, dict]:
     """LoadImage -> ImageScaleBy -> VAEEncode -> KSampler(low denoise) ->
     VAEDecode -> SaveImage — the standard ComfyUI "hires fix"-style img2img
     upscale: scale up, then a low-denoise sampling pass adds detail without
@@ -245,7 +253,11 @@ def _upscale_workflow(prompt: str, seed: int, model_key: str, image_name: str) -
     sdxl-type checkpoints are supported — see start_upscale_job's guard;
     flux's separate UNETLoader/DualCLIPLoader chain doesn't fit this graph."""
     profile = MODEL_CHOICES[model_key]
-    negative_prompt = profile.get("negative_prompt", _NEGATIVE_PROMPT)
+    resolved_negative = (
+        negative_prompt.strip()[:_MAX_PROMPT_LEN]
+        if negative_prompt and negative_prompt.strip()
+        else profile.get("negative_prompt", _NEGATIVE_PROMPT)
+    )
     graph = {
         "1": {"class_type": "LoadImage", "inputs": {"image": image_name}},
         "2": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": profile["ckpt_name"]}},
@@ -255,7 +267,7 @@ def _upscale_workflow(prompt: str, seed: int, model_key: str, image_name: str) -
         },
         "4": {"class_type": "VAEEncode", "inputs": {"pixels": ["3", 0], "vae": ["2", 2]}},
         "5": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["2", 1]}},
-        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": negative_prompt, "clip": ["2", 1]}},
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": resolved_negative, "clip": ["2", 1]}},
         "7": {
             "class_type": "KSampler",
             "inputs": {
@@ -272,7 +284,7 @@ def _upscale_workflow(prompt: str, seed: int, model_key: str, image_name: str) -
     params = {
         "seed": seed, "scale_by": _UPSCALE_SCALE_BY, "denoise": _UPSCALE_DENOISE,
         "steps": profile.get("steps", 30), "cfg": profile.get("cfg", 4),
-        "negative_prompt": negative_prompt,
+        "negative_prompt": resolved_negative,
     }
     return graph, params
 
@@ -280,6 +292,7 @@ def _upscale_workflow(prompt: str, seed: int, model_key: str, image_name: str) -
 def _edit_workflow(
     prompt: str, seed: int, model_key: str, image_name: str, denoise: float | None = None,
     lora_stack: tuple[image_loras.ResolvedLora, ...] = (),
+    negative_prompt: str | None = None,
 ) -> tuple[dict, dict]:
     """LoadImage -> VAEEncode -> KSampler -> VAEDecode for image editing.
 
@@ -294,7 +307,11 @@ def _edit_workflow(
     changing the job contract.
     """
     profile = MODEL_CHOICES[model_key]
-    negative_prompt = profile.get("negative_prompt", _NEGATIVE_PROMPT)
+    resolved_negative = (
+        negative_prompt.strip()[:_MAX_PROMPT_LEN]
+        if negative_prompt and negative_prompt.strip()
+        else profile.get("negative_prompt", _NEGATIVE_PROMPT)
+    )
     denoise = _EDIT_DENOISE if denoise is None else denoise
     model_ref, clip_ref = ["2", 0], ["2", 1]
     graph = {
@@ -302,7 +319,7 @@ def _edit_workflow(
         "2": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": profile["ckpt_name"]}},
         "3": {"class_type": "VAEEncode", "inputs": {"pixels": ["1", 0], "vae": ["2", 2]}},
         "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": clip_ref}},
-        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": negative_prompt, "clip": clip_ref}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": resolved_negative, "clip": clip_ref}},
         "6": {
             "class_type": "KSampler",
             "inputs": {
@@ -335,14 +352,13 @@ def _edit_workflow(
     graph["6"]["inputs"]["positive"] = pos_ref
     graph["5"]["inputs"]["clip"] = clip_ref
     params = {
-
         "mode": "image-to-image",
         "seed": seed,
         "source_dimensions": "preserved",
         "denoise": denoise,
         "steps": profile.get("steps", 30),
         "cfg": profile.get("cfg", 4),
-        "negative_prompt": negative_prompt,
+        "negative_prompt": resolved_negative,
         "lora_plan": image_loras.plan_provenance(lora_stack),
     }
     return graph, params
@@ -362,6 +378,7 @@ def _cancel_prompt(prompt_id: str) -> None:
 def _comfy_generate(
     prompt: str, model_key: str, width: int | None = None, height: int | None = None, job_id: str | None = None,
     lora_stack: tuple[image_loras.ResolvedLora, ...] = (),
+    negative_prompt: str | None = None,
 ) -> tuple[bytes, dict]:
     """Blocking. Queues a prompt on local ComfyUI and waits for the PNG,
     returning it alongside the parameter snapshot `_workflow` resolved for
@@ -370,7 +387,7 @@ def _comfy_generate(
     wait — same cooperative-cancellation shape as video_models.py's
     _comfy_generate_video."""
     seed = random.randint(0, 2**32 - 1)
-    graph, params = _workflow(prompt, seed, model_key, width, height, lora_stack)
+    graph, params = _workflow(prompt, seed, model_key, width, height, lora_stack, negative_prompt)
 
     prompt_id = _comfy.submit_workflow(graph)
 
@@ -393,6 +410,7 @@ def _run_job(
     operation: str | None = None, params_extra: dict | None = None, enhancer_kind: str = "image",
     enhance: bool = True,
     lora_stack: tuple[image_loras.ResolvedLora, ...] = (),
+    negative_prompt: str | None = None,
 ):
     def work():
         if enhance:
@@ -402,7 +420,8 @@ def _run_job(
             enhanced_prompt = prompt
         enhanced_prompt = image_loras.restore_trigger_words(enhanced_prompt, lora_stack)[:_MAX_PROMPT_LEN]
         data, params = _comfy_generate(
-            enhanced_prompt, model_key, width, height, job_id=job_id, lora_stack=lora_stack
+            enhanced_prompt, model_key, width, height, job_id=job_id, lora_stack=lora_stack,
+            negative_prompt=negative_prompt,
         )
         if params_extra:
             params.update(params_extra)
@@ -424,6 +443,7 @@ def start_job(
     *, operation: str | None = None, params_extra: dict | None = None, enhancer_kind: str = "image",
     enhance: bool = True,
     loras: list[dict] | None = None,
+    negative_prompt: str | None = None,
 ) -> str:
     """Returns a job_id immediately — width/height are optional per-request
     overrides (clamped to a multiple of 8 in [512, 2048] by `_workflow`),
@@ -448,15 +468,18 @@ def start_job(
     job_id = db.create_job(user_id, "image", model_key)
     _run_job(
         job_id, prompt, model_key, user_id, width, height, gen_id, session_id, operation, params_extra, enhancer_kind,
-        enhance, lora_stack,
+        enhance, lora_stack, negative_prompt=negative_prompt,
     )
     return job_id
 
 
-def _upscale_comfy_generate(image_bytes: bytes, prompt: str, model_key: str, job_id: str | None = None) -> tuple[bytes, dict]:
+def _upscale_comfy_generate(
+    image_bytes: bytes, prompt: str, model_key: str, job_id: str | None = None,
+    negative_prompt: str | None = None,
+) -> tuple[bytes, dict]:
     seed = random.randint(0, 2**32 - 1)
     image_name = _comfy.upload_image(image_bytes, filename="jinxweb-upscale-src.png")
-    graph, params = _upscale_workflow(prompt, seed, model_key, image_name)
+    graph, params = _upscale_workflow(prompt, seed, model_key, image_name, negative_prompt=negative_prompt)
 
     prompt_id = _comfy.submit_workflow(graph)
 
@@ -476,10 +499,13 @@ def _upscale_comfy_generate(image_bytes: bytes, prompt: str, model_key: str, job
 def _edit_comfy_generate(
     image_bytes: bytes, prompt: str, model_key: str, job_id: str | None = None, denoise: float | None = None,
     lora_stack: tuple[image_loras.ResolvedLora, ...] = (),
+    negative_prompt: str | None = None,
 ) -> tuple[bytes, dict]:
     seed = random.randint(0, 2**32 - 1)
     image_name = _comfy.upload_image(image_bytes, filename="jinxweb-edit-src.png")
-    graph, params = _edit_workflow(prompt, seed, model_key, image_name, denoise, lora_stack)
+    graph, params = _edit_workflow(
+        prompt, seed, model_key, image_name, denoise, lora_stack, negative_prompt=negative_prompt
+    )
 
     prompt_id = _comfy.submit_workflow(graph)
 
@@ -498,6 +524,7 @@ def _edit_comfy_generate(
 
 def start_upscale_job(
     image_bytes: bytes, user_id: str, model_key: str, prompt: str = "", parent_id: str | None = None,
+    negative_prompt: str | None = None,
 ) -> str:
     """The `upscale_image` operation (see api/operations.py) — takes an
     existing image's bytes (not a prompt-from-scratch), so this doesn't go
@@ -516,7 +543,9 @@ def start_upscale_job(
     def work():
         db.update_job(job_id, status_text="enhancing prompt…")
         enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "image", model_key)[:_MAX_PROMPT_LEN]
-        data, params = _upscale_comfy_generate(image_bytes, enhanced_prompt, model_key, job_id=job_id)
+        data, params = _upscale_comfy_generate(
+            image_bytes, enhanced_prompt, model_key, job_id=job_id, negative_prompt=negative_prompt
+        )
         IMAGE_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.png"
         (IMAGE_DIR / file_name).write_bytes(data)
@@ -546,6 +575,7 @@ def start_edit_job(
     denoise: float | None = None,
     params_extra: dict | None = None,
     loras: list[dict] | None = None,
+    negative_prompt: str | None = None,
 ) -> str:
     """Start a local image-to-image edit while preserving archive provenance.
 
@@ -575,6 +605,7 @@ def start_edit_job(
             job_id=job_id,
             denoise=denoise,
             lora_stack=lora_stack,
+            negative_prompt=negative_prompt,
         )
         IMAGE_DIR.mkdir(parents=True, exist_ok=True)
         inputs_dir = IMAGE_DIR / "inputs"
@@ -632,6 +663,7 @@ def start_scene_job(
     operation: str = "chat_scene",
     params_extra: dict | None = None,
     loras: list[dict] | None = None,
+    negative_prompt: str | None = None,
 ) -> str:
     """Generate a roleplay scene image, continuing visually from
     `reference_bytes` (a character portrait or the chat's latest generated
@@ -649,11 +681,14 @@ def start_scene_job(
             reference_bytes, user_id, model_key, prompt,
             session_id=session_id, gen_id=gen_id, operation=operation,
             enhancer_kind="image_scene", denoise=denoise, params_extra=params_extra, loras=loras,
+            negative_prompt=negative_prompt,
         )
     return start_job(
         prompt, user_id, model_key, gen_id=gen_id, session_id=session_id,
         operation=operation, params_extra=params_extra, enhancer_kind="image_scene", loras=loras,
+        negative_prompt=negative_prompt,
     )
+
 
 
 def get_generation_image_bytes(gen_id: str, user_id: str) -> bytes | None:

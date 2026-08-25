@@ -9,10 +9,11 @@ export async function POST(request: Request) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
 
-  const { prompt, numClips, sourceImageBase64, model, enhance } = await request.json();
+  const { prompt, numClips, sourceImageBase64, model, enhance, negativePrompt, negative_prompt } = await request.json();
   if (typeof prompt !== "string" || !prompt.trim()) {
     return NextResponse.json({ error: "empty prompt" }, { status: 400 });
   }
+  const resolvedNegative = typeof negativePrompt === "string" ? negativePrompt : typeof negative_prompt === "string" ? negative_prompt : undefined;
 
   try {
     const result = await startVideoChainJob(
@@ -22,8 +23,10 @@ export async function POST(request: Request) {
       typeof sourceImageBase64 === "string" ? sourceImageBase64 : undefined,
       typeof model === "string" ? model : undefined,
       typeof enhance === "boolean" ? enhance : true,
+      resolvedNegative,
     );
     return NextResponse.json(result);
+
   } catch (err) {
     return backendErrorResponse(err, "video backend unreachable, try again in a sec");
   }

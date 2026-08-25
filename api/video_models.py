@@ -91,14 +91,20 @@ def _fit_to_pixel_budget(src_w: int, src_h: int, budget_w: int, budget_h: int) -
 def _workflow(
     prompt: str, seed: int, model_key: str,
     start_image_name: str | None = None, width: int | None = None, height: int | None = None,
+    negative_prompt: str | None = None,
 ) -> tuple[dict, dict]:
     """Returns (graph, params) — `params` is the parameter snapshot captured
     into `generations.params_json` (see ORCHESTRATION_PLAN.md §6)."""
     profile = MODEL_CHOICES[model_key]
     d = profile["defaults"]
+    resolved_negative = (
+        negative_prompt.strip()[:_MAX_PROMPT_LEN]
+        if negative_prompt and negative_prompt.strip()
+        else _NEGATIVE_PROMPT
+    )
 
     if profile["type"] == "wan22_ti2v_5b":
-        return _workflow_5b(profile, prompt, seed, start_image_name, width, height)
+        return _workflow_5b(profile, prompt, seed, start_image_name, width, height, resolved_negative)
 
     graph = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": profile["high_noise_unet"], "weight_dtype": "default"}},
@@ -106,7 +112,7 @@ def _workflow(
         "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": profile["clip_name"], "type": "wan"}},
         "4": {"class_type": "VAELoader", "inputs": {"vae_name": profile["vae_name"]}},
         "7": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["3", 0]}},
-        "8": {"class_type": "CLIPTextEncode", "inputs": {"text": _NEGATIVE_PROMPT, "clip": ["3", 0]}},
+        "8": {"class_type": "CLIPTextEncode", "inputs": {"text": resolved_negative, "clip": ["3", 0]}},
     }
 
     # Optional Lightning-LoRA distillation (see wan22_lightning/wan22_i2v_lightning
@@ -189,6 +195,7 @@ def _workflow(
     params = {
         "seed": seed, "width": width or d["width"], "height": height or d["height"],
         "steps": d["steps"], "cfg": d["cfg"], "length": d["length"], "fps": d["fps"],
+        "negative_prompt": resolved_negative,
     }
     return graph, params
 
@@ -196,6 +203,7 @@ def _workflow(
 def _workflow_5b(
     profile: dict, prompt: str, seed: int,
     start_image_name: str | None, width: int | None = None, height: int | None = None,
+    negative_prompt: str = _NEGATIVE_PROMPT,
 ) -> tuple[dict, dict]:
     """wan22_ti2v_5b: a single dense model, not a high/low-noise expert pair —
     one UNETLoader, one KSampler pass. Structurally simpler than the 14B
@@ -207,7 +215,7 @@ def _workflow_5b(
         "4": {"class_type": "VAELoader", "inputs": {"vae_name": profile["vae_name"]}},
         "5": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["1", 0], "shift": d["shift"]}},
         "7": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["3", 0]}},
-        "8": {"class_type": "CLIPTextEncode", "inputs": {"text": _NEGATIVE_PROMPT, "clip": ["3", 0]}},
+        "8": {"class_type": "CLIPTextEncode", "inputs": {"text": negative_prompt, "clip": ["3", 0]}},
     }
 
     wan_image_to_video_inputs = {
@@ -238,6 +246,7 @@ def _workflow_5b(
     params = {
         "seed": seed, "width": width or d["width"], "height": height or d["height"],
         "steps": d["steps"], "cfg": d["cfg"], "length": d["length"], "fps": d["fps"],
+        "negative_prompt": negative_prompt,
     }
     return graph, params
 
@@ -260,6 +269,7 @@ def _cancel_prompt(prompt_id: str) -> None:
 
 def _comfy_generate_video(
     prompt: str, model_key: str, start_image_bytes: bytes | None = None, job_id: str | None = None,
+    negative_prompt: str | None = None,
 ) -> tuple[bytes, dict]:
     """Blocking. Queues a prompt on local ComfyUI and waits for the mp4
     bytes, returning them alongside the parameter snapshot `_workflow`
@@ -276,7 +286,9 @@ def _comfy_generate_video(
             d = MODEL_CHOICES[model_key]["defaults"]
             width, height = _fit_to_pixel_budget(size[0], size[1], d["width"], d["height"])
 
-    graph, params = _workflow(prompt, seed, model_key, start_image_name, width, height)
+    graph, params = _workflow(
+        prompt, seed, model_key, start_image_name, width, height, negative_prompt=negative_prompt
+    )
     prompt_id = _comfy.submit_workflow(graph)
 
     def on_tick():
@@ -299,6 +311,7 @@ def _run_job(
     job_id: str, prompt: str, model_key: str, user_id: str, start_image_bytes: bytes | None = None,
     parent_id: str | None = None, operation: str | None = None, enhancer_model_key: str | None = None,
     enhance: bool = True,
+    negative_prompt: str | None = None,
 ):
     def work():
         if enhance:
@@ -306,7 +319,9 @@ def _run_job(
             enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "video", enhancer_model_key or model_key)[:_MAX_PROMPT_LEN]
         else:
             enhanced_prompt = prompt
-        data, params = _comfy_generate_video(enhanced_prompt, model_key, start_image_bytes, job_id=job_id)
+        data, params = _comfy_generate_video(
+            enhanced_prompt, model_key, start_image_bytes, job_id=job_id, negative_prompt=negative_prompt
+        )
         VIDEO_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.mp4"
         (VIDEO_DIR / file_name).write_bytes(data)
@@ -324,6 +339,7 @@ def start_job(
     prompt: str, user_id: str, model_key: str = DEFAULT_MODEL, start_image_bytes: bytes | None = None,
     parent_id: str | None = None, operation: str | None = None, enhancer_model_key: str | None = None,
     enhance: bool = True,
+    negative_prompt: str | None = None,
 ) -> str:
     """`parent_id`/`operation`, if given, provenance-link the resulting
     artifact back to the source image it was animated from (see
@@ -346,8 +362,12 @@ def start_job(
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
 
     job_id = db.create_job(user_id, "video", model_key)
-    _run_job(job_id, prompt, model_key, user_id, start_image_bytes, parent_id, operation, enhancer_model_key, enhance)
+    _run_job(
+        job_id, prompt, model_key, user_id, start_image_bytes, parent_id, operation, enhancer_model_key, enhance,
+        negative_prompt=negative_prompt,
+    )
     return job_id
+
 
 
 # --- clip chaining (several short I2V clips joined into one longer video) ---
@@ -413,6 +433,7 @@ def _concat_clips(clips: list[bytes]) -> bytes:
 def _run_chain_job(
     job_id: str, prompt: str, num_clips: int, user_id: str,
     start_image_bytes: bytes | None, t2v_key: str | None, i2v_key: str, enhance: bool = True,
+    negative_prompt: str | None = None,
 ):
     def work():
         if enhance:
@@ -434,7 +455,9 @@ def _run_chain_job(
             # every clip after that (and clip 1 if a source image was given)
             # continues from a real frame via the i2v model.
             model_key = i2v_key if current_start_image is not None else t2v_key
-            data, clip_params = _comfy_generate_video(enhanced_prompt, model_key, current_start_image, job_id=job_id)
+            data, clip_params = _comfy_generate_video(
+                enhanced_prompt, model_key, current_start_image, job_id=job_id, negative_prompt=negative_prompt
+            )
             clips.append(data)
             db.update_job(job_id, status_text=f"clip {min(i + 2, num_clips)}/{num_clips}", progress=(i + 1) / (num_clips + 1))
             if i < num_clips - 1:
@@ -494,11 +517,16 @@ def resolve_chain_models(
 def start_chain_job(
     prompt: str, user_id: str, num_clips: int,
     start_image_bytes: bytes | None, t2v_key: str | None, i2v_key: str, enhance: bool = True,
+    negative_prompt: str | None = None,
 ) -> str:
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
     job_id = db.create_job(user_id, "video", i2v_key)
-    _run_chain_job(job_id, prompt, num_clips, user_id, start_image_bytes, t2v_key, i2v_key, enhance)
+    _run_chain_job(
+        job_id, prompt, num_clips, user_id, start_image_bytes, t2v_key, i2v_key, enhance,
+        negative_prompt=negative_prompt,
+    )
     return job_id
+
 
 
 def get_job_status(job_id: str, user_id: str | None = None) -> dict | None:

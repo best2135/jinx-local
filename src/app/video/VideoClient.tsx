@@ -64,6 +64,8 @@ export function VideoClient({ models, modelLoadError, preferredModelKey }: Video
   const {
     prompt,
     setPrompt,
+    negativePrompt,
+    setNegativePrompt,
     model,
     setModel,
     sourceImageBase64,
@@ -198,6 +200,22 @@ export function VideoClient({ models, modelLoadError, preferredModelKey }: Video
               autoComplete="off"
               required
               className="min-h-36 text-[15px]"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="video-negative-prompt" className="mb-1.5 block font-mono text-xs uppercase tracking-wide text-muted-foreground">
+              Negative Prompt (Optional)
+            </label>
+            <Textarea
+              id="video-negative-prompt"
+              name="negative_prompt"
+              value={negativePrompt}
+              onChange={(event) => setNegativePrompt(event.target.value)}
+              rows={2}
+              placeholder="blurry, distorted, jitter, static, low quality…"
+              autoComplete="off"
+              className="min-h-20 text-xs"
             />
           </div>
 

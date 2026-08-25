@@ -190,6 +190,7 @@ class ChatResponse(BaseModel):
 class LoraSelectionInput(BaseModel):
     id: str
     strength: float | None = None
+    region: str = "global"
 
 
 class ImageRequest(BaseModel):
@@ -199,7 +200,9 @@ class ImageRequest(BaseModel):
     width: int | None = None
     height: int | None = None
     enhance: bool = True
+    negative_prompt: str | None = None
     loras: list[LoraSelectionInput] = Field(default_factory=list, max_length=4)
+
 
 
 class ImageLoraInfo(BaseModel):
@@ -289,6 +292,7 @@ class VideoRequest(BaseModel):
     model: str = video_models.DEFAULT_MODEL
     source_image_base64: str | None = None
     enhance: bool = True
+    negative_prompt: str | None = None
 
 
 class VideoJobResponse(BaseModel):
@@ -325,6 +329,8 @@ class VideoChainRequest(BaseModel):
     source_image_base64: str | None = None
     model: str | None = None
     enhance: bool = True
+    negative_prompt: str | None = None
+
 
 
 class SessionCreateRequest(BaseModel):
@@ -3371,6 +3377,7 @@ async def image(req: ImageRequest, x_internal_secret: str | None = Header(defaul
                 req.height,
                 enhance=req.enhance,
                 loras=[item.model_dump() for item in req.loras],
+                negative_prompt=req.negative_prompt,
             ),
             _vram_warning("image", req.model),
         )
@@ -3455,7 +3462,8 @@ async def video(req: VideoRequest, x_internal_secret: str | None = Header(defaul
 
     job_id, warning = await asyncio.gather(
         asyncio.to_thread(
-            video_models.start_job, prompt, req.user_id, req.model, start_image_bytes, enhance=req.enhance
+            video_models.start_job, prompt, req.user_id, req.model, start_image_bytes, enhance=req.enhance,
+            negative_prompt=req.negative_prompt,
         ),
         _vram_warning("video", req.model),
     )
@@ -3490,11 +3498,12 @@ async def video_chain(req: VideoChainRequest, x_internal_secret: str | None = He
     job_id, warning = await asyncio.gather(
         asyncio.to_thread(
             video_models.start_chain_job, prompt, req.user_id, num_clips, start_image_bytes, t2v_key, i2v_key,
-            enhance=req.enhance,
+            enhance=req.enhance, negative_prompt=req.negative_prompt,
         ),
         _vram_warning("video", i2v_key),
     )
     return VideoJobResponse(job_id=job_id, warning=warning)
+
 
 
 @app.get("/video/status/{job_id}", response_model=VideoStatusResponse)

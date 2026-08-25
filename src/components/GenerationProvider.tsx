@@ -52,6 +52,8 @@ function parseResolution(resolution: string): { width: number; height: number } 
 interface ImageState {
   prompt: string;
   setPrompt: (v: string) => void;
+  negativePrompt: string;
+  setNegativePrompt: (v: string) => void;
   model: string;
   setModel: (v: string) => void;
   resolution: string;
@@ -73,6 +75,8 @@ interface ImageState {
 interface VideoState {
   prompt: string;
   setPrompt: (v: string) => void;
+  negativePrompt: string;
+  setNegativePrompt: (v: string) => void;
   model: string;
   setModel: (v: string) => void;
   sourceImageBase64: string | null;
@@ -118,6 +122,7 @@ const GenerationContext = createContext<{ image: ImageState; video: VideoState; 
  */
 export function GenerationProvider({ children }: { children: ReactNode }) {
   const [imagePrompt, setImagePrompt] = useState("");
+  const [imageNegativePrompt, setImageNegativePrompt] = useState("");
   const [imageModel, setImageModel] = useState("");
   const [imageResolution, setImageResolution] = useState("auto");
   const [imageEnhance, setImageEnhance] = useState(true);
@@ -131,10 +136,12 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
   const [imageCancelling, setImageCancelling] = useState(false);
 
   const [videoPrompt, setVideoPrompt] = useState("");
+  const [videoNegativePrompt, setVideoNegativePrompt] = useState("");
   const [videoModel, setVideoModel] = useState("");
   const [videoSourceImage, setVideoSourceImage] = useState<string | null>(null);
   const [numClips, setNumClips] = useState(4);
   const [videoEnhance, setVideoEnhance] = useState(true);
+
   const [videoSubmitting, setVideoSubmitting] = useState(false);
   const [videoError, setVideoError] = useState<string | null>(null);
   const [videoWarning, setVideoWarning] = useState<string | null>(null);
@@ -328,6 +335,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
           model: imageModel,
           enhance: imageEnhance,
           loras: imageLoras,
+          ...(imageNegativePrompt.trim() ? { negativePrompt: imageNegativePrompt.trim() } : {}),
           ...(size ? { width: size.width, height: size.height } : {}),
         }),
       });
@@ -341,7 +349,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     } finally {
       setImageSubmitting(false);
     }
-  }, [imagePrompt, imageModel, imageResolution, imageEnhance, imageLoras, imageSubmitting]);
+  }, [imagePrompt, imageNegativePrompt, imageModel, imageResolution, imageEnhance, imageLoras, imageSubmitting]);
 
   const cancelImageJob = useCallback(async () => {
     if (!imageJob || imageCancelling) return;
@@ -380,6 +388,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
           model: videoModel,
           enhance: videoEnhance,
           ...(videoSourceImage ? { sourceImageBase64: videoSourceImage } : {}),
+          ...(videoNegativePrompt.trim() ? { negativePrompt: videoNegativePrompt.trim() } : {}),
         }),
       });
       const data = await res.json();
@@ -392,7 +401,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     } finally {
       setVideoSubmitting(false);
     }
-  }, [videoPrompt, videoModel, videoSourceImage, videoEnhance, videoSubmitting]);
+  }, [videoPrompt, videoNegativePrompt, videoModel, videoSourceImage, videoEnhance, videoSubmitting]);
 
   const generateChain = useCallback(async () => {
     const trimmed = videoPrompt.trim();
@@ -416,6 +425,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
           model: videoModel,
           enhance: videoEnhance,
           ...(videoSourceImage ? { sourceImageBase64: videoSourceImage } : {}),
+          ...(videoNegativePrompt.trim() ? { negativePrompt: videoNegativePrompt.trim() } : {}),
         }),
       });
       const data = await res.json();
@@ -428,7 +438,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     } finally {
       setVideoSubmitting(false);
     }
-  }, [videoPrompt, videoModel, videoSourceImage, numClips, videoEnhance, videoSubmitting]);
+  }, [videoPrompt, videoNegativePrompt, videoModel, videoSourceImage, numClips, videoEnhance, videoSubmitting]);
 
   const cancelVideoJob = useCallback(async () => {
     if (!jobId || videoCancelling) return;
@@ -452,6 +462,8 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       image: {
         prompt: imagePrompt,
         setPrompt: setImagePrompt,
+        negativePrompt: imageNegativePrompt,
+        setNegativePrompt: setImageNegativePrompt,
         model: imageModel,
         setModel: setImageModel,
         resolution: imageResolution,
@@ -472,6 +484,8 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       video: {
         prompt: videoPrompt,
         setPrompt: setVideoPrompt,
+        negativePrompt: videoNegativePrompt,
+        setNegativePrompt: setVideoNegativePrompt,
         model: videoModel,
         setModel: setVideoModel,
         sourceImageBase64: videoSourceImage,
@@ -504,6 +518,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     }),
     [
       imagePrompt,
+      imageNegativePrompt,
       imageModel,
       imageResolution,
       imageEnhance,
@@ -517,6 +532,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       generateImage,
       cancelImageJob,
       videoPrompt,
+      videoNegativePrompt,
       videoModel,
       videoSourceImage,
       numClips,
@@ -541,6 +557,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       cancelVideoJob,
     ],
   );
+
 
   return <GenerationContext.Provider value={value}>{children}</GenerationContext.Provider>;
 }

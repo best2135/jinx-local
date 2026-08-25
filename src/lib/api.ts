@@ -708,6 +708,7 @@ export function generateImage(
   height?: number,
   enhance = true,
   loras: LoraSelection[] = [],
+  negativePrompt?: string,
 ): Promise<ImageJob> {
   return callBackend<ImageJob>("/image", {
     prompt,
@@ -717,8 +718,10 @@ export function generateImage(
     loras,
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
+    ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
   });
 }
+
 
 export interface ImageJobStatus {
   status: "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
@@ -851,6 +854,7 @@ export function startVideoJob(
   userId: string,
   sourceImageBase64?: string,
   enhance = true,
+  negativePrompt?: string,
 ): Promise<VideoJob> {
   return callBackend<VideoJob>("/video", {
     prompt,
@@ -858,6 +862,7 @@ export function startVideoJob(
     user_id: userId,
     enhance,
     ...(sourceImageBase64 ? { source_image_base64: sourceImageBase64 } : {}),
+    ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
   });
 }
 
@@ -868,6 +873,7 @@ export function startVideoChainJob(
   sourceImageBase64?: string,
   model?: string,
   enhance = true,
+  negativePrompt?: string,
 ): Promise<VideoJob> {
   return callBackend<VideoJob>("/video/chain", {
     prompt,
@@ -876,8 +882,10 @@ export function startVideoChainJob(
     enhance,
     ...(sourceImageBase64 ? { source_image_base64: sourceImageBase64 } : {}),
     ...(model ? { model } : {}),
+    ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
   });
 }
+
 
 export interface VideoJobStatus {
   status: "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";

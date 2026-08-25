@@ -237,6 +237,12 @@ class ImageJobTests(unittest.TestCase):
         poll_call = mock_comfy.poll_history.call_args
         self.assertTrue(poll_call.kwargs["on_tick"]())
 
+    def test_workflow_and_job_honors_custom_negative_prompt(self):
+        graph, params = image_models._workflow("a hero", 1234, "juggernaut", negative_prompt="bad hands, artifacts")
+        self.assertEqual(graph["7"]["inputs"]["text"], "bad hands, artifacts")
+        self.assertEqual(params["negative_prompt"], "bad hands, artifacts")
+
 
 if __name__ == "__main__":
     unittest.main()
+

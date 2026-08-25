@@ -34,6 +34,8 @@ export function ImageClient({ models, modelLoadError, preferredModelKey, loraCat
   const {
     prompt,
     setPrompt,
+    negativePrompt,
+    setNegativePrompt,
     model,
     setModel,
     resolution,
@@ -140,6 +142,23 @@ export function ImageClient({ models, modelLoadError, preferredModelKey, loraCat
               className="min-h-36 text-[15px]"
             />
           </div>
+
+          <div>
+            <label htmlFor="image-negative-prompt" className="mb-1.5 block font-mono text-xs uppercase tracking-wide text-muted-foreground">
+              Negative Prompt (Optional)
+            </label>
+            <Textarea
+              id="image-negative-prompt"
+              name="negative_prompt"
+              value={negativePrompt}
+              onChange={(event) => setNegativePrompt(event.target.value)}
+              rows={2}
+              placeholder="blurry, low quality, bad anatomy, artifacts…"
+              autoComplete="off"
+              className="min-h-20 text-xs"
+            />
+          </div>
+
 
           <div className="grid grid-cols-2 gap-3">
             <div className="col-span-2">
