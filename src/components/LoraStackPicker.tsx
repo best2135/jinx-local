@@ -57,9 +57,13 @@ export function LoraStackPicker({
         const item = byId.get(selection.id);
         const currentRegion = selection.region ?? "global";
         return (
-          <div key={selection.id} className="flex flex-wrap items-center gap-2 rounded-lg border bg-background p-2">
-            <span className="min-w-0 flex-1 truncate text-sm font-medium">
-              {index + 1}. {item?.label ?? selection.id}
+          <div
+            key={selection.id}
+            className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-2.5 shadow-xs transition-colors duration-150"
+          >
+            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+              <span className="mr-1.5 font-mono text-xs text-muted-foreground">{index + 1}.</span>
+              {item?.label ?? selection.id}
             </span>
             <div className="flex items-center gap-1.5">
               <Select
@@ -72,7 +76,7 @@ export function LoraStackPicker({
                   );
                 }}
               >
-                <SelectTrigger className="h-8 w-28 text-xs">
+                <SelectTrigger className="h-8 w-28 text-xs font-medium">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -97,25 +101,49 @@ export function LoraStackPicker({
                     value.map((current) => (current.id === selection.id ? { ...current, strength } : current)),
                   );
                 }}
-                className="h-8 w-16 text-xs px-2"
+                className="h-8 w-16 px-2 font-mono text-xs"
               />
             </div>
             {!compact && (
-              <div className="flex items-center">
-                <Button type="button" variant="ghost" size="icon-sm" disabled={index === 0} onClick={() => move(index, -1)} aria-label={`Move ${item?.label ?? "LoRA"} up`}>
-                  <ArrowUp />
+              <div className="flex items-center text-muted-foreground">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={index === 0}
+                  onClick={() => move(index, -1)}
+                  aria-label={`Move ${item?.label ?? "LoRA"} up`}
+                  className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                >
+                  <ArrowUp className="size-3.5" />
                 </Button>
-                <Button type="button" variant="ghost" size="icon-sm" disabled={index === value.length - 1} onClick={() => move(index, 1)} aria-label={`Move ${item?.label ?? "LoRA"} down`}>
-                  <ArrowDown />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={index === value.length - 1}
+                  onClick={() => move(index, 1)}
+                  aria-label={`Move ${item?.label ?? "LoRA"} down`}
+                  className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                >
+                  <ArrowDown className="size-3.5" />
                 </Button>
               </div>
             )}
-            <Button type="button" variant="ghost" size="icon-sm" onClick={() => onChange(value.filter((current) => current.id !== selection.id))} aria-label={`Remove ${item?.label ?? "LoRA"}`}>
-              <X />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => onChange(value.filter((current) => current.id !== selection.id))}
+              aria-label={`Remove ${item?.label ?? "LoRA"}`}
+              className="h-8 w-8 text-muted-foreground hover:text-destructive"
+            >
+              <X className="size-3.5" />
             </Button>
           </div>
         );
       })}
+
 
 
       {value.length < maxStackSize && available.length > 0 && (
