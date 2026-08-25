@@ -51,6 +51,10 @@ next-env.d.ts
 # Local agent skill bundles are installed into the workspace for development,
 # but are not application source and should not dirty the project tree.
 .agents/
+.hermes/
+/.venv/
+uv.lock
+
 
 # Per-machine Compose overrides (e.g. reusing a native host ollama.service
 # or an existing ComfyUI models folder) — auto-merged by `docker compose`,
@@ -58,4 +62,4 @@ next-env.d.ts
 compose.override.yaml
 agent_docs/
 .codex_workflow_hidden_resources/
-AGENTS.md
+

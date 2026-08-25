@@ -173,6 +173,17 @@ takes a while), and it's what backs the `installed`/`downloadable`/`license`
 fields on `ModelInfo`. Still fully local at runtime aside from the one-time
 fetch of the weights themselves (Hugging Face / Ollama's own registry).
 
+Image LoRAs are a separate library, not duplicate base-model entries:
+`api/image_loras.py` discovers files in ComfyUI's `models/loras/`, while
+SQLite stores their logical id, training family, trigger words, and default
+strength. Image requests carry an ordered stack of at most four logical ids;
+the backend validates compatibility against each base model's `lora_family`,
+restores triggers after local prompt enhancement, chains `LoraLoader` nodes,
+and records a versioned plan in generation provenance. Character profiles keep
+family-keyed default stacks. Settings on the PC manages metadata; both web and
+paired mobile Studio can select installed compatible LoRAs. Wan Lightning
+video LoRAs remain private to the video registry/workflow.
+
 Single-tenant, no login: `src/lib/current-user.ts` exports a fixed
 `LOCAL_USER_ID` used everywhere the API needs a user id. This is meant to run
 on your own computer, not as a shared multi-user service — a login screen in
@@ -601,3 +612,17 @@ For substantive tasks, read and follow `agent_docs/prompt_intake.md` before
 planning or editing. Keep the intake concise; ask only material questions that
 cannot be answered from the repository or provided references.
 <!-- codex-workflow-project-local-instructions-end -->
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs for this repo live as GitHub issues; use the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Use `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, and `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+This is a single-context repo using root `CONTEXT.md` and `docs/adr/`. See `docs/agents/domain.md`.
