@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { connection } from "next/server";
 import { Suspense } from "react";
 
-import { getAssistantSettings, getChatModels, getChatModelStatus, getImageModels, getVideoModels, listCharacters } from "@/lib/api";
+import { getAssistantSettings, getChatModels, getChatModelStatus, getImageLoras, getImageModels, getVideoModels, listCharacters } from "@/lib/api";
 import { LOCAL_USER_ID } from "@/lib/current-user";
 
 import { SettingsClient } from "./SettingsClient";
@@ -16,6 +16,7 @@ export default async function SettingsPage() {
 
   const settingsPromise = getAssistantSettings();
   const imageModelsPromise = getImageModels();
+  const imageLorasPromise = getImageLoras();
   const videoModelsPromise = getVideoModels();
   const chatModelsPromise = getChatModels();
   const charactersPromise = listCharacters(LOCAL_USER_ID, true);
@@ -23,10 +24,11 @@ export default async function SettingsPage() {
     settings.chat_model ? getChatModelStatus(settings.chat_model) : { installed: false },
   );
 
-  const [settingsResult, imageModelsResult, videoModelsResult, chatModelsResult, chatStatusResult, charactersResult] =
+  const [settingsResult, imageModelsResult, imageLorasResult, videoModelsResult, chatModelsResult, chatStatusResult, charactersResult] =
     await Promise.allSettled([
       settingsPromise,
       imageModelsPromise,
+      imageLorasPromise,
       videoModelsPromise,
       chatModelsPromise,
       chatStatusPromise,
@@ -103,6 +105,7 @@ export default async function SettingsPage() {
         settingsAvailable={settingsAvailable}
         imageModels={imageModels}
         imageModelsAvailable={imageModelsResult.status === "fulfilled"}
+        imageLoras={imageLorasResult.status === "fulfilled" ? imageLorasResult.value.loras : []}
         videoModels={videoModels}
         videoModelsAvailable={videoModelsResult.status === "fulfilled"}
         initialCharacters={charactersResult.status === "fulfilled" ? charactersResult.value.characters : []}

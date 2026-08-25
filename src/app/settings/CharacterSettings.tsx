@@ -14,9 +14,11 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Cropper, { type Area } from "react-easy-crop";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { LoraStackPicker } from "@/components/LoraStackPicker";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -29,7 +31,8 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { loadChatContext } from "@/lib/chat-storage";
 import { characterAvatarUrl } from "@/lib/character-avatar";
-import type { CharacterInfo, CharacterNote, McpServerConfig, ModelInfo } from "@/lib/api";
+import { cropImageToBlob } from "@/lib/crop-image";
+import type { CharacterInfo, CharacterNote, ImageLoraInfo, LoraSelection, McpServerConfig, ModelInfo } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 interface CharacterDraft {
@@ -42,6 +45,7 @@ interface CharacterDraft {
   allow_web_search: boolean;
   allow_web_fetch: boolean;
   allowed_mcp_urls: string[];
+  lora_defaults: Record<string, LoraSelection[]>;
 }
 
 interface NoteDraft {
@@ -62,6 +66,7 @@ const EMPTY_CHARACTER: CharacterDraft = {
   allow_web_search: false,
   allow_web_fetch: false,
   allowed_mcp_urls: [],
+  lora_defaults: {},
 };
 
 const EMPTY_NOTE: NoteDraft = {
@@ -76,7 +81,7 @@ const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 const AVATAR_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 function characterDraft(character: CharacterInfo | null): CharacterDraft {
-  if (!character) return { ...EMPTY_CHARACTER, allowed_mcp_urls: [] };
+  if (!character) return { ...EMPTY_CHARACTER, allowed_mcp_urls: [], lora_defaults: {} };
   return {
     name: character.name,
     role: character.role,
@@ -87,6 +92,12 @@ function characterDraft(character: CharacterInfo | null): CharacterDraft {
     allow_web_search: character.allow_web_search,
     allow_web_fetch: character.allow_web_fetch,
     allowed_mcp_urls: [...character.allowed_mcp_urls],
+    lora_defaults: Object.fromEntries(
+      Object.entries(character.lora_defaults ?? {}).map(([family, stack]) => [
+        family,
+        stack.map((item) => ({ ...item })),
+      ]),
+    ),
   };
 }
 
@@ -114,6 +125,8 @@ export function CharacterSettings({
   initialDefaultCharacterId,
   charactersAvailable,
   installedChatModels,
+  imageModels,
+  imageLoras,
   mcpServers,
   assistantName,
 }: {
@@ -121,6 +134,8 @@ export function CharacterSettings({
   initialDefaultCharacterId: string | null;
   charactersAvailable: boolean;
   installedChatModels: ModelInfo[];
+  imageModels: ModelInfo[];
+  imageLoras: ImageLoraInfo[];
   mcpServers: McpServerConfig[];
   assistantName: string;
 }) {
@@ -135,6 +150,11 @@ export function CharacterSettings({
   const [noteToDelete, setNoteToDelete] = useState<CharacterNote | null>(null);
   const [archivePending, setArchivePending] = useState(false);
   const [avatarPending, setAvatarPending] = useState(false);
+  const [cropFile, setCropFile] = useState<{ file: File; objectUrl: string } | null>(null);
+  const [crop, setCrop] = useState({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState(1);
+  const [croppedAreaPixels, setCroppedAreaPixels] = useState<Area | null>(null);
+  const [cropSaving, setCropSaving] = useState(false);
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [notesPending, setNotesPending] = useState(false);
@@ -152,6 +172,16 @@ export function CharacterSettings({
   );
   const revokedMcpUrls = draft.allowed_mcp_urls.filter((url) => !configuredMcpUrls.has(url));
   const missingModel = Boolean(draft.model_override && !installedModelKeys.has(draft.model_override));
+  const loraFamilies = useMemo(() => {
+    const seen = new Set<string>();
+    const families: { family: string; modelKey: string }[] = [];
+    for (const model of imageModels) {
+      if (!model.installed || !model.lora_family || seen.has(model.lora_family)) continue;
+      seen.add(model.lora_family);
+      families.push({ family: model.lora_family, modelKey: model.key });
+    }
+    return families;
+  }, [imageModels]);
 
   useEffect(() => {
     if (!selectedId || creating) return;
@@ -327,8 +357,28 @@ export function CharacterSettings({
     }
   }
 
-  async function uploadAvatar(file: File) {
+  async function uploadAvatar(data: Blob, contentType: string) {
     if (!selected || creating) return;
+    setAvatarPending(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const response = await fetch(`/api/characters/${encodeURIComponent(selected.id)}/avatar`, {
+        method: "PUT",
+        headers: { "Content-Type": contentType },
+        body: data,
+      });
+      const character = (await readResponse(response)) as unknown as CharacterInfo;
+      updateCharacterInList(character);
+      setMessage("Profile picture updated.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn’t update the profile picture");
+    } finally {
+      setAvatarPending(false);
+    }
+  }
+
+  function pickAvatarFile(file: File) {
     if (!AVATAR_TYPES.has(file.type)) {
       setError("Choose a JPEG, PNG, or WebP profile picture.");
       return;
@@ -337,22 +387,35 @@ export function CharacterSettings({
       setError("Profile pictures must be 5 MB or smaller.");
       return;
     }
-    setAvatarPending(true);
     setError(null);
-    setMessage(null);
+    setCrop({ x: 0, y: 0 });
+    setZoom(1);
+    setCroppedAreaPixels(null);
+    setCropFile({ file, objectUrl: URL.createObjectURL(file) });
+  }
+
+  function closeCropDialog() {
+    if (cropFile) URL.revokeObjectURL(cropFile.objectUrl);
+    setCropFile(null);
+    setCroppedAreaPixels(null);
+  }
+
+  const onCropComplete = useCallback((_croppedArea: Area, pixels: Area) => {
+    setCroppedAreaPixels(pixels);
+  }, []);
+
+  async function saveCroppedAvatar() {
+    if (!cropFile || !croppedAreaPixels) return;
+    setCropSaving(true);
+    setError(null);
     try {
-      const response = await fetch(`/api/characters/${encodeURIComponent(selected.id)}/avatar`, {
-        method: "PUT",
-        headers: { "Content-Type": file.type },
-        body: file,
-      });
-      const data = (await readResponse(response)) as unknown as CharacterInfo;
-      updateCharacterInList(data);
-      setMessage("Profile picture updated.");
+      const blob = await cropImageToBlob(cropFile.objectUrl, croppedAreaPixels);
+      await uploadAvatar(blob, "image/webp");
+      closeCropDialog();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "couldn’t update the profile picture");
+      setError(cause instanceof Error ? cause.message : "couldn’t crop the profile picture");
     } finally {
-      setAvatarPending(false);
+      setCropSaving(false);
     }
   }
 
@@ -449,8 +512,8 @@ export function CharacterSettings({
         className="sr-only"
         onChange={(event) => {
           const file = event.target.files?.[0];
-          if (file) void uploadAvatar(file);
           event.currentTarget.value = "";
+          if (file) pickAvatarFile(file);
         }}
       />
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -642,6 +705,33 @@ export function CharacterSettings({
 
             <div className="space-y-4 rounded-xl border p-4">
               <div>
+                <h5 className="text-sm font-semibold">Default image LoRAs</h5>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Applied automatically to this character’s scene images. Each model family keeps its own compatible stack.
+                </p>
+              </div>
+              {loraFamilies.map(({ family, modelKey }) => (
+                <div key={family} className="space-y-2 border-t pt-4 first:border-t-0 first:pt-0">
+                  <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">{family}</p>
+                  <LoraStackPicker
+                    catalog={imageLoras}
+                    modelKey={modelKey}
+                    value={draft.lora_defaults[family] ?? []}
+                    onChange={(next) => setDraft((current) => ({
+                      ...current,
+                      lora_defaults: { ...current.lora_defaults, [family]: next },
+                    }))}
+                    compact
+                  />
+                </div>
+              ))}
+              {loraFamilies.length === 0 && (
+                <p className="text-sm text-muted-foreground">Install an image model to configure character LoRAs.</p>
+              )}
+            </div>
+
+            <div className="space-y-4 rounded-xl border p-4">
+              <div>
                 <h5 className="text-sm font-semibold">Approved internet tools</h5>
                 <p className="mt-1 text-sm text-muted-foreground">These permissions are still limited by the global server switches and each chat’s Internet toggle.</p>
               </div>
@@ -762,6 +852,52 @@ export function CharacterSettings({
           <DialogFooter>
             <Button type="button" variant="outline" disabled={notesPending} onClick={() => setNoteDraft(null)}>Cancel</Button>
             <Button type="button" disabled={notesPending || !noteDraft?.content.trim()} onClick={() => void saveNote()}>{notesPending ? "Saving…" : "Save note"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={cropFile !== null} onOpenChange={(open) => !open && !cropSaving && closeCropDialog()}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Crop profile picture</DialogTitle>
+            <DialogDescription>Drag to reposition, and use the slider to zoom.</DialogDescription>
+          </DialogHeader>
+          {cropFile && (
+            <div className="relative h-72 w-full overflow-hidden rounded-lg bg-muted">
+              <Cropper
+                image={cropFile.objectUrl}
+                crop={crop}
+                zoom={zoom}
+                aspect={1}
+                cropShape="round"
+                showGrid={false}
+                onCropChange={setCrop}
+                onZoomChange={setZoom}
+                onCropComplete={onCropComplete}
+              />
+            </div>
+          )}
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-muted-foreground">Zoom</span>
+            <input
+              type="range"
+              min={1}
+              max={3}
+              step={0.01}
+              value={zoom}
+              disabled={cropSaving}
+              onChange={(event) => setZoom(Number(event.target.value))}
+              className="w-full accent-primary"
+              aria-label="Zoom"
+            />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={cropSaving} onClick={closeCropDialog}>
+              Cancel
+            </Button>
+            <Button type="button" disabled={cropSaving || !croppedAreaPixels} onClick={() => void saveCroppedAvatar()}>
+              {cropSaving ? "Saving…" : "Save picture"}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

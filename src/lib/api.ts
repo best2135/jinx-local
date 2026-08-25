@@ -91,9 +91,11 @@ export interface ChatReply {
   backend: string;
   model?: string;
   image?: ChatImageResult | null;
+  video?: ChatVideoResult | null;
   image_error?: string | null;
+  video_error?: string | null;
   title?: string | null;
-  mode?: "chat" | "image_generate" | "image_edit";
+  mode?: "chat" | "image_generate" | "image_edit" | "video_generate";
   character_id?: string | null;
   character_name?: string | null;
   memory_changed?: boolean;
@@ -103,7 +105,8 @@ export type VisualReferenceStatus =
   | "using_character_portrait"
   | "continuing_from_latest_image"
   | "generating_without_reference"
-  | "fallback_missing_reference";
+  | "fallback_missing_reference"
+  | "model_unsupported";
 
 export interface ChatImageResult {
   generation_id: string;
@@ -115,8 +118,14 @@ export interface ChatImageResult {
   reference_message?: string | null;
 }
 
+export interface ChatVideoResult {
+  generation_id: string;
+  prompt: string;
+  model: string;
+}
+
 export interface ChatAttachment {
-  kind: "image";
+  kind: "image" | "video";
   generation_id: string;
   prompt: string;
   model: string;
@@ -140,7 +149,8 @@ export interface ChatInputAttachments {
 export interface ChatRequestOptions {
   allowImageGeneration?: boolean;
   imageModel?: string;
-  imageMode?: "auto" | "chat" | "image_generate" | "image_edit";
+  videoModel?: string;
+  imageMode?: "auto" | "chat" | "image_generate" | "image_edit" | "video_generate";
   attachments?: Array<{
     dataBase64: string;
     name?: string;
@@ -163,6 +173,7 @@ export function sendChatMessage(
     ...(context ? { context } : {}),
     ...(options.allowImageGeneration ? { allow_image_generation: true } : {}),
     ...(options.imageModel ? { image_model: options.imageModel } : {}),
+    ...(options.videoModel ? { video_model: options.videoModel } : {}),
     ...(options.imageMode && options.imageMode !== "auto" ? { image_mode: options.imageMode } : {}),
     ...(options.attachments?.length
       ? {
@@ -214,6 +225,7 @@ export function streamChatMessage(
       ...(context ? { context } : {}),
       ...(options.allowImageGeneration ? { allow_image_generation: true } : {}),
       ...(options.imageModel ? { image_model: options.imageModel } : {}),
+      ...(options.videoModel ? { video_model: options.videoModel } : {}),
       ...(options.imageMode && options.imageMode !== "auto" ? { image_mode: options.imageMode } : {}),
       ...(options.attachments?.length
         ? {
@@ -241,6 +253,8 @@ export interface ChatSession {
   character_id?: string | null;
   character_name?: string | null;
   character_locked?: boolean;
+  temperature: number;
+  max_output_tokens: number;
 }
 
 export function listChatSessions(userId: string, query?: string): Promise<{ sessions: ChatSession[] }> {
@@ -263,6 +277,8 @@ export function createChatSession(
   character_id?: string | null;
   character_name?: string | null;
   character_locked?: boolean;
+  temperature: number;
+  max_output_tokens: number;
 }> {
   return callBackend("/chat/sessions", {
     user_id: userId,
@@ -291,6 +307,8 @@ export function getSessionMessages(
   character_id?: string | null;
   character_name?: string | null;
   character_locked?: boolean;
+  temperature: number;
+  max_output_tokens: number;
 }> {
   return callBackendGet(
     `/chat/sessions/${sessionId}/messages?user_id=${encodeURIComponent(userId)}`,
@@ -306,6 +324,8 @@ export interface ChatSessionUpdate {
   update_internet?: boolean;
   character_id?: string | null;
   update_character?: boolean;
+  temperature?: number;
+  max_output_tokens?: number;
 }
 
 export function updateChatSession(
@@ -686,11 +706,15 @@ export function generateImage(
   userId: string,
   width?: number,
   height?: number,
+  enhance = true,
+  loras: LoraSelection[] = [],
 ): Promise<ImageJob> {
   return callBackend<ImageJob>("/image", {
     prompt,
     model,
     user_id: userId,
+    enhance,
+    loras,
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
   });
@@ -722,6 +746,7 @@ export interface ModelInfo {
   label: string;
   hint: string | null;
   type: string | null;
+  lora_family?: string | null;
   installed: boolean;
   size_gb: number | null;
   license: "open" | "gated-hf" | "gated-civitai" | null;
@@ -733,6 +758,39 @@ export interface ModelInfo {
 
 export interface ModelListResult {
   models: ModelInfo[];
+}
+
+export interface LoraSelection {
+  id: string;
+  strength: number;
+}
+
+export interface ImageLoraInfo {
+  id: string;
+  label: string;
+  family: "sdxl" | "illustrious" | "flux" | "unconfigured";
+  trigger_words: string[];
+  default_strength: number;
+  installed: boolean;
+  compatible_model_keys: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ImageLoraListResult {
+  loras: ImageLoraInfo[];
+  max_stack_size: number;
+}
+
+export function getImageLoras(): Promise<ImageLoraListResult> {
+  return callBackendGet<ImageLoraListResult>("/image/loras");
+}
+
+export function updateImageLora(
+  id: string,
+  input: Pick<ImageLoraInfo, "label" | "family" | "trigger_words" | "default_strength">,
+): Promise<ImageLoraInfo> {
+  return callBackendPatch<ImageLoraInfo>(`/image/loras/${encodeURIComponent(id)}`, input);
 }
 
 export interface ChatModelListResult extends ModelListResult {
@@ -788,11 +846,13 @@ export function startVideoJob(
   model: string,
   userId: string,
   sourceImageBase64?: string,
+  enhance = true,
 ): Promise<VideoJob> {
   return callBackend<VideoJob>("/video", {
     prompt,
     model,
     user_id: userId,
+    enhance,
     ...(sourceImageBase64 ? { source_image_base64: sourceImageBase64 } : {}),
   });
 }
@@ -803,11 +863,13 @@ export function startVideoChainJob(
   userId: string,
   sourceImageBase64?: string,
   model?: string,
+  enhance = true,
 ): Promise<VideoJob> {
   return callBackend<VideoJob>("/video/chain", {
     prompt,
     num_clips: numClips,
     user_id: userId,
+    enhance,
     ...(sourceImageBase64 ? { source_image_base64: sourceImageBase64 } : {}),
     ...(model ? { model } : {}),
   });
@@ -951,6 +1013,7 @@ export interface CharacterInfo {
   allow_web_search: boolean;
   allow_web_fetch: boolean;
   allowed_mcp_urls: string[];
+  lora_defaults: Record<string, LoraSelection[]>;
   import_source: string | null;
   avatar_updated_at: string | null;
   archived_at: string | null;
@@ -968,6 +1031,7 @@ export interface CharacterInput {
   allow_web_search?: boolean;
   allow_web_fetch?: boolean;
   allowed_mcp_urls?: string[];
+  lora_defaults?: Record<string, LoraSelection[]>;
 }
 
 export interface CharacterNote {
@@ -1105,6 +1169,12 @@ export async function deleteCharacterAvatar(
     },
   );
   return handleResponse<CharacterInfo>(response);
+}
+
+export function deleteCharacter(characterId: string, userId: string): Promise<{ ok: boolean }> {
+  return callBackendDelete<{ ok: boolean }>(
+    `/characters/${encodeURIComponent(characterId)}?user_id=${encodeURIComponent(userId)}`,
+  );
 }
 
 export function importBrowserCharacterContext(

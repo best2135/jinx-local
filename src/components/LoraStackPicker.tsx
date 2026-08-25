@@ -1,0 +1,114 @@
+"use client";
+
+import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import type { ImageLoraInfo, LoraSelection } from "@/lib/api";
+
+export function LoraStackPicker({
+  catalog,
+  modelKey,
+  value,
+  onChange,
+  maxStackSize = 4,
+  compact = false,
+}: {
+  catalog: ImageLoraInfo[];
+  modelKey: string;
+  value: LoraSelection[];
+  onChange: (next: LoraSelection[]) => void;
+  maxStackSize?: number;
+  compact?: boolean;
+}) {
+  const compatible = catalog.filter(
+    (item) => item.installed && item.compatible_model_keys.includes(modelKey),
+  );
+  const selectedIds = new Set(value.map((item) => item.id));
+  const available = compatible.filter((item) => !selectedIds.has(item.id));
+  const byId = new Map(catalog.map((item) => [item.id, item]));
+
+  function add(id: string) {
+    const item = byId.get(id);
+    if (!item || value.length >= maxStackSize) return;
+    onChange([...value, { id, strength: item.default_strength }]);
+  }
+
+  function move(index: number, direction: -1 | 1) {
+    const target = index + direction;
+    if (target < 0 || target >= value.length) return;
+    const next = [...value];
+    [next[index], next[target]] = [next[target], next[index]];
+    onChange(next);
+  }
+
+  return (
+    <div className="space-y-2">
+      {value.map((selection, index) => {
+        const item = byId.get(selection.id);
+        return (
+          <div key={selection.id} className="flex items-center gap-2 rounded-lg border bg-background p-2">
+            <span className="min-w-0 flex-1 truncate text-sm font-medium">
+              {index + 1}. {item?.label ?? selection.id}
+            </span>
+            <Input
+              type="number"
+              min={-2}
+              max={2}
+              step={0.05}
+              value={selection.strength}
+              aria-label={`${item?.label ?? selection.id} strength`}
+              onChange={(event) => {
+                const strength = Number(event.target.value);
+                if (!Number.isFinite(strength)) return;
+                onChange(value.map((current) => current.id === selection.id ? { ...current, strength } : current));
+              }}
+              className="h-9 w-20"
+            />
+            {!compact && (
+              <>
+                <Button type="button" variant="ghost" size="icon-sm" disabled={index === 0} onClick={() => move(index, -1)} aria-label={`Move ${item?.label ?? "LoRA"} up`}>
+                  <ArrowUp />
+                </Button>
+                <Button type="button" variant="ghost" size="icon-sm" disabled={index === value.length - 1} onClick={() => move(index, 1)} aria-label={`Move ${item?.label ?? "LoRA"} down`}>
+                  <ArrowDown />
+                </Button>
+              </>
+            )}
+            <Button type="button" variant="ghost" size="icon-sm" onClick={() => onChange(value.filter((current) => current.id !== selection.id))} aria-label={`Remove ${item?.label ?? "LoRA"}`}>
+              <X />
+            </Button>
+          </div>
+        );
+      })}
+
+      {value.length < maxStackSize && available.length > 0 && (
+        <Select onValueChange={add}>
+          <SelectTrigger className="w-full">
+            <Plus className="size-4" />
+            <SelectValue placeholder="Add a compatible LoRA" />
+          </SelectTrigger>
+          <SelectContent>
+            {available.map((item) => (
+              <SelectItem key={item.id} value={item.id}>
+                {item.label} · {item.default_strength.toFixed(2)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+
+      {compatible.length === 0 && (
+        <p className="text-xs text-muted-foreground">
+          No configured LoRAs are compatible with this model.
+        </p>
+      )}
+      {value.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          Applied top to bottom. Trigger words are restored after prompt enhancement.
+        </p>
+      )}
+    </div>
+  );
+}

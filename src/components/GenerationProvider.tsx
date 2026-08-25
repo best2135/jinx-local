@@ -11,6 +11,8 @@ import {
   type ReactNode,
 } from "react";
 
+import type { LoraSelection } from "@/lib/api";
+
 interface ImageResult {
   imageBase64: string;
   backend: string;
@@ -54,6 +56,10 @@ interface ImageState {
   setModel: (v: string) => void;
   resolution: string;
   setResolution: (v: string) => void;
+  enhance: boolean;
+  setEnhance: (v: boolean) => void;
+  loras: LoraSelection[];
+  setLoras: (v: LoraSelection[]) => void;
   pending: boolean;
   error: string | null;
   warning: string | null;
@@ -73,6 +79,8 @@ interface VideoState {
   setSourceImage: (v: string | null) => void;
   numClips: number;
   setNumClips: (v: number) => void;
+  enhance: boolean;
+  setEnhance: (v: boolean) => void;
   submitting: boolean;
   error: string | null;
   warning: string | null;
@@ -112,6 +120,8 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
   const [imagePrompt, setImagePrompt] = useState("");
   const [imageModel, setImageModel] = useState("");
   const [imageResolution, setImageResolution] = useState("auto");
+  const [imageEnhance, setImageEnhance] = useState(true);
+  const [imageLoras, setImageLoras] = useState<LoraSelection[]>([]);
   const [imageSubmitting, setImageSubmitting] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
   const [imageWarning, setImageWarning] = useState<string | null>(null);
@@ -124,6 +134,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
   const [videoModel, setVideoModel] = useState("");
   const [videoSourceImage, setVideoSourceImage] = useState<string | null>(null);
   const [numClips, setNumClips] = useState(4);
+  const [videoEnhance, setVideoEnhance] = useState(true);
   const [videoSubmitting, setVideoSubmitting] = useState(false);
   const [videoError, setVideoError] = useState<string | null>(null);
   const [videoWarning, setVideoWarning] = useState<string | null>(null);
@@ -315,6 +326,8 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         body: JSON.stringify({
           prompt: trimmed,
           model: imageModel,
+          enhance: imageEnhance,
+          loras: imageLoras,
           ...(size ? { width: size.width, height: size.height } : {}),
         }),
       });
@@ -328,7 +341,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     } finally {
       setImageSubmitting(false);
     }
-  }, [imagePrompt, imageModel, imageResolution, imageSubmitting]);
+  }, [imagePrompt, imageModel, imageResolution, imageEnhance, imageLoras, imageSubmitting]);
 
   const cancelImageJob = useCallback(async () => {
     if (!imageJob || imageCancelling) return;
@@ -365,6 +378,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         body: JSON.stringify({
           prompt: trimmed,
           model: videoModel,
+          enhance: videoEnhance,
           ...(videoSourceImage ? { sourceImageBase64: videoSourceImage } : {}),
         }),
       });
@@ -378,7 +392,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     } finally {
       setVideoSubmitting(false);
     }
-  }, [videoPrompt, videoModel, videoSourceImage, videoSubmitting]);
+  }, [videoPrompt, videoModel, videoSourceImage, videoEnhance, videoSubmitting]);
 
   const generateChain = useCallback(async () => {
     const trimmed = videoPrompt.trim();
@@ -400,6 +414,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
           prompt: trimmed,
           numClips,
           model: videoModel,
+          enhance: videoEnhance,
           ...(videoSourceImage ? { sourceImageBase64: videoSourceImage } : {}),
         }),
       });
@@ -413,7 +428,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     } finally {
       setVideoSubmitting(false);
     }
-  }, [videoPrompt, videoModel, videoSourceImage, numClips, videoSubmitting]);
+  }, [videoPrompt, videoModel, videoSourceImage, numClips, videoEnhance, videoSubmitting]);
 
   const cancelVideoJob = useCallback(async () => {
     if (!jobId || videoCancelling) return;
@@ -441,6 +456,10 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         setModel: setImageModel,
         resolution: imageResolution,
         setResolution: setImageResolution,
+        enhance: imageEnhance,
+        setEnhance: setImageEnhance,
+        loras: imageLoras,
+        setLoras: setImageLoras,
         pending: imageSubmitting || imageJobStatus === "queued" || imageJobStatus === "running",
         error: imageError,
         warning: imageWarning,
@@ -459,6 +478,8 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         setSourceImage: setVideoSourceImage,
         numClips,
         setNumClips,
+        enhance: videoEnhance,
+        setEnhance: setVideoEnhance,
         submitting: videoSubmitting,
         error: videoError,
         warning: videoWarning,
@@ -485,6 +506,8 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       imagePrompt,
       imageModel,
       imageResolution,
+      imageEnhance,
+      imageLoras,
       imageSubmitting,
       imageJobStatus,
       imageError,
@@ -497,6 +520,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       videoModel,
       videoSourceImage,
       numClips,
+      videoEnhance,
       videoSubmitting,
       videoError,
       videoWarning,

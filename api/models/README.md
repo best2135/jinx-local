@@ -14,6 +14,33 @@ load time (currently just `${COMFYUI_CKPT}` on the `juggernaut` image entry) —
 everything else is a literal filename that must exist in ComfyUI's models
 folder.
 
+Each image model also declares a `lora_family`. This is the training family
+used for compatibility checks, which is deliberately separate from the graph
+loader `type`: for example WAI-NSFW-Illustrious uses the SDXL checkpoint graph
+but accepts `illustrious` LoRAs, while SDXL Base accepts `sdxl` LoRAs.
+
+## Image LoRA library
+
+Image LoRAs are independent from the base-model registry. Place `.safetensors`
+or `.pt` files in ComfyUI's `models/loras/` directory, then open Settings →
+Models. Jinx discovers them automatically and stores only their metadata in
+SQLite. Configure the training family, optional comma-separated trigger words,
+and default strength before selecting a new file.
+
+The Image workspace and paired phone can build an ordered stack of up to four
+compatible LoRAs. The API accepts logical LoRA ids rather than filesystem paths,
+resolves the complete stack before starting a job, restores configured trigger
+words after local prompt enhancement, chains ComfyUI `LoraLoader` nodes in the
+selected order, and stores a versioned plan in generation provenance. Character
+profiles can save a separate default stack per training family. Video model
+LoRAs such as Wan Lightning remain owned by `video.json` and are excluded from
+the image library.
+
+The provenance shape reserves `schedule` and `mask` fields for ComfyUI's hook
+keyframes and conditioning masks. They are currently `null`; exposing those
+features requires explicit mask/timeline controls rather than guessing values
+from an ordinary image prompt.
+
 Every entry must also carry a non-empty `"capabilities"` array (e.g.
 `["text_to_image"]`, `["text_to_video", "image_to_video"]`) — `model_registry.py`
 raises at load time if one is missing. Valid values are the `api/capabilities.py`

@@ -3,6 +3,7 @@
     "label": "Juggernaut XL",
     "hint": "realistic, detailed — best all-rounder",
     "type": "sdxl",
+    "lora_family": "sdxl",
     "capabilities": ["text_to_image", "upscale", "image_to_image"],
     "ckpt_name": "${COMFYUI_CKPT}",
     "install": {
@@ -17,6 +18,7 @@
     "label": "SDXL Base 1.0",
     "hint": "vanilla stable diffusion, fast",
     "type": "sdxl",
+    "lora_family": "sdxl",
     "capabilities": ["text_to_image", "upscale", "image_to_image"],
     "ckpt_name": "sd_xl_base_1.0.safetensors",
     "install": {
@@ -37,6 +39,7 @@
     "label": "Flux.1 Dev",
     "hint": "sharper detail, slower",
     "type": "flux",
+    "lora_family": "flux",
     "capabilities": ["text_to_image"],
     "unet_name": "flux1-dev-fp8.safetensors",
     "clip_name1": "clip_l.safetensors",
@@ -75,14 +78,16 @@
     "label": "WAI-NSFW-Illustrious",
     "hint": "clean anime NSFW, Illustrious-based",
     "type": "sdxl",
-    "capabilities": ["text_to_image", "upscale", "image_to_image"],
+    "lora_family": "illustrious",
+    "capabilities": ["text_to_image", "upscale"],
     "ckpt_name": "waiIllustriousSDXL_v170.safetensors",
     "clip_skip": 2,
-    "cfg": 6,
-    "steps": 28,
+    "cfg": 7,
+    "steps": 30,
     "sampler_name": "euler_ancestral",
     "scheduler": "normal",
-    "width": 1248,
-    "height": 1824
+    "width": 1024,
+    "height": 1360,
+    "negative_prompt": "bad quality,worst quality,worst detail,sketch,censor"
   }
 }
