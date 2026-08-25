@@ -24,11 +24,14 @@ export async function POST(request: Request) {
           typeof item !== "object" ||
           typeof item.id !== "string" ||
           typeof item.strength !== "number" ||
-          !Number.isFinite(item.strength),
+          !Number.isFinite(item.strength) ||
+          (item.region !== undefined &&
+            !["global", "left", "right", "top", "bottom"].includes(item.region)),
       ))
   ) {
     return NextResponse.json({ error: "loras must contain up to four valid selections" }, { status: 400 });
   }
+
 
   // requireDeviceOrLocal already validated the token if present, so its
   // mere presence here means this request came from a paired mobile

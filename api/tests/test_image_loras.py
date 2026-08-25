@@ -79,6 +79,47 @@ class ImageLoraLibraryTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in params["lora_plan"]["stack"]], [first["id"], second["id"]])
         self.assertNotIn("file_name", params["lora_plan"]["stack"][0])
 
+    def test_regional_loras_build_area_conditioning_and_combine(self):
+        first = self._configured(triggers=["sakura_triggers"])
+        self.installed["characters/ino.safetensors"] = Path(self.temp_dir.name) / "ino.safetensors"
+        items = image_loras.list_loras(image_models.MODEL_CHOICES)
+        second = next(item for item in items if item["id"] != first["id"])
+        second = image_loras.update_lora(
+            second["id"],
+            label="Ino",
+            family="illustrious",
+            trigger_words=["ino_triggers"],
+            default_strength=0.75,
+            model_choices=image_models.MODEL_CHOICES,
+        )
+        stack = image_loras.resolve_stack(
+            "wai_nsfw_illustrious",
+            [
+                {"id": first["id"], "strength": 0.8, "region": "left"},
+                {"id": second["id"], "strength": 0.75, "region": "right"},
+            ],
+            image_models.MODEL_CHOICES,
+        )
+        self.assertEqual(stack[0].region, "left")
+        self.assertEqual(stack[1].region, "right")
+
+        # Global prompt does not get polluted with regional triggers
+        self.assertEqual(image_loras.restore_trigger_words("2girls", stack), "2girls")
+
+        graph, params = image_models._workflow(
+            "2girls", 456, "wai_nsfw_illustrious", lora_stack=stack
+        )
+
+        # Regional conditioning nodes present
+        area_nodes = [n for n in graph.values() if n.get("class_type") == "ConditioningSetAreaPercentage"]
+        combine_nodes = [n for n in graph.values() if n.get("class_type") == "ConditioningCombine"]
+        self.assertEqual(len(area_nodes), 2)
+        self.assertEqual(len(combine_nodes), 2)
+        self.assertEqual(area_nodes[0]["inputs"]["x"], 0.0)
+        self.assertEqual(area_nodes[1]["inputs"]["x"], 0.45)
+        self.assertEqual(params["lora_plan"]["stack"][0]["region"], "left")
+        self.assertEqual(params["lora_plan"]["stack"][1]["region"], "right")
+
     def test_character_defaults_are_family_keyed_and_returned_with_character(self):
         item = self._configured()
         character = db.create_character(
@@ -102,3 +143,4 @@ class ImageLoraLibraryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

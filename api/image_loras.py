@@ -21,9 +21,18 @@ from api.model_registry import load_registry
 
 MAX_STACK_SIZE = 4
 SUPPORTED_FAMILIES = frozenset({"sdxl", "illustrious", "flux"})
+SUPPORTED_REGIONS = frozenset({"global", "left", "right", "top", "bottom"})
 _DISCOVERABLE_SUFFIXES = frozenset({".safetensors", ".pt"})
 _MIN_STRENGTH = -2.0
 _MAX_STRENGTH = 2.0
+
+REGION_BOUNDS = {
+    "global": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
+    "left": {"x": 0.0, "y": 0.0, "width": 0.55, "height": 1.0},
+    "right": {"x": 0.45, "y": 0.0, "width": 0.55, "height": 1.0},
+    "top": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 0.55},
+    "bottom": {"x": 0.0, "y": 0.45, "width": 1.0, "height": 0.55},
+}
 
 
 @dataclass(frozen=True)
@@ -35,6 +44,7 @@ class ResolvedLora:
     strength_model: float
     strength_clip: float
     trigger_words: tuple[str, ...]
+    region: str = "global"
 
     def provenance(self) -> dict:
         return {
@@ -44,11 +54,13 @@ class ResolvedLora:
             "strength_model": self.strength_model,
             "strength_clip": self.strength_clip,
             "trigger_words": list(self.trigger_words),
+            "region": self.region,
             # Reserved now so scheduled/masked hooks can be added without
             # changing the shape of historical generation plans.
             "schedule": None,
             "mask": None,
         }
+
 
 
 def model_family(profile: Mapping[str, object]) -> str:
@@ -185,17 +197,20 @@ def update_lora(
     return next((item for item in list_loras(model_choices) if item["id"] == lora_id), None)
 
 
-def _selection_values(selection: object) -> tuple[str, float | None]:
+def _selection_values(selection: object) -> tuple[str, float | None, str]:
     if hasattr(selection, "model_dump"):
         selection = selection.model_dump()
     if not isinstance(selection, Mapping):
         raise ValueError("each LoRA selection must be an object")
     lora_id = str(selection.get("id") or "").strip()
     raw_strength = selection.get("strength")
+    raw_region = str(selection.get("region") or "global").strip().casefold()
+    if raw_region not in SUPPORTED_REGIONS:
+        raise ValueError(f"unknown LoRA region: {raw_region}")
     if raw_strength is None:
-        return lora_id, None
+        return lora_id, None, raw_region
     try:
-        return lora_id, float(raw_strength)
+        return lora_id, float(raw_strength), raw_region
     except (TypeError, ValueError) as exc:
         raise ValueError("LoRA strength must be a number") from exc
 
@@ -217,7 +232,7 @@ def resolve_stack(
     seen: set[str] = set()
     resolved: list[ResolvedLora] = []
     for selection in requested:
-        lora_id, strength = _selection_values(selection)
+        lora_id, strength, region = _selection_values(selection)
         if not lora_id or lora_id in seen:
             raise ValueError("LoRA selections must use unique installed ids")
         seen.add(lora_id)
@@ -238,6 +253,7 @@ def resolve_stack(
                 strength_model=resolved_strength,
                 strength_clip=resolved_strength,
                 trigger_words=tuple(item["trigger_words"]),
+                region=region,
             )
         )
     return tuple(resolved)
@@ -270,9 +286,10 @@ def normalize_character_defaults(
             continue
         stack = resolve_stack(model_key, raw_stack, model_choices)
         normalized[family] = [
-            {"id": item.id, "strength": item.strength_model} for item in stack
+            {"id": item.id, "strength": item.strength_model, "region": item.region} for item in stack
         ]
     return normalized
+
 
 
 def character_stack(
@@ -297,12 +314,15 @@ def restore_trigger_words(prompt: str, stack: Iterable[ResolvedLora]) -> str:
     lowered = result.casefold()
     missing: list[str] = []
     for item in stack:
+        if item.region != "global":
+            continue
         for trigger in item.trigger_words:
             if trigger.casefold() not in lowered and trigger.casefold() not in {
                 value.casefold() for value in missing
             }:
                 missing.append(trigger)
     return f"{result}, {', '.join(missing)}" if missing else result
+
 
 
 def apply_stack_to_graph(

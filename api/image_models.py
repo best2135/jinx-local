@@ -51,6 +51,57 @@ def _clamp_dim(value: int) -> int:
     return max(512, min(2048, round(value / 8) * 8))
 
 
+def _build_positive_conditioning(
+    graph: dict,
+    clip_ref: list,
+    prompt: str,
+    lora_stack: tuple[image_loras.ResolvedLora, ...],
+    base_node_id: str = "6",
+    start_extra_id: int = 30,
+) -> list:
+    """Encodes the base prompt, and if regional LoRAs exist, layers each regional
+    trigger set using ConditioningSetAreaPercentage + ConditioningCombine."""
+    graph[base_node_id] = {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": clip_ref}}
+    pos_ref = [base_node_id, 0]
+
+    regional_loras = [item for item in lora_stack if item.region != "global" and item.trigger_words]
+    if not regional_loras:
+        return pos_ref
+
+    next_id = start_extra_id
+    for item in regional_loras:
+        bounds = image_loras.REGION_BOUNDS.get(item.region, image_loras.REGION_BOUNDS["global"])
+        regional_text = ", ".join(item.trigger_words)
+
+        enc_id = str(next_id)
+        area_id = str(next_id + 1)
+        combine_id = str(next_id + 2)
+        next_id += 3
+
+        graph[enc_id] = {"class_type": "CLIPTextEncode", "inputs": {"text": regional_text, "clip": clip_ref}}
+        graph[area_id] = {
+            "class_type": "ConditioningSetAreaPercentage",
+            "inputs": {
+                "conditioning": [enc_id, 0],
+                "width": bounds["width"],
+                "height": bounds["height"],
+                "x": bounds["x"],
+                "y": bounds["y"],
+                "strength": 1.0,
+            },
+        }
+        graph[combine_id] = {
+            "class_type": "ConditioningCombine",
+            "inputs": {
+                "conditioning_1": pos_ref,
+                "conditioning_2": [area_id, 0],
+            },
+        }
+        pos_ref = [combine_id, 0]
+
+    return pos_ref
+
+
 def _workflow(
     prompt: str, seed: int, model_key: str, width: int | None = None, height: int | None = None,
     lora_stack: tuple[image_loras.ResolvedLora, ...] = (),
@@ -91,9 +142,9 @@ def _workflow(
         model_ref, clip_ref = image_loras.apply_stack_to_graph(
             graph, model_ref, clip_ref, lora_stack
         )
+        pos_ref = _build_positive_conditioning(graph, clip_ref, prompt, lora_stack, base_node_id="4", start_extra_id=30)
         graph.update({
-            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": clip_ref}},
-            "5": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["4", 0]}},
+            "5": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": pos_ref}},
             "6": {
                 "class_type": "EmptySD3LatentImage",
                 "inputs": {"width": width, "height": height, "batch_size": 1},
@@ -103,7 +154,7 @@ def _workflow(
                 "inputs": {
                     "cfg": 1, "denoise": 1, "sampler_name": "euler", "scheduler": "simple",
                     "seed": seed, "steps": 20,
-                    "model": model_ref, "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0],
+                    "model": model_ref, "positive": pos_ref, "negative": ["5", 0], "latent_image": ["6", 0],
                 },
             },
             "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
@@ -144,8 +195,9 @@ def _workflow(
             "inputs": {"stop_at_clip_layer": -profile["clip_skip"], "clip": clip_ref},
         }
         clip_ref = ["10", 0]
+    pos_ref = _build_positive_conditioning(graph, clip_ref, prompt, lora_stack, base_node_id="6", start_extra_id=30)
+    graph["3"]["inputs"]["positive"] = pos_ref
     graph.update({
-        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": clip_ref}},
         "7": {"class_type": "CLIPTextEncode", "inputs": {"text": negative_prompt, "clip": clip_ref}},
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
         "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "jinxweb", "images": ["8", 0]}},
@@ -157,6 +209,7 @@ def _workflow(
         "lora_plan": image_loras.plan_provenance(lora_stack),
     }
     return graph, params
+
 
 
 _UPSCALE_SCALE_BY = 1.5  # conservative — a bigger factor drifts further from the source at a fixed denoise
@@ -272,16 +325,17 @@ def _edit_workflow(
         graph, model_ref, clip_ref, lora_stack
     )
     graph["6"]["inputs"]["model"] = model_ref
-    graph["4"]["inputs"]["clip"] = clip_ref
-    graph["5"]["inputs"]["clip"] = clip_ref
     if profile.get("clip_skip"):
         graph["9"] = {
             "class_type": "CLIPSetLastLayer",
             "inputs": {"stop_at_clip_layer": -profile["clip_skip"], "clip": clip_ref},
         }
-        graph["4"]["inputs"]["clip"] = ["9", 0]
-        graph["5"]["inputs"]["clip"] = ["9", 0]
+        clip_ref = ["9", 0]
+    pos_ref = _build_positive_conditioning(graph, clip_ref, prompt, lora_stack, base_node_id="4", start_extra_id=30)
+    graph["6"]["inputs"]["positive"] = pos_ref
+    graph["5"]["inputs"]["clip"] = clip_ref
     params = {
+
         "mode": "image-to-image",
         "seed": seed,
         "source_dimensions": "preserved",

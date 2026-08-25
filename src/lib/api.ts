@@ -760,10 +760,14 @@ export interface ModelListResult {
   models: ModelInfo[];
 }
 
+export type LoraRegion = "global" | "left" | "right" | "top" | "bottom";
+
 export interface LoraSelection {
   id: string;
   strength: number;
+  region?: LoraRegion;
 }
+
 
 export interface ImageLoraInfo {
   id: string;
