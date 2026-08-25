@@ -243,7 +243,7 @@ class LocalToolLoopTests(unittest.IsolatedAsyncioTestCase):
             patch("api.models_download.chat_model_supports", return_value=False),
             patch("api.internet_tools.available_tools", AsyncMock()) as available_tools,
             patch("api.llm._call_local", return_value="hey there") as selected_model,
-            patch("api.llm.asyncio.to_thread", AsyncMock(side_effect=lambda fn, *args: fn(*args))),
+            patch("api.llm.asyncio.to_thread", AsyncMock(side_effect=lambda fn, *args, **kwargs: fn(*args, **kwargs))),
         ):
             reply, warnings = await llm.call_local_with_internet_tools(
                 [], "hi", "persona", "uncensored-local", [], "qwen3.8:27b", status
@@ -252,5 +252,8 @@ class LocalToolLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply, "hey there")
         self.assertEqual(warnings, [])
         available_tools.assert_not_awaited()
-        selected_model.assert_called_once_with([], "hi", "persona", "uncensored-local")
+        selected_model.assert_called_once_with(
+            [], "hi", "persona", "uncensored-local", temperature=0.9, max_output_tokens=-1
+        )
         status.assert_awaited_once_with("Thinking with the selected model…")
+

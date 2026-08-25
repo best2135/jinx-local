@@ -117,6 +117,7 @@ async def _run_native_tool_loop(
     tool_specs: list[dict[str, Any]],
     registry: dict[str, Any],
     max_output_tokens: int = -1,
+    temperature: float = 0.2,
     on_status: Callable[[str], Awaitable[None]] | None = None,
     tool_events: list[str] | None = None,
 ) -> str:
@@ -128,7 +129,7 @@ async def _run_native_tool_loop(
             "messages": messages,
             "tools": tool_specs,
             "stream": False,
-            "options": {"temperature": 0.2, "num_predict": max_output_tokens},
+            "options": {"temperature": temperature, "num_predict": max_output_tokens},
         }
         body = await _post_local_chat(payload, model, LOCAL_TOOL_LLM_TIMEOUT)
         assistant_message = body.get("message") or {}
@@ -170,7 +171,7 @@ async def _run_native_tool_loop(
         "model": model,
         "messages": messages,
         "stream": False,
-        "options": {"temperature": 0.2, "num_predict": max_output_tokens},
+        "options": {"temperature": temperature, "num_predict": max_output_tokens},
     }
     body = await _post_local_chat(final_payload, model, LOCAL_TOOL_LLM_TIMEOUT)
     text = _THINK_RE.sub("", str((body.get("message") or {}).get("content") or "")).strip()
@@ -293,7 +294,15 @@ async def collect_internet_evidence(
     )
 
 
-def _call_local(history_turns, latest_message, system_prompt, model):
+def _call_local(
+    history_turns,
+    latest_message,
+    system_prompt,
+    model,
+    *,
+    temperature: float = 0.9,
+    max_output_tokens: int = -1,
+):
     """Call the local Ollama server's chat API. Blocking — wrap in asyncio.to_thread.
     Raises on connection failure, HTTP error, or an empty reply.
 
@@ -305,7 +314,7 @@ def _call_local(history_turns, latest_message, system_prompt, model):
         "model": model,
         "messages": _chat_messages(history_turns, latest_message, system_prompt),
         "stream": False,
-        "options": {"temperature": 0.9, "num_predict": -1},
+        "options": {"temperature": temperature, "num_predict": max_output_tokens},
     }
 
     try_think = _supports_think(model)
@@ -337,6 +346,9 @@ async def call_local_with_internet_tools(
     mcp_servers: list[dict[str, Any]],
     tool_router_model: str,
     on_status: Callable[[str], Awaitable[None]] | None = None,
+    *,
+    temperature: float = 0.9,
+    max_output_tokens: int = -1,
 ) -> tuple[str, list[str]]:
     """Run local tool calling, with a hidden router for completion-only models."""
     from api import internet_tools, models_download
@@ -346,7 +358,13 @@ async def call_local_with_internet_tools(
         if on_status is not None:
             await on_status("Thinking with the selected model…")
         reply = await asyncio.to_thread(
-            _call_local, history_turns, latest_message, system_prompt, model
+            _call_local,
+            history_turns,
+            latest_message,
+            system_prompt,
+            model,
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
         )
         return reply, []
 
@@ -364,7 +382,13 @@ async def call_local_with_internet_tools(
         if on_status is not None:
             await on_status("Checking whether tools are needed…")
         return await _run_native_tool_loop(
-            messages, model, tool_specs, registry, on_status=on_status
+            messages,
+            model,
+            tool_specs,
+            registry,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
+            on_status=on_status,
         ), warnings
 
     router_model = await asyncio.to_thread(models_download.resolve_installed_chat_model, tool_router_model)
@@ -406,7 +430,7 @@ async def call_local_with_internet_tools(
         "model": model,
         "messages": final_messages,
         "stream": False,
-        "options": {"temperature": 0.7, "num_predict": -1},
+        "options": {"temperature": temperature, "num_predict": max_output_tokens},
     }
     if on_status is not None:
         await on_status("Writing the answer with the selected model…")
@@ -546,12 +570,23 @@ def stream_local_messages(
         yield held
 
 
-def stream_local(history_turns, latest_message, system_prompt, model):
+def stream_local(
+    history_turns,
+    latest_message,
+    system_prompt,
+    model,
+    *,
+    temperature: float = 0.9,
+    max_output_tokens: int = -1,
+):
     """Same call as _call_local, but yields text chunks as Ollama produces them.
 
     Blocking generator — consume it off the event loop. Thinking spans are
     stripped inside ``stream_local_messages`` before any chunk reaches a UI.
     """
     yield from stream_local_messages(
-        _chat_messages(history_turns, latest_message, system_prompt), model
+        _chat_messages(history_turns, latest_message, system_prompt),
+        model,
+        temperature=temperature,
+        max_output_tokens=max_output_tokens,
     )
