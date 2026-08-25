@@ -22,8 +22,10 @@ Comfy-Org repackaged weights) — deliberately not a community
 "uncensored"/NSFW fine-tune.
 
 Every prompt is rewritten by the local Ollama model via api/prompt_enhancer.py
-before it reaches ComfyUI — unconditional, no opt-out. Still fully local:
-the enhancer call stays on the same on-machine Ollama server chat uses.
+before it reaches ComfyUI by default — still fully local, the enhancer call
+stays on the same on-machine Ollama server chat uses. start_job/start_chain_job's
+`enhance` flag (surfaced on /video and /video/chain) lets a caller opt out and
+send their exact prompt straight to ComfyUI unmodified.
 """
 import json
 import math
@@ -296,10 +298,14 @@ def _comfy_generate_video(
 def _run_job(
     job_id: str, prompt: str, model_key: str, user_id: str, start_image_bytes: bytes | None = None,
     parent_id: str | None = None, operation: str | None = None, enhancer_model_key: str | None = None,
+    enhance: bool = True,
 ):
     def work():
-        db.update_job(job_id, status_text="enhancing prompt…")
-        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "video", enhancer_model_key or model_key)[:_MAX_PROMPT_LEN]
+        if enhance:
+            db.update_job(job_id, status_text="enhancing prompt…")
+            enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "video", enhancer_model_key or model_key)[:_MAX_PROMPT_LEN]
+        else:
+            enhanced_prompt = prompt
         data, params = _comfy_generate_video(enhanced_prompt, model_key, start_image_bytes, job_id=job_id)
         VIDEO_DIR.mkdir(parents=True, exist_ok=True)
         file_name = f"{job_id}.mp4"
@@ -317,6 +323,7 @@ def _run_job(
 def start_job(
     prompt: str, user_id: str, model_key: str = DEFAULT_MODEL, start_image_bytes: bytes | None = None,
     parent_id: str | None = None, operation: str | None = None, enhancer_model_key: str | None = None,
+    enhance: bool = True,
 ) -> str:
     """`parent_id`/`operation`, if given, provenance-link the resulting
     artifact back to the source image it was animated from (see
@@ -329,13 +336,17 @@ def start_job(
     image_to_video ("quick animate") call passes the *source image's*
     model_key here, since that's what determines whether the prompt needs
     the uncensored enhancer, not the wan22_* i2v model actually rendering
-    the video (none of which are themselves NSFW-specific)."""
+    the video (none of which are themselves NSFW-specific).
+
+    `enhance=False` skips prompt_enhancer.py entirely and sends `prompt` to
+    ComfyUI verbatim — the plain /video endpoint's opt-out for a caller who
+    wants their exact wording, not the local model's rewrite of it."""
     if model_key not in MODEL_CHOICES:
         model_key = DEFAULT_MODEL
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
 
     job_id = db.create_job(user_id, "video", model_key)
-    _run_job(job_id, prompt, model_key, user_id, start_image_bytes, parent_id, operation, enhancer_model_key)
+    _run_job(job_id, prompt, model_key, user_id, start_image_bytes, parent_id, operation, enhancer_model_key, enhance)
     return job_id
 
 
@@ -401,14 +412,17 @@ def _concat_clips(clips: list[bytes]) -> bytes:
 
 def _run_chain_job(
     job_id: str, prompt: str, num_clips: int, user_id: str,
-    start_image_bytes: bytes | None, t2v_key: str | None, i2v_key: str,
+    start_image_bytes: bytes | None, t2v_key: str | None, i2v_key: str, enhance: bool = True,
 ):
     def work():
-        db.update_job(job_id, status_text="enhancing prompt…", progress=0.0)
-        # i2v_key as the enhancer signal (not per-clip model_key, resolved
-        # below per clip) — consistent with _run_job passing a real model_key
-        # through, though no wan22_* key is in _MODEL_OVERRIDES today.
-        enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "video", i2v_key)[:_MAX_PROMPT_LEN]
+        if enhance:
+            db.update_job(job_id, status_text="enhancing prompt…", progress=0.0)
+            # i2v_key as the enhancer signal (not per-clip model_key, resolved
+            # below per clip) — consistent with _run_job passing a real model_key
+            # through, though no wan22_* key is in _MODEL_OVERRIDES today.
+            enhanced_prompt = prompt_enhancer.enhance_prompt(prompt, "video", i2v_key)[:_MAX_PROMPT_LEN]
+        else:
+            enhanced_prompt = prompt
         db.update_job(job_id, status_text=f"clip 1/{num_clips}", progress=0.0)
         clips: list[bytes] = []
         clip_params: dict = {}
@@ -479,11 +493,11 @@ def resolve_chain_models(
 
 def start_chain_job(
     prompt: str, user_id: str, num_clips: int,
-    start_image_bytes: bytes | None, t2v_key: str | None, i2v_key: str,
+    start_image_bytes: bytes | None, t2v_key: str | None, i2v_key: str, enhance: bool = True,
 ) -> str:
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
     job_id = db.create_job(user_id, "video", i2v_key)
-    _run_chain_job(job_id, prompt, num_clips, user_id, start_image_bytes, t2v_key, i2v_key)
+    _run_chain_job(job_id, prompt, num_clips, user_id, start_image_bytes, t2v_key, i2v_key, enhance)
     return job_id
 
 

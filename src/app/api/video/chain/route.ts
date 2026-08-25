@@ -9,7 +9,7 @@ export async function POST(request: Request) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
 
-  const { prompt, numClips, sourceImageBase64, model } = await request.json();
+  const { prompt, numClips, sourceImageBase64, model, enhance } = await request.json();
   if (typeof prompt !== "string" || !prompt.trim()) {
     return NextResponse.json({ error: "empty prompt" }, { status: 400 });
   }
@@ -21,6 +21,7 @@ export async function POST(request: Request) {
       LOCAL_USER_ID,
       typeof sourceImageBase64 === "string" ? sourceImageBase64 : undefined,
       typeof model === "string" ? model : undefined,
+      typeof enhance === "boolean" ? enhance : true,
     );
     return NextResponse.json(result);
   } catch (err) {

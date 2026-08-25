@@ -10,6 +10,7 @@ import { ModelPicker } from "@/components/ModelPicker";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import type { ModelInfo } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -69,6 +70,8 @@ export function VideoClient({ models, modelLoadError, preferredModelKey }: Video
     setSourceImage,
     numClips,
     setNumClips,
+    enhance,
+    setEnhance,
     submitting,
     error,
     warning,
@@ -252,6 +255,16 @@ export function VideoClient({ models, modelLoadError, preferredModelKey }: Video
               />
             </div>
           )}
+
+          <label className="flex items-center justify-between gap-4 rounded-lg border px-3 py-3 text-sm">
+            <span>
+              <span className="block font-medium">Enhance prompt</span>
+              <span className="block text-xs text-muted-foreground">
+                Rewrites your prompt with the local model before rendering. Turn off to send it exactly as written.
+              </span>
+            </span>
+            <Switch checked={enhance} onCheckedChange={setEnhance} aria-label="Enhance prompt before generating" />
+          </label>
 
           <div className="flex flex-col gap-2 pt-1">
             <Button
