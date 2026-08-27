@@ -12,7 +12,7 @@ DEFAULT_CHAT_MODEL="qwen3.5:9b"
 SDXL_CKPT="sd_xl_base_1.0.safetensors"
 SDXL_URL="https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/${SDXL_CKPT}"
 
-echo "== jinx-web installer =="
+echo "== jinx-local installer =="
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "Docker isn't installed. Install Docker Engine + the Compose plugin first:" >&2

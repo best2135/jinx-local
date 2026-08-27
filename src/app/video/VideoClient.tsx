@@ -7,6 +7,7 @@ import { Video as VideoIcon } from "lucide-react";
 import { ProgressBar } from "@/components/ProgressBar";
 import { useGeneration } from "@/components/GenerationProvider";
 import { ModelPicker } from "@/components/ModelPicker";
+import { NegativePromptControl } from "@/components/NegativePromptControl";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -66,6 +67,8 @@ export function VideoClient({ models, modelLoadError, preferredModelKey }: Video
     setPrompt,
     negativePrompt,
     setNegativePrompt,
+    customizeNegativePrompt,
+    setCustomizeNegativePrompt,
     model,
     setModel,
     sourceImageBase64,
@@ -89,8 +92,9 @@ export function VideoClient({ models, modelLoadError, preferredModelKey }: Video
   const [joinClips, setJoinClips] = useState(false);
 
   const rendering = jobStatus === "queued" || jobStatus === "running";
-  const hasSelectedInstalledModel = models.some((item) => item.installed && item.key === model);
-  const selectedModelType = models.find((item) => item.key === model)?.type ?? null;
+  const selectedModel = models.find((item) => item.key === model);
+  const hasSelectedInstalledModel = Boolean(selectedModel?.installed);
+  const selectedModelType = selectedModel?.type ?? null;
   const needsImageToVideoModel = !joinClips && Boolean(sourceImageBase64) && !acceptsSourceImage(selectedModelType);
   const installedI2VModel = models.some((item) => item.installed && item.type === "wan22_i2v");
   const installedT2VModel = models.some((item) => item.installed && item.type === "wan22_t2v");
@@ -203,21 +207,17 @@ export function VideoClient({ models, modelLoadError, preferredModelKey }: Video
             />
           </div>
 
-          <div>
-            <label htmlFor="video-negative-prompt" className="mb-1.5 block font-mono text-xs uppercase tracking-wide text-muted-foreground">
-              Negative Prompt (Optional)
-            </label>
-            <Textarea
-              id="video-negative-prompt"
-              name="negative_prompt"
-              value={negativePrompt}
-              onChange={(event) => setNegativePrompt(event.target.value)}
-              rows={2}
-              placeholder="blurry, distorted, jitter, static, low quality…"
-              autoComplete="off"
-              className="min-h-20 text-xs"
-            />
-          </div>
+          <NegativePromptControl
+            id="video-negative-prompt"
+            supported={Boolean(selectedModel?.negative_prompt_supported)}
+            modelLabel={selectedModel?.label ?? "This model"}
+            defaultValue={selectedModel?.default_negative_prompt ?? null}
+            customized={customizeNegativePrompt}
+            onCustomizedChange={setCustomizeNegativePrompt}
+            value={negativePrompt}
+            onValueChange={setNegativePrompt}
+            placeholder="blurry, distorted, jitter, static, low quality…"
+          />
 
           <div className="flex flex-col gap-1.5">
             <label className="flex items-center gap-2.5 text-sm font-medium">

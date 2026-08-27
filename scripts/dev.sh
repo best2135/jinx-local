@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Single entry point for local dev: starts Ollama (chat), ComfyUI (image/video
-# gen), the FastAPI backend (jinx-web/api), and the Next.js frontend — one
+# gen), the FastAPI backend (jinx-local/api), and the Next.js frontend — one
 # Ctrl+C stops all four. Run from anywhere: ./scripts/dev.sh
 set -euo pipefail
 set -m  # job control: each background job gets its own process group, so we

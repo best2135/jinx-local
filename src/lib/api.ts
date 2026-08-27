@@ -718,7 +718,7 @@ export function generateImage(
     loras,
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
-    ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
+    ...(negativePrompt !== undefined ? { negative_prompt: negativePrompt } : {}),
   });
 }
 
@@ -757,6 +757,8 @@ export interface ModelInfo {
   source_url: string | null;
   downloadable: boolean;
   capabilities: string[];
+  negative_prompt_supported: boolean;
+  default_negative_prompt: string | null;
 }
 
 export interface ModelListResult {
@@ -862,7 +864,7 @@ export function startVideoJob(
     user_id: userId,
     enhance,
     ...(sourceImageBase64 ? { source_image_base64: sourceImageBase64 } : {}),
-    ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
+    ...(negativePrompt !== undefined ? { negative_prompt: negativePrompt } : {}),
   });
 }
 
@@ -882,7 +884,7 @@ export function startVideoChainJob(
     enhance,
     ...(sourceImageBase64 ? { source_image_base64: sourceImageBase64 } : {}),
     ...(model ? { model } : {}),
-    ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
+    ...(negativePrompt !== undefined ? { negative_prompt: negativePrompt } : {}),
   });
 }
 

@@ -182,7 +182,7 @@ def _migration_jobs(conn: sqlite3.Connection) -> None:
 
 
 def _migration_job_control(conn: sqlite3.Connection) -> None:
-    # See ORCHESTRATION_PLAN.md §5 — bounded job concurrency + cancellation.
+    # See ARCHITECTURE.md, "Orchestration" — bounded concurrency + cancellation.
     # `operation`/`provider` are unused until a later phase's dispatch table
     # populates them; they're added now so that phase is a pure code change,
     # not another migration.
@@ -195,7 +195,7 @@ def _migration_job_control(conn: sqlite3.Connection) -> None:
 
 
 def _migration_generation_provenance(conn: sqlite3.Connection) -> None:
-    # See ORCHESTRATION_PLAN.md §6 — artifact provenance + parameter
+    # See ARCHITECTURE.md, "Generation and operations" — provenance + parameter
     # snapshot. `parent_id` is self-referential and is the entire
     # provenance mechanism a later phase's "Image A -> upscale -> Image B"
     # needs — a single nullable FK, no separate edges table. No backfill:

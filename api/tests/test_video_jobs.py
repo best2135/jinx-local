@@ -10,9 +10,8 @@ from api import db, job_states, video_models
 
 class VideoJobParamsTests(unittest.TestCase):
     """video_models.py had zero unit tests before Phase 4 — this covers just
-    the params_json capture this phase adds, mirroring test_image_jobs.py's
-    shape rather than trying to also backfill _workflow()'s own coverage
-    (that's Phase 7's job, per ORCHESTRATION_PLAN.md's own note)."""
+    the params_json capture, mirroring test_image_jobs.py's shape without
+    duplicating _workflow()'s own coverage."""
 
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -75,7 +74,14 @@ class VideoJobParamsTests(unittest.TestCase):
         self.assertEqual(graph["8"]["inputs"]["text"], "jittery, low quality")
         self.assertEqual(params["negative_prompt"], "jittery, low quality")
 
+    def test_workflow_preserves_explicit_empty_negative_prompt(self):
+        graph, params = video_models._workflow(
+            "a cat", seed=123, model_key=video_models.DEFAULT_MODEL, negative_prompt="   "
+        )
+
+        self.assertEqual(graph["8"]["inputs"]["text"], "")
+        self.assertEqual(params["negative_prompt"], "")
+
 
 if __name__ == "__main__":
     unittest.main()
-

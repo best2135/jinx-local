@@ -1,10 +1,9 @@
 """Typed provider boundary — the shared exception vocabulary both providers
 raise, so callers (job_runner.py, and any future caller) can catch one
 exception hierarchy instead of guessing at raw requests/urllib exception
-shapes per call site. See ORCHESTRATION_PLAN.md §7.
+shapes per call site. See ARCHITECTURE.md, "Orchestration".
 
-Exactly two providers exist and ever will at this scope (`comfyui.py`,
-`ollama.py`, see ORCHESTRATION_PLAN.md §7's "explicit pushback") — this is
+Exactly two providers exist at this scope (`comfyui.py`, `ollama.py`) — this is
 not a plugin/ABC framework, just a shared exception module.
 """
 
@@ -32,6 +31,13 @@ class ProviderModelNotFoundError(ProviderError):
     """The provider doesn't have the requested model available. Not yet
     raised anywhere as of Phase 2 — ComfyUI's workflow validation errors
     aren't parsed closely enough to distinguish "model missing" from other
-    bad-request causes yet (see ORCHESTRATION_PLAN.md §9/§12, capability
-    checks land in a later phase) — defined now so that phase is a pure code
-    change, not another exception-hierarchy edit."""
+    bad-request causes yet. Capability checks handle known missing models
+    before provider submission where possible."""
+
+
+class ProviderConfigurationError(ProviderError):
+    """The provider is reachable but lacks a required runtime capability.
+
+    This is distinct from a malformed user request: installing or updating
+    the local provider is what resolves the failure.
+    """

@@ -79,7 +79,7 @@ class ImageLoraLibraryTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in params["lora_plan"]["stack"]], [first["id"], second["id"]])
         self.assertNotIn("file_name", params["lora_plan"]["stack"][0])
 
-    def test_regional_loras_build_area_conditioning_and_combine(self):
+    def test_regional_loras_use_native_hooks_and_pixel_masks_without_global_loaders(self):
         first = self._configured(triggers=["sakura_triggers"])
         self.installed["characters/ino.safetensors"] = Path(self.temp_dir.name) / "ino.safetensors"
         items = image_loras.list_loras(image_models.MODEL_CHOICES)
@@ -110,15 +110,75 @@ class ImageLoraLibraryTests(unittest.TestCase):
             "2girls", 456, "wai_nsfw_illustrious", lora_stack=stack
         )
 
-        # Regional conditioning nodes present
-        area_nodes = [n for n in graph.values() if n.get("class_type") == "ConditioningSetAreaPercentage"]
-        combine_nodes = [n for n in graph.values() if n.get("class_type") == "ConditioningCombine"]
-        self.assertEqual(len(area_nodes), 2)
+        self.assertFalse(any(n.get("class_type") == "LoraLoader" for n in graph.values()))
+        hook_nodes = [
+            n for n in graph.values()
+            if n.get("class_type") == "CreateHookLoraModelOnly"
+        ]
+        clip_hook_nodes = [n for n in graph.values() if n.get("class_type") == "SetClipHooks"]
+        mask_nodes = [n for n in graph.values() if n.get("class_type") == "MaskComposite"]
+        combine_nodes = [
+            n for n in graph.values()
+            if n.get("class_type") == "PairConditioningSetPropertiesAndCombine"
+        ]
+        self.assertEqual(len(hook_nodes), 2)
+        self.assertEqual(len(clip_hook_nodes), 0)
+        self.assertEqual(len(mask_nodes), 2)
         self.assertEqual(len(combine_nodes), 2)
-        self.assertEqual(area_nodes[0]["inputs"]["x"], 0.0)
-        self.assertEqual(area_nodes[1]["inputs"]["x"], 0.45)
+        self.assertEqual(mask_nodes[0]["inputs"]["x"], 0)
+        self.assertEqual(mask_nodes[1]["inputs"]["x"], 512)
+        regional_encodes = [
+            n for n in graph.values()
+            if n.get("class_type") == "CLIPTextEncode"
+            and n.get("inputs", {}).get("text") in {
+                "2girls, sakura_triggers",
+                "2girls, ino_triggers",
+            }
+        ]
+        self.assertEqual(len(regional_encodes), 2)
+        shared_clip = graph["6"]["inputs"]["clip"]
+        self.assertTrue(all(n["inputs"]["clip"] == shared_clip for n in regional_encodes))
+        self.assertEqual(graph["36"]["inputs"]["positive"], ["6", 0])
+        self.assertEqual(graph["43"]["inputs"]["positive"], ["36", 0])
+        self.assertEqual(graph["3"]["inputs"]["positive"], ["43", 0])
+        self.assertEqual(graph["36"]["inputs"]["hooks"], ["30", 0])
+        self.assertEqual(graph["43"]["inputs"]["hooks"], ["37", 0])
+        self.assertEqual(image_loras.required_comfy_nodes(stack), image_loras.REGIONAL_COMFY_NODES)
+        self.assertEqual(params["lora_plan"]["version"], 3)
         self.assertEqual(params["lora_plan"]["stack"][0]["region"], "left")
         self.assertEqual(params["lora_plan"]["stack"][1]["region"], "right")
+        self.assertEqual(
+            params["lora_plan"]["stack"][0]["application"],
+            "masked_model_hook",
+        )
+        self.assertFalse(params["lora_plan"]["stack"][0]["clip_applied"])
+        self.assertEqual(
+            params["lora_plan"]["stack"][0]["mask"]["bounds"],
+            {"x": 0.0, "y": 0.0, "width": 0.5, "height": 1.0},
+        )
+
+    def test_flux_ignores_negative_text_but_keeps_hooked_negative_conditioning(self):
+        item = self._configured(family="flux", triggers=["flux_hero"])
+        stack = image_loras.resolve_stack(
+            "flux",
+            [{"id": item["id"], "strength": 0.6, "region": "top"}],
+            image_models.MODEL_CHOICES,
+        )
+
+        graph, params = image_models._workflow(
+            "portrait", 789, "flux", lora_stack=stack, negative_prompt="must be ignored"
+        )
+
+        self.assertIsNone(params["negative_prompt"])
+        self.assertEqual(graph["32"]["class_type"], "ConditioningZeroOut")
+        self.assertEqual(graph["32"]["inputs"]["conditioning"], ["31", 0])
+        self.assertFalse(
+            any(
+                node.get("class_type") == "CLIPTextEncode"
+                and node.get("inputs", {}).get("text") == "must be ignored"
+                for node in graph.values()
+            )
+        )
 
     def test_character_defaults_are_family_keyed_and_returned_with_character(self):
         item = self._configured()
@@ -143,4 +203,3 @@ class ImageLoraLibraryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

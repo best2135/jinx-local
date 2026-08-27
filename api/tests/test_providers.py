@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from api.providers import ProviderTimeoutError, ProviderUnavailableError
+from api.providers import ProviderConfigurationError, ProviderTimeoutError, ProviderUnavailableError
 from api.providers.comfyui import ComfyUIProvider
 from api.providers.ollama import OllamaProvider
 
@@ -39,6 +39,27 @@ class ComfyUIProviderTests(unittest.TestCase):
 
         with self.assertRaises(ProviderUnavailableError):
             self.provider.submit_workflow({})
+
+    @patch("api.providers.comfyui.requests.get")
+    def test_require_nodes_accepts_installed_nodes(self, mock_get):
+        mock_get.return_value = _ok_response({"CreateHookLora": {}, "SolidMask": {}})
+
+        self.provider.require_nodes({"CreateHookLora", "SolidMask"})
+
+        mock_get.assert_called_once_with("http://comfy.test/object_info", timeout=10)
+
+    @patch("api.providers.comfyui.requests.get")
+    def test_require_nodes_reports_missing_nodes(self, mock_get):
+        mock_get.return_value = _ok_response({"SolidMask": {}})
+
+        with self.assertRaisesRegex(ProviderConfigurationError, "CreateHookLora"):
+            self.provider.require_nodes({"CreateHookLora", "SolidMask"})
+
+    @patch("api.providers.comfyui.requests.get")
+    def test_require_nodes_skips_network_when_no_optional_nodes_are_needed(self, mock_get):
+        self.provider.require_nodes(frozenset())
+
+        mock_get.assert_not_called()
 
     @patch("api.providers.comfyui.requests.get")
     def test_poll_history_returns_entry_once_present(self, mock_get):

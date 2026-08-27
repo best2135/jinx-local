@@ -1,6 +1,6 @@
-"""Read-only host telemetry — originally the mobile app's System Health
-screen, now also the web app's header widget (see ORCHESTRATION_PLAN.md
-Phase 6; the actual HTTP-layer split lives in the two Next.js routes,
+"""Read-only host telemetry — shared by mobile System Health and the web
+header widget (see ARCHITECTURE.md, "Resource policy"; the HTTP-layer split
+lives in the two Next.js routes,
 src/app/api/system/health and .../health/web).
 
 GPU stats shell out to `nvidia-smi`. Container reachability reuses each

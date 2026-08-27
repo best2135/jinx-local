@@ -54,6 +54,8 @@ interface ImageState {
   setPrompt: (v: string) => void;
   negativePrompt: string;
   setNegativePrompt: (v: string) => void;
+  customizeNegativePrompt: boolean;
+  setCustomizeNegativePrompt: (v: boolean) => void;
   model: string;
   setModel: (v: string) => void;
   resolution: string;
@@ -77,6 +79,8 @@ interface VideoState {
   setPrompt: (v: string) => void;
   negativePrompt: string;
   setNegativePrompt: (v: string) => void;
+  customizeNegativePrompt: boolean;
+  setCustomizeNegativePrompt: (v: boolean) => void;
   model: string;
   setModel: (v: string) => void;
   sourceImageBase64: string | null;
@@ -123,6 +127,7 @@ const GenerationContext = createContext<{ image: ImageState; video: VideoState; 
 export function GenerationProvider({ children }: { children: ReactNode }) {
   const [imagePrompt, setImagePrompt] = useState("");
   const [imageNegativePrompt, setImageNegativePrompt] = useState("");
+  const [imageCustomizeNegativePrompt, setImageCustomizeNegativePrompt] = useState(false);
   const [imageModel, setImageModel] = useState("");
   const [imageResolution, setImageResolution] = useState("auto");
   const [imageEnhance, setImageEnhance] = useState(true);
@@ -137,6 +142,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
 
   const [videoPrompt, setVideoPrompt] = useState("");
   const [videoNegativePrompt, setVideoNegativePrompt] = useState("");
+  const [videoCustomizeNegativePrompt, setVideoCustomizeNegativePrompt] = useState(false);
   const [videoModel, setVideoModel] = useState("");
   const [videoSourceImage, setVideoSourceImage] = useState<string | null>(null);
   const [numClips, setNumClips] = useState(4);
@@ -335,7 +341,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
           model: imageModel,
           enhance: imageEnhance,
           loras: imageLoras,
-          ...(imageNegativePrompt.trim() ? { negativePrompt: imageNegativePrompt.trim() } : {}),
+          ...(imageCustomizeNegativePrompt ? { negativePrompt: imageNegativePrompt.trim() } : {}),
           ...(size ? { width: size.width, height: size.height } : {}),
         }),
       });
@@ -349,7 +355,16 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     } finally {
       setImageSubmitting(false);
     }
-  }, [imagePrompt, imageNegativePrompt, imageModel, imageResolution, imageEnhance, imageLoras, imageSubmitting]);
+  }, [
+    imagePrompt,
+    imageNegativePrompt,
+    imageCustomizeNegativePrompt,
+    imageModel,
+    imageResolution,
+    imageEnhance,
+    imageLoras,
+    imageSubmitting,
+  ]);
 
   const cancelImageJob = useCallback(async () => {
     if (!imageJob || imageCancelling) return;
@@ -388,7 +403,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
           model: videoModel,
           enhance: videoEnhance,
           ...(videoSourceImage ? { sourceImageBase64: videoSourceImage } : {}),
-          ...(videoNegativePrompt.trim() ? { negativePrompt: videoNegativePrompt.trim() } : {}),
+          ...(videoCustomizeNegativePrompt ? { negativePrompt: videoNegativePrompt.trim() } : {}),
         }),
       });
       const data = await res.json();
@@ -401,7 +416,15 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     } finally {
       setVideoSubmitting(false);
     }
-  }, [videoPrompt, videoNegativePrompt, videoModel, videoSourceImage, videoEnhance, videoSubmitting]);
+  }, [
+    videoPrompt,
+    videoNegativePrompt,
+    videoCustomizeNegativePrompt,
+    videoModel,
+    videoSourceImage,
+    videoEnhance,
+    videoSubmitting,
+  ]);
 
   const generateChain = useCallback(async () => {
     const trimmed = videoPrompt.trim();
@@ -425,7 +448,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
           model: videoModel,
           enhance: videoEnhance,
           ...(videoSourceImage ? { sourceImageBase64: videoSourceImage } : {}),
-          ...(videoNegativePrompt.trim() ? { negativePrompt: videoNegativePrompt.trim() } : {}),
+          ...(videoCustomizeNegativePrompt ? { negativePrompt: videoNegativePrompt.trim() } : {}),
         }),
       });
       const data = await res.json();
@@ -438,7 +461,16 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     } finally {
       setVideoSubmitting(false);
     }
-  }, [videoPrompt, videoNegativePrompt, videoModel, videoSourceImage, numClips, videoEnhance, videoSubmitting]);
+  }, [
+    videoPrompt,
+    videoNegativePrompt,
+    videoCustomizeNegativePrompt,
+    videoModel,
+    videoSourceImage,
+    numClips,
+    videoEnhance,
+    videoSubmitting,
+  ]);
 
   const cancelVideoJob = useCallback(async () => {
     if (!jobId || videoCancelling) return;
@@ -464,6 +496,8 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         setPrompt: setImagePrompt,
         negativePrompt: imageNegativePrompt,
         setNegativePrompt: setImageNegativePrompt,
+        customizeNegativePrompt: imageCustomizeNegativePrompt,
+        setCustomizeNegativePrompt: setImageCustomizeNegativePrompt,
         model: imageModel,
         setModel: setImageModel,
         resolution: imageResolution,
@@ -486,6 +520,8 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         setPrompt: setVideoPrompt,
         negativePrompt: videoNegativePrompt,
         setNegativePrompt: setVideoNegativePrompt,
+        customizeNegativePrompt: videoCustomizeNegativePrompt,
+        setCustomizeNegativePrompt: setVideoCustomizeNegativePrompt,
         model: videoModel,
         setModel: setVideoModel,
         sourceImageBase64: videoSourceImage,
@@ -519,6 +555,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     [
       imagePrompt,
       imageNegativePrompt,
+      imageCustomizeNegativePrompt,
       imageModel,
       imageResolution,
       imageEnhance,
@@ -533,6 +570,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       cancelImageJob,
       videoPrompt,
       videoNegativePrompt,
+      videoCustomizeNegativePrompt,
       videoModel,
       videoSourceImage,
       numClips,

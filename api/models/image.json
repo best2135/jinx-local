@@ -4,6 +4,8 @@
     "hint": "realistic, detailed — best all-rounder",
     "type": "sdxl",
     "lora_family": "sdxl",
+    "negative_prompt_supported": true,
+    "negative_prompt": "worst quality, low quality, blurry, deformed, extra limbs, watermark, text",
     "capabilities": ["text_to_image", "upscale", "image_to_image"],
     "ckpt_name": "${COMFYUI_CKPT}",
     "install": {
@@ -19,6 +21,8 @@
     "hint": "vanilla stable diffusion, fast",
     "type": "sdxl",
     "lora_family": "sdxl",
+    "negative_prompt_supported": true,
+    "negative_prompt": "worst quality, low quality, blurry, deformed, extra limbs, watermark, text",
     "capabilities": ["text_to_image", "upscale", "image_to_image"],
     "ckpt_name": "sd_xl_base_1.0.safetensors",
     "install": {
@@ -40,6 +44,7 @@
     "hint": "sharper detail, slower",
     "type": "flux",
     "lora_family": "flux",
+    "negative_prompt_supported": false,
     "capabilities": ["text_to_image"],
     "unet_name": "flux1-dev-fp8.safetensors",
     "clip_name1": "clip_l.safetensors",
@@ -79,6 +84,7 @@
     "hint": "clean anime NSFW, Illustrious-based",
     "type": "sdxl",
     "lora_family": "illustrious",
+    "negative_prompt_supported": true,
     "capabilities": ["text_to_image", "upscale"],
     "ckpt_name": "waiIllustriousSDXL_v170.safetensors",
     "clip_skip": 2,

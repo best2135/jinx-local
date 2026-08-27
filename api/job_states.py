@@ -6,8 +6,7 @@ is the single source of truth for that set — import the constants instead of
 re-typing the strings, so a typo can't silently produce a value nothing polls
 for.
 
-`cancelled` and `interrupted` are new alongside the four that already existed
-(see ORCHESTRATION_PLAN.md §5): `cancelled` is a user-initiated stop via
+`cancelled` is a user-initiated stop via
 `POST /jobs/{id}/cancel`, `interrupted` is what `db.init_db()` now flips a
 still-`queued`/`running` job to on backend restart — previously indistinguishable
 from a genuine `error`, since a process restart can't resume a Python thread.

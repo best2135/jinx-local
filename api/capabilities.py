@@ -1,7 +1,7 @@
 """Capability tagging — lets a caller ask for "an installed model that can do
-X" instead of hardcoding model keys. See ORCHESTRATION_PLAN.md §7. This
-phase only tags what already exists in the app; it doesn't build any new
-ComfyUI graph (upscale, image-to-video dispatch — that's a later phase).
+X" instead of hardcoding model keys. See ARCHITECTURE.md, "Models and LoRAs".
+This module describes installed-model abilities; graph construction and
+operation dispatch remain in their owning modules.
 
 Capability data lives in two different places depending on who owns it:
 image/video models are Jinx-owned and static — a `"capabilities"` array on

@@ -9,10 +9,9 @@ shouldn't need to know whether the failure came from `requests` (ComfyUI) or
 live directly in models_download.py.
 
 Ollama tag discovery (`GET /api/tags`) deliberately stays in
-models_download.py, not here — see ORCHESTRATION_PLAN.md §7's capability
-section: chat-model discovery is a different concern (installed-model
-listing) from the chat/pull operations this class wraps. See
-ORCHESTRATION_PLAN.md §7.
+models_download.py: chat-model discovery is a different concern
+(installed-model listing) from the chat/pull operations this class wraps.
+See ARCHITECTURE.md, "Models and LoRAs".
 """
 import json
 import urllib.error

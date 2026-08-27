@@ -1,4 +1,4 @@
-"""Image generation for jinx-web — local ComfyUI only, no cloud fallback.
+"""Image generation for jinx-local — local ComfyUI only, no cloud fallback.
 
 Self-contained pipeline with its own base-model roster and independent image
 LoRA library (see api/models/image.json and api/image_loras.py) — never imports a Discord
@@ -6,8 +6,8 @@ bot's image_gen.py or anything NSFW-unlock related.
 
 Job-based, mirroring video_models.py's shape exactly (same start_job/
 _run_job/get_job_status/get_job_result_path split) — before this, image
-generation was the one synchronous request/response path left in the app,
-the asymmetry ORCHESTRATION_PLAN.md's Phase 3 calls out. There's no cloud
+generation was the one synchronous request/response path left in the app.
+There's no cloud
 fallback here either — a failure surfaces as a failed job, not a silent
 degradation.
 
@@ -51,55 +51,13 @@ def _clamp_dim(value: int) -> int:
     return max(512, min(2048, round(value / 8) * 8))
 
 
-def _build_positive_conditioning(
-    graph: dict,
-    clip_ref: list,
-    prompt: str,
-    lora_stack: tuple[image_loras.ResolvedLora, ...],
-    base_node_id: str = "6",
-    start_extra_id: int = 30,
-) -> list:
-    """Encodes the base prompt, and if regional LoRAs exist, layers each regional
-    trigger set using ConditioningSetAreaPercentage + ConditioningCombine."""
-    graph[base_node_id] = {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": clip_ref}}
-    pos_ref = [base_node_id, 0]
-
-    regional_loras = [item for item in lora_stack if item.region != "global" and item.trigger_words]
-    if not regional_loras:
-        return pos_ref
-
-    next_id = start_extra_id
-    for item in regional_loras:
-        bounds = image_loras.REGION_BOUNDS.get(item.region, image_loras.REGION_BOUNDS["global"])
-        regional_text = ", ".join(item.trigger_words)
-
-        enc_id = str(next_id)
-        area_id = str(next_id + 1)
-        combine_id = str(next_id + 2)
-        next_id += 3
-
-        graph[enc_id] = {"class_type": "CLIPTextEncode", "inputs": {"text": regional_text, "clip": clip_ref}}
-        graph[area_id] = {
-            "class_type": "ConditioningSetAreaPercentage",
-            "inputs": {
-                "conditioning": [enc_id, 0],
-                "width": bounds["width"],
-                "height": bounds["height"],
-                "x": bounds["x"],
-                "y": bounds["y"],
-                "strength": 1.0,
-            },
-        }
-        graph[combine_id] = {
-            "class_type": "ConditioningCombine",
-            "inputs": {
-                "conditioning_1": pos_ref,
-                "conditioning_2": [area_id, 0],
-            },
-        }
-        pos_ref = [combine_id, 0]
-
-    return pos_ref
+def _resolve_negative_prompt(profile: dict, negative_prompt: str | None) -> str | None:
+    """Resolve model-default, custom, explicit-empty, and unsupported states."""
+    if not profile.get("negative_prompt_supported", False):
+        return None
+    if negative_prompt is None:
+        return str(profile.get("negative_prompt", _NEGATIVE_PROMPT))[:_MAX_PROMPT_LEN]
+    return negative_prompt.strip()[:_MAX_PROMPT_LEN]
 
 
 def _workflow(
@@ -108,17 +66,13 @@ def _workflow(
     negative_prompt: str | None = None,
 ) -> tuple[dict, dict]:
     """Returns (graph, params) — `params` is the parameter snapshot captured
-    into `generations.params_json` (see ORCHESTRATION_PLAN.md §6), built
+    into `generations.params_json` (see ARCHITECTURE.md, "Generation and operations"), built
     here rather than recomputed by the caller since this function already
     resolves every value that goes into it (seed/steps/cfg/width/height)."""
     profile = MODEL_CHOICES[model_key]
     width = _clamp_dim(width) if width else profile.get("width", 1024)
     height = _clamp_dim(height) if height else profile.get("height", 1024)
-    resolved_negative = (
-        negative_prompt.strip()[:_MAX_PROMPT_LEN]
-        if negative_prompt and negative_prompt.strip()
-        else profile.get("negative_prompt", _NEGATIVE_PROMPT)
-    )
+    resolved_negative = _resolve_negative_prompt(profile, negative_prompt)
 
     if profile["type"] == "flux":
         model_ref, clip_ref = ["1", 0], ["2", 0]
@@ -144,12 +98,23 @@ def _workflow(
                 },
             }
             model_ref, clip_ref = ["10", 0], ["10", 1]
-        model_ref, clip_ref = image_loras.apply_stack_to_graph(
+        model_ref, clip_ref = image_loras.apply_global_stack_to_graph(
             graph, model_ref, clip_ref, lora_stack
         )
-        pos_ref = _build_positive_conditioning(graph, clip_ref, prompt, lora_stack, base_node_id="4", start_extra_id=30)
+        graph["4"] = {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": clip_ref}}
+        graph["5"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["4", 0]}}
+        pos_ref, neg_ref = image_loras.apply_regional_conditioning_to_graph(
+            graph,
+            clip_ref,
+            prompt,
+            resolved_negative,
+            lora_stack,
+            ["4", 0],
+            ["5", 0],
+            width=width,
+            height=height,
+        )
         graph.update({
-            "5": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": pos_ref}},
             "6": {
                 "class_type": "EmptySD3LatentImage",
                 "inputs": {"width": width, "height": height, "batch_size": 1},
@@ -159,7 +124,7 @@ def _workflow(
                 "inputs": {
                     "cfg": 1, "denoise": 1, "sampler_name": "euler", "scheduler": "simple",
                     "seed": seed, "steps": 20,
-                    "model": model_ref, "positive": pos_ref, "negative": ["5", 0], "latent_image": ["6", 0],
+                    "model": model_ref, "positive": pos_ref, "negative": neg_ref, "latent_image": ["6", 0],
                 },
             },
             "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
@@ -190,7 +155,7 @@ def _workflow(
             "inputs": {"width": width, "height": height, "batch_size": 1},
         },
     }
-    model_ref, clip_ref = image_loras.apply_stack_to_graph(
+    model_ref, clip_ref = image_loras.apply_global_stack_to_graph(
         graph, model_ref, clip_ref, lora_stack
     )
     graph["3"]["inputs"]["model"] = model_ref
@@ -200,13 +165,25 @@ def _workflow(
             "inputs": {"stop_at_clip_layer": -profile["clip_skip"], "clip": clip_ref},
         }
         clip_ref = ["10", 0]
-    pos_ref = _build_positive_conditioning(graph, clip_ref, prompt, lora_stack, base_node_id="6", start_extra_id=30)
-    graph["3"]["inputs"]["positive"] = pos_ref
     graph.update({
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": clip_ref}},
         "7": {"class_type": "CLIPTextEncode", "inputs": {"text": resolved_negative, "clip": clip_ref}},
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
         "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "jinxweb", "images": ["8", 0]}},
     })
+    pos_ref, neg_ref = image_loras.apply_regional_conditioning_to_graph(
+        graph,
+        clip_ref,
+        prompt,
+        resolved_negative,
+        lora_stack,
+        ["6", 0],
+        ["7", 0],
+        width=width,
+        height=height,
+    )
+    graph["3"]["inputs"]["positive"] = pos_ref
+    graph["3"]["inputs"]["negative"] = neg_ref
     params = {
         "seed": seed, "width": width, "height": height,
         "steps": profile.get("steps", 30), "cfg": profile.get("cfg", 4),
@@ -253,11 +230,7 @@ def _upscale_workflow(
     sdxl-type checkpoints are supported — see start_upscale_job's guard;
     flux's separate UNETLoader/DualCLIPLoader chain doesn't fit this graph."""
     profile = MODEL_CHOICES[model_key]
-    resolved_negative = (
-        negative_prompt.strip()[:_MAX_PROMPT_LEN]
-        if negative_prompt and negative_prompt.strip()
-        else profile.get("negative_prompt", _NEGATIVE_PROMPT)
-    )
+    resolved_negative = _resolve_negative_prompt(profile, negative_prompt)
     graph = {
         "1": {"class_type": "LoadImage", "inputs": {"image": image_name}},
         "2": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": profile["ckpt_name"]}},
@@ -293,6 +266,8 @@ def _edit_workflow(
     prompt: str, seed: int, model_key: str, image_name: str, denoise: float | None = None,
     lora_stack: tuple[image_loras.ResolvedLora, ...] = (),
     negative_prompt: str | None = None,
+    source_width: int | None = None,
+    source_height: int | None = None,
 ) -> tuple[dict, dict]:
     """LoadImage -> VAEEncode -> KSampler -> VAEDecode for image editing.
 
@@ -307,11 +282,7 @@ def _edit_workflow(
     changing the job contract.
     """
     profile = MODEL_CHOICES[model_key]
-    resolved_negative = (
-        negative_prompt.strip()[:_MAX_PROMPT_LEN]
-        if negative_prompt and negative_prompt.strip()
-        else profile.get("negative_prompt", _NEGATIVE_PROMPT)
-    )
+    resolved_negative = _resolve_negative_prompt(profile, negative_prompt)
     denoise = _EDIT_DENOISE if denoise is None else denoise
     model_ref, clip_ref = ["2", 0], ["2", 1]
     graph = {
@@ -338,7 +309,7 @@ def _edit_workflow(
         "7": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["2", 2]}},
         "8": {"class_type": "SaveImage", "inputs": {"filename_prefix": "jinxweb_edit", "images": ["7", 0]}},
     }
-    model_ref, clip_ref = image_loras.apply_stack_to_graph(
+    model_ref, clip_ref = image_loras.apply_global_stack_to_graph(
         graph, model_ref, clip_ref, lora_stack
     )
     graph["6"]["inputs"]["model"] = model_ref
@@ -348,9 +319,21 @@ def _edit_workflow(
             "inputs": {"stop_at_clip_layer": -profile["clip_skip"], "clip": clip_ref},
         }
         clip_ref = ["9", 0]
-    pos_ref = _build_positive_conditioning(graph, clip_ref, prompt, lora_stack, base_node_id="4", start_extra_id=30)
-    graph["6"]["inputs"]["positive"] = pos_ref
+    graph["4"]["inputs"]["clip"] = clip_ref
     graph["5"]["inputs"]["clip"] = clip_ref
+    pos_ref, neg_ref = image_loras.apply_regional_conditioning_to_graph(
+        graph,
+        clip_ref,
+        prompt,
+        resolved_negative,
+        lora_stack,
+        ["4", 0],
+        ["5", 0],
+        width=source_width or profile.get("width", 1024),
+        height=source_height or profile.get("height", 1024),
+    )
+    graph["6"]["inputs"]["positive"] = pos_ref
+    graph["6"]["inputs"]["negative"] = neg_ref
     params = {
         "mode": "image-to-image",
         "seed": seed,
@@ -389,6 +372,7 @@ def _comfy_generate(
     seed = random.randint(0, 2**32 - 1)
     graph, params = _workflow(prompt, seed, model_key, width, height, lora_stack, negative_prompt)
 
+    _comfy.require_nodes(image_loras.required_comfy_nodes(lora_stack))
     prompt_id = _comfy.submit_workflow(graph)
 
     def on_tick():
@@ -502,11 +486,21 @@ def _edit_comfy_generate(
     negative_prompt: str | None = None,
 ) -> tuple[bytes, dict]:
     seed = random.randint(0, 2**32 - 1)
+    source_dimensions = _png_dimensions(image_bytes)
     image_name = _comfy.upload_image(image_bytes, filename="jinxweb-edit-src.png")
     graph, params = _edit_workflow(
-        prompt, seed, model_key, image_name, denoise, lora_stack, negative_prompt=negative_prompt
+        prompt,
+        seed,
+        model_key,
+        image_name,
+        denoise,
+        lora_stack,
+        negative_prompt=negative_prompt,
+        source_width=source_dimensions[0] if source_dimensions else None,
+        source_height=source_dimensions[1] if source_dimensions else None,
     )
 
+    _comfy.require_nodes(image_loras.required_comfy_nodes(lora_stack))
     prompt_id = _comfy.submit_workflow(graph)
 
     def on_tick():
@@ -530,8 +524,8 @@ def start_upscale_job(
     existing image's bytes (not a prompt-from-scratch), so this doesn't go
     through the ordinary start_job(); it's its own small job wrapper with
     the same lifecycle. `parent_id` is the source generation's id, so the
-    resulting artifact is provenance-linked to it (see ORCHESTRATION_PLAN.md
-    §6/§9)."""
+    resulting artifact is provenance-linked to it (see ARCHITECTURE.md,
+    "Generation and operations")."""
     if model_key not in MODEL_CHOICES:
         raise ValueError(f"unknown image model: {model_key}")
     if MODEL_CHOICES[model_key]["type"] != "sdxl":

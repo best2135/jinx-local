@@ -1,4 +1,4 @@
-# jinx-web's FastAPI backend deps — fully local. Python 3.12 or 3.13 is
+# jinx-local's FastAPI backend deps — fully local. Python 3.12 or 3.13 is
 # required because CrewAI currently excludes Python 3.14. The experimental
 # LangChain/LangGraph workflow engine is retained for a later opt-in and is
 # disabled in live chat by default.

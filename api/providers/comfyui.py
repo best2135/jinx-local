@@ -9,7 +9,7 @@ websocket progress relay exists yet, so this collapses them to one).
 The `_workflow()` graph builders themselves stay in image_models.py /
 video_models.py (model/operation-specific) — this class only owns the
 mechanical HTTP plumbing around whatever graph dict it's handed. See
-ORCHESTRATION_PLAN.md §7.
+ARCHITECTURE.md, "Orchestration".
 """
 import time
 from collections.abc import Callable
@@ -17,7 +17,7 @@ from collections.abc import Callable
 import requests
 
 from api.config import COMFYUI_URL
-from api.providers import ProviderTimeoutError, ProviderUnavailableError
+from api.providers import ProviderConfigurationError, ProviderTimeoutError, ProviderUnavailableError
 
 _CLIENT_ID = "jinxweb"
 
@@ -34,6 +34,22 @@ class ComfyUIProvider:
     def __init__(self, base_url: str = COMFYUI_URL, client_id: str = _CLIENT_ID):
         self.base_url = base_url
         self.client_id = client_id
+
+    def require_nodes(self, required: set[str] | frozenset[str]) -> None:
+        """Fail clearly before queueing when a workflow needs unavailable nodes."""
+        if not required:
+            return
+        try:
+            res = requests.get(f"{self.base_url}/object_info", timeout=10)
+            res.raise_for_status()
+        except requests.RequestException as e:
+            raise ProviderUnavailableError(f"could not reach ComfyUI: {e}") from e
+        available = res.json()
+        missing = sorted(required - set(available if isinstance(available, dict) else {}))
+        if missing:
+            raise ProviderConfigurationError(
+                "ComfyUI is missing nodes required for regional LoRAs: " + ", ".join(missing)
+            )
 
     def submit_workflow(self, graph: dict) -> str:
         """POSTs a workflow graph, returns the prompt_id ComfyUI assigned it."""

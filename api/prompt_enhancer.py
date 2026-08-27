@@ -185,7 +185,10 @@ def enhance_prompt(prompt: str, kind: str, model_key: str | None = None) -> str:
     nsfw_prompt_key = f"{kind}_nsfw"
     system_prompt = _SYSTEM_PROMPTS[nsfw_prompt_key] if overridden and nsfw_prompt_key in _SYSTEM_PROMPTS else _SYSTEM_PROMPTS[kind]
     try:
-        enhanced = _call_local([], prompt, system_prompt, model)
+        # Image/video generation needs the same GPU immediately after this
+        # reply. Asking Ollama to unload the enhancer as part of the request
+        # prevents its multi-gigabyte model from overlapping ComfyUI.
+        enhanced = _call_local([], prompt, system_prompt, model, keep_alive=0)
     except Exception as exc:
         print(f"[api/prompt_enhancer] enhancement failed, using raw prompt: {exc}")
         return prompt

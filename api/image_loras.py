@@ -28,11 +28,20 @@ _MAX_STRENGTH = 2.0
 
 REGION_BOUNDS = {
     "global": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
-    "left": {"x": 0.0, "y": 0.0, "width": 0.55, "height": 1.0},
-    "right": {"x": 0.45, "y": 0.0, "width": 0.55, "height": 1.0},
-    "top": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 0.55},
-    "bottom": {"x": 0.0, "y": 0.45, "width": 1.0, "height": 0.55},
+    "left": {"x": 0.0, "y": 0.0, "width": 0.5, "height": 1.0},
+    "right": {"x": 0.5, "y": 0.0, "width": 0.5, "height": 1.0},
+    "top": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 0.5},
+    "bottom": {"x": 0.0, "y": 0.5, "width": 1.0, "height": 0.5},
 }
+
+REGIONAL_COMFY_NODES = frozenset(
+    {
+        "CreateHookLoraModelOnly",
+        "SolidMask",
+        "MaskComposite",
+        "PairConditioningSetPropertiesAndCombine",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -47,6 +56,7 @@ class ResolvedLora:
     region: str = "global"
 
     def provenance(self) -> dict:
+        bounds = REGION_BOUNDS[self.region]
         return {
             "id": self.id,
             "label": self.label,
@@ -55,10 +65,16 @@ class ResolvedLora:
             "strength_clip": self.strength_clip,
             "trigger_words": list(self.trigger_words),
             "region": self.region,
-            # Reserved now so scheduled/masked hooks can be added without
-            # changing the shape of historical generation plans.
+            "application": (
+                "global_loader" if self.region == "global" else "masked_model_hook"
+            ),
+            "clip_applied": self.region == "global",
             "schedule": None,
-            "mask": None,
+            "mask": (
+                None
+                if self.region == "global"
+                else {"kind": "rectangle", "bounds": dict(bounds), "feather": 0}
+            ),
         }
 
 
@@ -325,7 +341,7 @@ def restore_trigger_words(prompt: str, stack: Iterable[ResolvedLora]) -> str:
 
 
 
-def apply_stack_to_graph(
+def apply_global_stack_to_graph(
     graph: dict,
     model_ref: list,
     clip_ref: list,
@@ -333,8 +349,14 @@ def apply_stack_to_graph(
     *,
     first_node_id: int = 20,
 ) -> tuple[list, list]:
-    """Chain standard ComfyUI LoraLoader nodes in user-selected order."""
-    for offset, item in enumerate(stack):
+    """Apply only whole-image LoRAs through standard ComfyUI loaders.
+
+    Regional LoRAs must never enter this chain: doing so patches the shared
+    model globally before masked conditioning is evaluated, which is the
+    source of the whole-image bleed this module is designed to prevent.
+    """
+    global_stack = [item for item in stack if item.region == "global"]
+    for offset, item in enumerate(global_stack):
         node_id = str(first_node_id + offset)
         graph[node_id] = {
             "class_type": "LoraLoader",
@@ -350,9 +372,121 @@ def apply_stack_to_graph(
     return model_ref, clip_ref
 
 
+def required_comfy_nodes(stack: Iterable[ResolvedLora]) -> frozenset[str]:
+    """Return optional ComfyUI nodes needed by this exact LoRA plan."""
+    return REGIONAL_COMFY_NODES if any(item.region != "global" for item in stack) else frozenset()
+
+
+def _regional_prompt(prompt: str, item: ResolvedLora) -> str:
+    result = prompt.strip()
+    lowered = result.casefold()
+    missing = [trigger for trigger in item.trigger_words if trigger.casefold() not in lowered]
+    return f"{result}, {', '.join(missing)}" if missing else result
+
+
+def _pixel_bounds(region: str, width: int, height: int) -> tuple[int, int, int, int]:
+    bounds = REGION_BOUNDS[region]
+    x = round(width * bounds["x"])
+    y = round(height * bounds["y"])
+    region_width = width - x if bounds["x"] else round(width * bounds["width"])
+    region_height = height - y if bounds["y"] else round(height * bounds["height"])
+    return x, y, region_width, region_height
+
+
+def apply_regional_conditioning_to_graph(
+    graph: dict,
+    clip_ref: list,
+    prompt: str,
+    negative_prompt: str | None,
+    stack: Iterable[ResolvedLora],
+    positive_ref: list,
+    negative_ref: list,
+    *,
+    width: int,
+    height: int,
+    first_node_id: int = 30,
+) -> tuple[list, list]:
+    """Attach each regional LoRA to masked positive/negative conditioning.
+
+    This follows ComfyUI's native model-hook workflow: each region is encoded
+    through the one shared CLIP, then a model-only LoRA hook and concrete mask
+    are attached to that conditioning pair. Avoiding private hooked CLIP
+    clones is important on consumer GPUs because an SDXL text encoder can use
+    several additional gigabytes for every regional branch.
+    """
+    regional_stack = [item for item in stack if item.region != "global"]
+    next_id = first_node_id
+    for item in regional_stack:
+        hook_id = str(next_id)
+        positive_id = str(next_id + 1)
+        negative_id = str(next_id + 2)
+        canvas_mask_id = str(next_id + 3)
+        region_mask_id = str(next_id + 4)
+        mask_id = str(next_id + 5)
+        combine_id = str(next_id + 6)
+        next_id += 7
+
+        x, y, region_width, region_height = _pixel_bounds(item.region, width, height)
+        graph[hook_id] = {
+            "class_type": "CreateHookLoraModelOnly",
+            "inputs": {
+                "lora_name": item.file_name,
+                "strength_model": item.strength_model,
+            },
+        }
+        graph[positive_id] = {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": _regional_prompt(prompt, item), "clip": clip_ref},
+        }
+        if negative_prompt is None:
+            graph[negative_id] = {
+                "class_type": "ConditioningZeroOut",
+                "inputs": {"conditioning": [positive_id, 0]},
+            }
+        else:
+            graph[negative_id] = {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": negative_prompt, "clip": clip_ref},
+            }
+        graph[canvas_mask_id] = {
+            "class_type": "SolidMask",
+            "inputs": {"value": 0.0, "width": width, "height": height},
+        }
+        graph[region_mask_id] = {
+            "class_type": "SolidMask",
+            "inputs": {"value": 1.0, "width": region_width, "height": region_height},
+        }
+        graph[mask_id] = {
+            "class_type": "MaskComposite",
+            "inputs": {
+                "destination": [canvas_mask_id, 0],
+                "source": [region_mask_id, 0],
+                "x": x,
+                "y": y,
+                "operation": "add",
+            },
+        }
+        graph[combine_id] = {
+            "class_type": "PairConditioningSetPropertiesAndCombine",
+            "inputs": {
+                "positive": positive_ref,
+                "negative": negative_ref,
+                "positive_NEW": [positive_id, 0],
+                "negative_NEW": [negative_id, 0],
+                "mask": [mask_id, 0],
+                "hooks": [hook_id, 0],
+                "strength": 1.0,
+                "set_cond_area": "mask bounds",
+            },
+        }
+        positive_ref, negative_ref = [combine_id, 0], [combine_id, 1]
+
+    return positive_ref, negative_ref
+
+
 def plan_provenance(stack: Iterable[ResolvedLora]) -> dict:
     return {
-        "version": 1,
+        "version": 3,
         "policy": "exact",
         "stack": [item.provenance() for item in stack],
     }

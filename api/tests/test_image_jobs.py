@@ -242,7 +242,12 @@ class ImageJobTests(unittest.TestCase):
         self.assertEqual(graph["7"]["inputs"]["text"], "bad hands, artifacts")
         self.assertEqual(params["negative_prompt"], "bad hands, artifacts")
 
+    def test_workflow_preserves_explicit_empty_negative_prompt(self):
+        graph, params = image_models._workflow("a hero", 1234, "juggernaut", negative_prompt="   ")
+
+        self.assertEqual(graph["7"]["inputs"]["text"], "")
+        self.assertEqual(params["negative_prompt"], "")
+
 
 if __name__ == "__main__":
     unittest.main()
-

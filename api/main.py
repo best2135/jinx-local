@@ -1,4 +1,4 @@
-"""jinx-web's FastAPI backend — fully local, no cloud calls anywhere.
+"""jinx-local's FastAPI backend — fully local, no cloud calls anywhere.
 
 Chat only ever calls local Ollama (api/llm.py); image/video generation
 renders through local ComfyUI (api/image_models.py, api/video_models.py),
@@ -6,7 +6,7 @@ after every prompt is unconditionally rewritten by the same local Ollama
 server (api/prompt_enhancer.py) — no toggle to skip it. Standalone package,
 no dependency on any sibling repo.
 
-Run from the jinx-web repo root:
+Run from the jinx-local repo root:
     uvicorn api.main:app --host 0.0.0.0 --port 8000
 """
 import asyncio
@@ -78,7 +78,7 @@ PAIRING_CODE_TTL_SECONDS = 300
 INTERNAL_SECRET = os.getenv("API_SHARED_SECRET", "")
 ALLOWED_ORIGINS = [o.strip() for o in os.getenv("WEB_ORIGIN", "http://localhost:3000").split(",") if o.strip()]
 
-app = FastAPI(title="jinx-web API")
+app = FastAPI(title="jinx-local API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -88,7 +88,7 @@ app.add_middleware(
 
 
 def _require_internal_secret(secret: str | None):
-    """The browser never calls this API directly — only the jinx-web Next.js
+    """The browser never calls this API directly — only the jinx-local Next.js
     server does, after checking a local session. This shared secret is what
     proves a request actually came from that server and not directly from
     the internet."""
@@ -254,6 +254,8 @@ class ModelInfo(BaseModel):
     source_url: str | None = None
     downloadable: bool = False
     capabilities: list[str] = []
+    negative_prompt_supported: bool = False
+    default_negative_prompt: str | None = None
 
 
 class ModelListResponse(BaseModel):
@@ -1145,7 +1147,7 @@ async def _await_image_job(job_id: str, user_id: str) -> bytes:
     the request handler — the reply still waits for the image exactly like
     it did when generate_image() was one blocking call; only the mechanism
     changed, not the timing, now that image generation is a real job (see
-    ORCHESTRATION_PLAN.md Phase 3)."""
+    ARCHITECTURE.md, "Generation and operations")."""
     while True:
         job = await asyncio.to_thread(image_models.get_job_status, job_id, user_id)
         if job is None:
@@ -3697,7 +3699,7 @@ async def _vram_warning(kind: str, model_key: str) -> str | None:
     """Advisory only — never blocks job submission. `size_gb` is disk size,
     not a measured runtime VRAM footprint, and ComfyUI does its own
     paging/offload, so this is a rough first-pass proxy (see
-    ORCHESTRATION_PLAN.md §8), not a real admission check."""
+    ARCHITECTURE.md, "Resource policy"), not a real admission check."""
     # These two bounded local reads are advisory-only and complete before a
     # generation job is submitted.
     models = models_download.list_models(kind)

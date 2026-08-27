@@ -302,6 +302,7 @@ def _call_local(
     *,
     temperature: float = 0.9,
     max_output_tokens: int = -1,
+    keep_alive: int | str | None = None,
 ):
     """Call the local Ollama server's chat API. Blocking — wrap in asyncio.to_thread.
     Raises on connection failure, HTTP error, or an empty reply.
@@ -316,6 +317,8 @@ def _call_local(
         "stream": False,
         "options": {"temperature": temperature, "num_predict": max_output_tokens},
     }
+    if keep_alive is not None:
+        payload["keep_alive"] = keep_alive
 
     try_think = _supports_think(model)
     if try_think:

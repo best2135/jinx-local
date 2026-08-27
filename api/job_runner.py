@@ -5,8 +5,8 @@ spawning one unbounded `threading.Thread(daemon=True)` per job with a single
 shared thread pool sized by `JOB_CONCURRENCY` (default 1 — this machine has
 one GPU and one ComfyUI instance, which has no concurrency of its own to
 exploit; per-provider limits, e.g. letting Ollama run alongside a ComfyUI job,
-are a later phase, not this one). The `jobs` table with `status='queued'`
-rows already *is* the durable queue (see ORCHESTRATION_PLAN.md §5) — this
+remain outside this runner). The `jobs` table with `status='queued'`
+rows already *is* the durable queue (see ARCHITECTURE.md, "Orchestration") — this
 module only bounds how many of those rows execute at once, and gives every
 job kind the same queued→running→terminal lifecycle, including cooperative
 cancellation via `job_states.JobCancelledError`.

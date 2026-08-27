@@ -3,7 +3,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Non-Docker dev runs uvicorn from the jinx-web repo root (see scripts/dev.sh),
+# Non-Docker dev runs uvicorn from the jinx-local repo root (see scripts/dev.sh),
 # so this loads the same env file Next.js uses rather than a bare load_dotenv()
 # picking up whatever's CWD-relative. Docker Compose injects env vars directly
 # and doesn't need this file to exist.

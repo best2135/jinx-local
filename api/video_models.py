@@ -94,13 +94,13 @@ def _workflow(
     negative_prompt: str | None = None,
 ) -> tuple[dict, dict]:
     """Returns (graph, params) — `params` is the parameter snapshot captured
-    into `generations.params_json` (see ORCHESTRATION_PLAN.md §6)."""
+    into `generations.params_json` (see ARCHITECTURE.md, "Generation and operations")."""
     profile = MODEL_CHOICES[model_key]
     d = profile["defaults"]
     resolved_negative = (
-        negative_prompt.strip()[:_MAX_PROMPT_LEN]
-        if negative_prompt and negative_prompt.strip()
-        else _NEGATIVE_PROMPT
+        str(profile.get("negative_prompt", _NEGATIVE_PROMPT))[:_MAX_PROMPT_LEN]
+        if negative_prompt is None
+        else negative_prompt.strip()[:_MAX_PROMPT_LEN]
     )
 
     if profile["type"] == "wan22_ti2v_5b":

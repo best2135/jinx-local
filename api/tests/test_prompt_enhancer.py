@@ -21,6 +21,7 @@ class EnhancePromptTests(unittest.TestCase):
         self.assertEqual(latest_message, "a cat")
         self.assertIn("image", system_prompt)
         self.assertEqual(model, prompt_enhancer._ENHANCER_MODEL)
+        self.assertEqual(mock_call.call_args.kwargs["keep_alive"], 0)
 
     @patch("api.prompt_enhancer._call_local", return_value="enhanced")
     def test_unlisted_model_key_uses_the_default_enhancer_model(self, mock_call):

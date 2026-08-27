@@ -7,6 +7,7 @@ import { ImageIcon } from "lucide-react";
 import { IMAGE_RESOLUTIONS, useGeneration } from "@/components/GenerationProvider";
 import { ModelPicker } from "@/components/ModelPicker";
 import { LoraStackPicker } from "@/components/LoraStackPicker";
+import { NegativePromptControl } from "@/components/NegativePromptControl";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -36,6 +37,8 @@ export function ImageClient({ models, modelLoadError, preferredModelKey, loraCat
     setPrompt,
     negativePrompt,
     setNegativePrompt,
+    customizeNegativePrompt,
+    setCustomizeNegativePrompt,
     model,
     setModel,
     resolution,
@@ -54,7 +57,8 @@ export function ImageClient({ models, modelLoadError, preferredModelKey, loraCat
     cancel,
   } = useGeneration().image;
   const video = useGeneration().video;
-  const hasSelectedInstalledModel = models.some((item) => item.installed && item.key === model);
+  const selectedModel = models.find((item) => item.key === model);
+  const hasSelectedInstalledModel = Boolean(selectedModel?.installed);
 
   useEffect(() => {
     const compatibleIds = new Set(
@@ -143,21 +147,17 @@ export function ImageClient({ models, modelLoadError, preferredModelKey, loraCat
             />
           </div>
 
-          <div>
-            <label htmlFor="image-negative-prompt" className="mb-1.5 block font-mono text-xs uppercase tracking-wide text-muted-foreground">
-              Negative Prompt (Optional)
-            </label>
-            <Textarea
-              id="image-negative-prompt"
-              name="negative_prompt"
-              value={negativePrompt}
-              onChange={(event) => setNegativePrompt(event.target.value)}
-              rows={2}
-              placeholder="blurry, low quality, bad anatomy, artifacts…"
-              autoComplete="off"
-              className="min-h-20 text-xs"
-            />
-          </div>
+          <NegativePromptControl
+            id="image-negative-prompt"
+            supported={Boolean(selectedModel?.negative_prompt_supported)}
+            modelLabel={selectedModel?.label ?? "This model"}
+            defaultValue={selectedModel?.default_negative_prompt ?? null}
+            customized={customizeNegativePrompt}
+            onCustomizedChange={setCustomizeNegativePrompt}
+            value={negativePrompt}
+            onValueChange={setNegativePrompt}
+            placeholder="blurry, low quality, bad anatomy, artifacts…"
+          />
 
 
           <div className="grid grid-cols-2 gap-3">

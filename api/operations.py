@@ -2,7 +2,7 @@
 engine. ComfyUI already owns intra-generation DAGs (every `_workflow()`
 dict in image_models.py/video_models.py *is* a graph, executed by ComfyUI's
 own `/prompt` API); a Jinx-level generic DAG engine on top of that would be
-redundant. See ORCHESTRATION_PLAN.md §9/§10.
+redundant. See ARCHITECTURE.md, "Generation and operations".
 
 Each operation takes an existing archived artifact as input and produces a
 new one, provenance-linked via `generations.parent_id` (Phase 4). A
@@ -10,8 +10,8 @@ multi-step chain, if one is ever needed, is just sequential Python calls
 into this module — no different in kind from chat_visuals' existing
 synchronous-compose precedent.
 
-`generate_image` isn't listed here even though ORCHESTRATION_PLAN.md's §9
-sketch includes it — it already has its own dedicated route (`POST /image`)
+`generate_image` isn't listed here because it already has its own dedicated
+route (`POST /image`)
 with no input artifact, so routing it through here too would just be a
 second, redundant way to do the same thing. Only the operations that
 genuinely need input-artifact resolution belong in this table.
@@ -37,8 +37,7 @@ OPERATIONS: dict[str, OperationSpec] = {
 class OperationError(ValueError):
     """A well-formed 400: unknown operation, missing/wrong-kind/missing-file
     input artifact, or no installed model supports the capability. Caught
-    once at the api/main.py route boundary — see ORCHESTRATION_PLAN.md §12's
-    "Missing/corrupted artifact file" row."""
+    once at the api/main.py route boundary."""
 
 
 def _resolve_input(spec: OperationSpec, input_artifact_id: str | None, user_id: str) -> tuple[dict, bytes]:

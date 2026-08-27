@@ -229,6 +229,8 @@ def list_models(kind: str) -> list[dict]:
                 "source_url": install.get("source_url"),
                 "downloadable": bool(install.get("files")),
                 "capabilities": profile.get("capabilities") or [],
+                "negative_prompt_supported": bool(profile.get("negative_prompt_supported", False)),
+                "default_negative_prompt": profile.get("negative_prompt"),
             }
         )
     return out
