@@ -1,276 +1,282 @@
 # Jinx UI contract
 
-This repository is not managed by Hallmark and does not use a Hallmark theme.
-The visual source of truth is shadcn/ui (`components.json`, `src/components/ui/*`)
-plus the token layer in `src/app/globals.css` and the interaction rules below.
-Do not reintroduce Coral, decorative theme systems, hand-rolled `.btn`/`.card`/
-`.field-control`-style utility classes, or one-off page styling.
+Jinx should feel like a calm desktop tool: content-first, precise, compact, and
+honest about local runtime state. This file is the visual and interaction source
+of truth. `components.json`, `src/components/ui/`, and
+`src/app/globals.css` are the implementation sources of truth.
 
-## Product direction
+## Status language
 
-Jinx is a local AI workspace for conversation, image generation, video
-generation, archive review, and device/model settings. The UI should feel like
-a calm, capable tool: content first, obvious state, compact controls, and no
-marketing language inside workbenches.
+Some rules describe the accepted desktop direction before its screens exist:
 
-The interaction principles are informed by OpenAI's public Apps SDK UI
-guidance: use the lightest surface that supports the task, keep primary actions
-clear, make rich media expandable, preserve user edits, and provide accessible
-states for loading, error, and selection. These are principles, not a copy of
-OpenAI branding or layout.
+- **Current** means implemented in the self-hosted web UI.
+- **Target** means accepted for the desktop redesign and must not be described
+  as shipped until implemented.
 
-The shared shell takes interaction cues from the current
-[Open WebUI](https://github.com/open-webui/open-webui) project: a compact
-workspace rail, route-level content, a quiet top bar, and a joined composer.
-Open WebUI is a visual/interaction reference only; Jinx remains a Next.js
-wrapper over its own local Ollama, ComfyUI, SQLite, archive, and pairing APIs.
+The target surfaces are Onboarding, Model Library, Diagnostics, Character
+Library, and the public download site.
 
-## Component system
+## Design system
 
-Every interactive primitive (buttons, inputs, dialogs, menus, tabs, etc.)
-comes from shadcn/ui, generated into `src/components/ui/` and never hand-
-edited beyond what a task specifically requires. This project uses shadcn's
-`radix-nova` style with a `neutral` base color and `lucide-react` icons
-(`components.json` is the source of truth for these choices — do not run
-`shadcn init` again or change its style/baseColor without updating this file).
-Radix primitives (via the unified `radix-ui` package) sit underneath: Popover
-for the model picker, AlertDialog for confirmations, Dialog for the settings
-shell and archive preview, DropdownMenu for session and composer actions,
-Accordion only for optional model pulls and revoked-device details, RadioGroup
-for the pairing network choice, and Command (`cmdk`) for searchable pickers.
-Settings navigation is a simple searchable list, not a tab strip or setup
-wizard.
+- Use shadcn/ui's `radix-nova` components and neutral base color.
+- Use Lucide icons. `Logomark.tsx` is the only custom-symbol exception.
+- Use semantic OKLCH tokens from `globals.css`; avoid raw page-specific color
+  systems.
+- Dark mode uses `data-theme="light"|"dark"` on `<html>`, with the
+  pre-paint script in `layout.tsx`. Do not introduce `next-themes` or a
+  `.dark`-class contract.
+- Use Geist Sans for interface text, Geist Mono for compact technical labels,
+  and the existing Inter-based `font-reply` only for chat reply prose.
+- Prefer separators and spacing over cards. Use a Card only when content is a
+  genuinely independent surface; never nest cards for visual decoration.
+- Controls have explicit labels, visible focus, and a 44×44px minimum target.
+- Use one primary action per task.
+- Motion is limited to short opacity/position transitions, never delays work,
+  and respects `prefers-reduced-motion`.
 
-Icons are lucide-react exclusively — no hand-drawn inline SVGs. `Logomark.tsx`
-is the one deliberate exception (the app's own mark, not a generic icon).
+Do not add gradients, texture, glow-heavy AI styling, colored full-bleed
+workbench backgrounds, decorative offset shadows, or one-off component
+imitations.
 
-Character profiles and their memories/lore belong in the Characters section
-of Settings. Chat only exposes the lightweight character picker and current
-character identity; do not bring the removed browser-context drawer back into
-the conversation workspace.
+## Shared shell
 
-**Button sizing**: a global `button, .action-target { min-width/min-height:
-2.75rem }` rule (44px) in `globals.css` sits on top of shadcn's own button
-sizes, which are natively more compact (28–36px depending on `size`). This is
-deliberate — a stated accessibility floor, not a bug — every button in the
-app renders at least 44×44px regardless of its shadcn `size` prop. Confirmed
-by measuring actual rendered button heights across the app; keep this rule
-unless a future decision explicitly changes the tap-target policy.
+Current workspace routes use `AppRail`, a quiet header, and one scrolling main
+region. The rail is compact by default and can be expanded manually; the
+preference persists under `jinx:rail-expanded`.
 
-## Visual system
+On desktop Chat, `ChatClient.tsx` owns the session list and portals it into
+`AppRail` through `ChatRailSlot.tsx`. On narrow screens it renders that same
+list inline. A media query chooses one placement so duplicate ids, state, and
+event handlers are never mounted.
 
-- **Palette:** shadcn's neutral OKLCH tokens (`--background`, `--foreground`,
-  `--card`, `--popover`, `--primary`, `--secondary`, `--muted`, `--accent`,
-  `--destructive`, `--border`, `--input`, `--ring`, plus the `--sidebar-*`
-  set) — light values in `:root`, dark values in `:root[data-theme="dark"]`.
-  Use Tailwind's generated utilities (`bg-background`, `text-muted-foreground`,
-  `border-border`, `text-destructive`, etc.), never a raw `var(--...)` unless
-  writing plain CSS. No coral, amber, neon, gradients, texture, or colored
-  full-bleed cards.
-- **Dark mode:** driven by a `data-theme="light"|"dark"` attribute on
-  `<html>`, **not** shadcn's usual `next-themes` + `.dark` class convention —
-  this repo does not depend on `next-themes`. `layout.tsx`'s inline pre-paint
-  script sets the attribute before first paint (reading `localStorage`, then
-  `prefers-color-scheme`) to avoid a flash of the wrong theme;
-  `ThemeToggle.tsx` mirrors that logic at runtime. `globals.css`'s
-  `@custom-variant dark (&:is([data-theme="dark"] *));` retargets Tailwind's
-  `dark:` variant to match this attribute instead of a `.dark` class — if you
-  ever add a component whose `dark:` utilities aren't taking effect, this is
-  the line to check first.
-- **Typography:** Geist Sans for the interface, Geist Mono for compact labels
-  (`font-mono text-xs uppercase tracking-wide` is the standard "eyebrow"/
-  status-label pattern, replacing the old `.eyebrow`/`.mono-label` classes),
-  and the existing narrow reply-prose exception (`font-reply`, Inter, chat
-  markdown output only). Use sentence case for functional headings and labels.
-- **Surfaces:** shadcn's `Card` for boxed content; 12px–14px corners by
-  default (`rounded-xl`/`rounded-lg`), very soft elevation
-  (`ring-1 ring-foreground/10`) only where a surface is actually layered.
-  Avoid cards inside cards and decorative offset shadows.
-- **Controls:** 44px minimum targets (see "Button sizing" above), explicit
-  labels, clear focus, and one primary action per task. The model selector
-  (`InstalledModelPicker.tsx`) is a Popover+Command combobox — Radix handles
-  viewport collision/flip and portal rendering, so it can never be clipped by
-  a workbench card; `menuPlacement` ("above"/"below"/"auto") maps to Radix's
-  `side` prop with `avoidCollisions` left on.
-- **Motion:** short opacity/position transitions only. Every animation must
-  respect `prefers-reduced-motion` and must never delay a task.
+The desktop edition should preserve this workspace model. Onboarding is a
+temporary first-run flow, not permanent shell navigation.
 
-## Page rules
+Desktop is single-instance. Open the shell immediately and represent runtime
+startup with a brief, non-blocking **Starting local AI** status. A bounded
+startup failure transitions to Diagnostics with preserved logs and one clear
+repair action rather than leaving an indefinite loading screen.
 
-- `/chat` is a conversation workspace: on desktop (`md` and up) the session
-  list (new/search/history) lives inside the widened `AppRail`, not as a
-  column inside the page itself. `AppRail.tsx` widens from `w-[4.25rem]`
-  (icon-only) to `w-[19rem]` while expanded. Its primary route navigation is
-  always the same vertical list on every route; on `/chat`,
-  `ChatClient.tsx`'s session list fills the flexible region below that stable
-  navigation instead of replacing it with a route-specific horizontal icon
-  strip. Expansion
-  defaults to on for `/chat` and off elsewhere, but a manual toggle button
-  (under the logo, `PanelLeftClose`/`PanelLeftOpen`) lets the user override
-  that default on any route; the override is persisted in `localStorage`
-  (`jinx:rail-expanded`) and then wins on every route until toggled again.
-  The session list is owned entirely by `ChatClient.tsx` (all its state/handlers
-  stay there); it reaches the rail via `ChatRailSlot.tsx`, a small context
-  that hands `AppRail` a DOM node to register and `ChatClient` a node to
-  `createPortal` its session-list JSX into — AppRail never owns chat-session
-  state. Below `md`, the rail is hidden entirely (as it always was) and
-  `ChatClient` renders the same session-list JSX inline instead, above the
-  chat panel, via `useMediaQuery("(min-width: 768px)")`
-  (`src/lib/use-media-query.ts`) choosing one placement or the other — never
-  both at once, which is what keeps `#chat-sessions-heading`/
-  `#conversation-search` from colliding. Messages stay in the center, composer
-  anchored at the bottom; the composer is a single surface with model and
-  visual controls inside it. Its plus menu can assign one active character to
-  an empty chat and toggle that chat's internet access, alongside adding photos
-  and files, choosing an image from Archive, or entering Create image mode.
-  Character assignment becomes disabled after the first message; the selected
-  character remains visible in the transcript and branches inherit it. Attached
-  image previews and a small Create image/Edit image badge keep the inferred
-  mode visible without turning the composer into a second panel. The image
-  model picker appears in the same toolbar only when a visual action is
-  active, while the existing chat model picker remains independent. The
-  message thread keeps a custom `role="log"`
-  scroll-anchored container (no shadcn equivalent) and React's
-  `ViewTransition` for message enter animation — don't replace either.
-- `/image` and `/video` are control-panel-plus-canvas workbenches, not two
-  floating cards: a narrow (~380px) borderless controls column on the left
-  (prompt is the visually dominant field) separated from the canvas only by
-  a `border-r` (desktop) or `border-b` (stacked mobile), never a `Card`. The
-  output side is a `flex-1` canvas — a soft `bg-muted/40` surface with no
-  border, no card chrome — that fills the remaining width and stretches to
-  the page's available height (via `.app-page`'s existing `min-height: 100%`
-  plus `flex-1` down the tree) so it doesn't end in an empty region on tall
-  viewports. Canvas states share one consistently-sized frame so switching
-  between them doesn't jolt the layout; a quiet `font-mono` "Output" label
-  plus a small dot+text status sits above the frame, sourced from real job
-  status (`useGeneration().image`/`.video`), not a synthetic label. A
-  finished render gets an artifact-style metadata line (model, and for
-  images resolution/completion time; for video the clip count when clips
-  were joined) and an action row (Open / Save / Regenerate, plus Animate on
-  `/image` only) below it, all built on functionality that already existed
-  (the same data-URI/result-endpoint download, and `generate()`/
-  `video.setSourceImage` calls the page already made) — don't wire an action
-  with no real handler behind it. Do not add an explanatory hero above the
-  controls.
+A shell-level Downloads control shows the active transfer and queued count. It
+opens a queue drawer with pause, resume, cancel, retry, transferred size, speed,
+and remaining-time information. This state survives workspace navigation and
+application restarts.
 
-  `/image`'s model/resolution and future generation settings — seed, steps,
-  sampler, guidance, aspect ratio — sit in a small-label `grid-cols-2`
-  cluster below the prompt so new fields tile in without redesigning the
-  panel; image canvas states are idle/queued/generating/error/cancelled/
-  ready.
+## Workspace rules
 
-  `/video`'s "join several short clips" option is a plain checkbox row (no
-  nested card) with muted helper text and a clips-count field that only
-  appears once checked; the model picker is preceded by a visible "Model"
-  label and shows a short form in the trigger (e.g. "Wan 2.2 14B ·
-  Lightning", via `ModelPicker`'s `shortVideoLabel`) with the full registry
-  label still available via `title` and in the finished-render metadata
-  line. Video canvas states are idle/queued/preparing/generating/stitching/
-  error/cancelled/done, derived from the job's real `status`/`statusText`
-  (`api/video_models.py`'s "enhancing prompt…"/"clip N/M"/"joining
-  clips…") — there is no distinct "loading model" signal from ComfyUI to
-  show, so don't invent one. Clip progress (`ProgressBar`, reused from the
-  model-download UI) shows real 0–1 progress during a joined render and
-  falls back to its indeterminate state for a single, non-chained render.
-- `/archive` is a simple media library with a responsive grid of `Card`s, a
-  `Dialog`-based preview, download, and delete actions.
-- `/settings` is a focused settings dialog over the current workspace, modeled
-  on desktop application settings: the app remains visible but dimmed behind a
-  centered, wide panel with a left navigation pane and one selected section in
-  the right pane. The dialog closes with Escape, the close control, or the
-  backdrop and returns to `/chat`; preserve the section in `?section=` for deep
-  links. The left pane contains a search field and compact labeled navigation
-  for `General`, `Models`, `Devices`, and `System`. The right pane owns the
-  scroll position and uses generous heading rhythm plus one-level bordered
-  setting groups. Do not add onboarding chrome, assistant branding, a helper
-  column, or nested cards.
+### Chat
 
-  `General` owns the optional system prompt. `Characters` owns profile creation,
-  editing, archive/restore, default selection, model/tool permissions, memory
-  and lore review, and the one-time browser Context import. Do not foreground
-  the assistant name or tagline. `Models` puts the default chat, image, and video
-  selectors in one consistent group, then lists downloadable image/video
-  models as flat rows with friendly names, installed state, technical details,
-  and real download progress. `Devices` owns pairing, route choice, active
-  devices, and revoked devices. `System` owns read-only local service, GPU,
-  and model-library health. Keep save state visible only when the form is
-  dirty, saving, saved, or errored.
+- Keep messages centered and the composer anchored at the bottom.
+- Treat the composer as one joined surface containing model, character, tool,
+  attachment, and visual controls.
+- A character can be assigned only before the first message and remains visible
+  afterward. Branches inherit it.
+- Chat visual mode exposes the image model only while a visual action is active.
+- Preserve the custom scroll-anchored `role="log"` container and accessible
+  streaming/loading states.
+- Target: move profile management out of Settings into a Character Library
+  reached from Chat. Chat itself keeps only selection and current identity.
 
-  On narrow screens, the dialog fills the viewport with a compact top
-  navigation strip and a scrollable selected section while the same close and
-  deep-link behavior remains intact. Do not add fake settings for capabilities
-  that have no existing handler or API.
-- `/code` is a focused local coding workspace, not a dashboard or a VS Code
-  clone. Its layout is an editor grid: a lazy file explorer on the left, the
-  Monaco editor in the center, an optional Jinx assistant on the right, and a
-  collapsible PTY terminal along the bottom. The assistant receives only the
-  active/selected/referenced files and an intentional tail of terminal output;
-  it proposes hash-guarded diffs that the user explicitly applies. It never
-  runs AI-generated commands or writes files behind the user's back.
+### Studio
 
-  Workspace paths are always relative to the configured `JINX_WORKSPACE_ROOT`
-  mount. Docker maps `JINX_WORKSPACE_HOST_ROOT` to `/workspaces`; SQLite stores
-  only the relative project path, never an arbitrary host path. Every file
-  operation normalizes and re-checks the path under that selected project.
-  The terminal is upgraded with a short-lived, one-time WebSocket token so
-  the browser does not receive the internal FastAPI secret. Keep the Code
-  screen compact, use separators instead of nested cards, and preserve the
-  collapsible assistant/terminal states on narrow layouts. On narrow screens,
-  Jinx opens in a bounded assistant drawer rather than removing the assistant
-  entirely. Terminal output is captured locally but is sent to the assistant
-  only when the user explicitly enables its context option. The explorer may
-  switch to the bounded local project index for symbol/reference search; the
-  index is opt-in, incremental, and never an embedding or cloud service.
-  Git status/history is read-only. Detected package/Make/Python tasks are
-  copyable suggestions, never commands executed by Jinx. Multiple terminal
-  tabs remain explicit user-owned PTY sessions. Optional diagnostics and
-  completions use only owner-configured local language servers; a missing
-  server is a quiet unavailable state, not a reason to block editing.
+- Image and Video are modes of one Studio workspace rather than unrelated
+  navigation destinations. Show Video only when both the release and current
+  computer support it; otherwise explain why it is unavailable without a dead
+  or misleading control.
+- Use a control-column plus output-canvas workbench, not two floating cards.
+- The prompt is the dominant control. Related generation controls tile in a
+  compact two-column grid.
+- The output canvas fills the remaining space and preserves its frame size
+  across idle, queued, running, error, cancelled, interrupted, and ready states.
+- Progress, status text, and warnings come from real job state.
+- Finished media shows concise provenance and only actions with real handlers.
+- Image supports installed compatible LoRA stacks. Video exposes source-image
+  requirements and joined-clip progress without inventing unsupported runtime
+  states.
 
-  Chromium's File System Access API may provide a native-folder fallback when
-  the configured mount is unavailable. Native editing remains hash-guarded,
-  but server-side indexing, PTY sessions, and language services stay disabled
-  until the project is opened inside the configured mount. Assistant plans and
-  command suggestions are display-only, and every proposed edit still needs
-  an explicit user review and apply action.
-- The shared shell uses a compact desktop rail (`AppRail.tsx`) for route
-  navigation and keeps the existing horizontal `HeaderNav.tsx` links as a
-  small-screen fallback. Do not re-add a persistent footer that reduces the
-  chat work area.
-- `/` is the browser-facing marketing front door, not a workspace page — it is
-  the one route `AppChrome.tsx` renders outside the `AppRail`/`Header`
-  workspace shell entirely, under its own minimal `LandingHeader.tsx` (logo
-  and one primary "Open Jinx" CTA). It may
-  explain the product briefly, but it must send users into a task quickly. The
-  landing header stays minimal with the Jinx logo and one primary `Open Jinx`
-  CTA, not a row of route links.
-  **`/` is also the one documented exception to "no gradients/full-bleed
-  color/decorative illustration"**: its hero band (`LandingHeader.tsx` +
-  `page.tsx`'s hero `<section>`) is deliberately a fixed dark band
-  (`bg-neutral-950`, literal white text/border utilities, not semantic
-  tokens) regardless of the app's own light/dark toggle. Below the hero, a framed
-  "window chrome" preview of the real chat UI (`AppPreviewFrame` in
-  `page.tsx`, hand-built from the same tokens/components as the real app —
-  not a screenshot, so it never risks leaking real conversation data) mirrors
-  LM Studio's screenshot-under-the-fold pattern, then the page reverts to
-  normal theme-aware surfaces for the capability section. The landing hero is
-  intentionally centered and sparse: one filled primary CTA, one quiet text
-  link, a short supporting sentence, and no implementation metadata row. The
-  capability section uses quiet three-column links rather than repeated
-  horizontal separator lines. This exception is
-  scoped to `/` only — never reuse `bg-neutral-950`/literal white utilities
-  inside any workspace page.
+### Archive
+
+Use a responsive media grid, expandable preview, download, derived operations,
+and guarded deletion. Keep prompts, model provenance, and parent/derived
+relationships understandable without turning cards into metadata dumps.
+
+### Code
+
+Use an editor grid: lazy explorer, Monaco editor, optional assistant, and
+collapsible PTY terminal.
+
+- Paths remain relative to the configured workspace root.
+- Editing is hash-guarded.
+- Git inspection is read-only.
+- Tasks and AI-generated commands are copyable suggestions, never automatic
+  execution.
+- Assistant changes require explicit review and apply.
+- Terminal output reaches the assistant only when the user enables it.
+- Native-folder fallback may browse/edit, but indexing, PTY, and language
+  services require a configured server mount.
+
+## Target product surfaces
+
+### Onboarding
+
+Onboarding is resumable and ends with the first successful local chat:
+
+1. Welcome and local-inference promise
+2. Hardware, driver, network, and disk compatibility
+3. Model Library storage location and first-install network requirement
+4. Managed runtime download and verification
+5. Recommended starter-model confirmation and download
+6. First conversation
+
+Show download size, completed work, current action, and recoverable errors.
+Interrupted downloads resume; verified components are not fetched twice.
+Unsupported hardware receives a clear compatibility screen and Diagnostics
+access rather than a dead application or false success.
+
+Report capability support independently for Chat, Image, and Video as
+supported, limited, or unavailable. Allow useful supported capabilities while
+preventing incompatible model installation. Published thresholds come from
+measured hardware tests rather than model file-size guesses.
+
+No account is required. The first beta performs no automatic telemetry or crash
+upload. Diagnostics may create a reviewable support bundle that excludes
+credentials and user content by default; the user explicitly saves or shares
+it.
+
+### Model Library
+
+Model installation is operational work, not a preference. Organize it around:
+
+- Discover
+- Installed
+- Chat
+- Image
+- Video
+- Imported
+
+Use a searchable compact list with category filters and a persistent details
+panel. Reserve a larger featured treatment for the recommended starter model;
+do not turn the catalog into a marketplace grid of repetitive cards.
+
+Supported model entries show purpose, source, license, download size, estimated
+hardware needs, compatibility, and installed state before the primary action.
+Imported models are clearly distinguished from tested entries.
+
+Acquisition is explicit and separate from hardware fit. Every entry is labeled
+Downloadable, Terms required, Import only, or Unavailable. Terms-required
+models open a focused review/acceptance step; import-only models explain where
+the user must obtain the file; unavailable entries have no enabled install
+action. Never disguise a missing license or source as a generic download error.
+
+Use a persistent queue with one active transfer and queued follow-ups. Support
+pause/resume where the source permits, cancel, retry, navigation-safe progress,
+and restart recovery. Closing Jinx safely pauses an active transfer; the next
+launch resumes eligible work. Storage management and model removal belong here.
+
+Advanced import scans only a user-selected folder and reuses compatible files
+without copying. Before removal, show defaults and conversations that reference
+the model; block removal during active work, preserve history and artifacts,
+and explain how to reinstall or switch before the next affected chat turn.
+
+LoRA discovery, metadata, compatibility, and removal also belong in Model
+Library, not Settings.
+
+### Diagnostics
+
+Diagnostics explains and repairs runtime, GPU, driver, storage, download, and
+service problems. Present a human-readable diagnosis first and make raw logs
+available second. Repair acts on one managed component without deleting models
+or user creations.
+
+Provide **Create support bundle** and **Report an issue** actions. Creating a
+bundle saves a locally reviewable artifact; reporting opens the project issue
+form in the system browser. Nothing is attached or uploaded automatically.
+
+### Settings
+
+Settings contains only six durable-preference sections:
+
+- **General:** assistant identity, default workspace, and startup behavior
+- **Appearance:** theme and presentation preferences
+- **Privacy & Internet Tools:** network permissions and MCP connections
+- **Data & Backups:** export, explicit import, retention, and user-data location
+- **Updates:** Stable/Beta channel, available version, and restart state
+- **About & Licenses:** version, acknowledgements, notices, and source links
+
+Render these through a narrow section-navigation column and one calm content
+pane built from labeled rows, dividers, and occasional grouped panels. They are
+not six dashboard cards.
+
+Simple toggles and selects save immediately with a subtle status indicator.
+Multi-field editors such as system prompts and MCP definitions use explicit
+Save and Cancel boundaries.
+
+Model downloads, LoRAs, characters, runtime health, repair, and initial setup do
+not belong in Settings. Paired Devices can return as a Connections area when
+the desktop edition restores mobile pairing.
+
+## Public landing page
+
+Target: the public site is a separate static acquisition/download build, not a
+route or asset bundle inside the installed app. Tauri opens Onboarding or the
+last workspace. Desktop and self-hosted editions share workspace components;
+the public site may share tokens and privacy-safe preview components but not
+marketing navigation, analytics, or behavior.
+
+The hero sells one outcome:
+
+> A private AI workspace for chat, creation, and code—running on your PC.
+
+Until Code ships in the desktop edition, beta copy instead promises:
+
+> Private AI for chat and creation—running on your PC.
+
+Use the same neutral, precise visual family as the product, elevated with
+restrained editorial typography and real, privacy-safe product imagery. Remove
+the current warm-theme divergence, decorative orb, rotating-word dependency,
+and “Open Jinx” CTA.
+
+Product imagery comes from real Jinx surfaces populated with deterministic demo
+content. Use one strong desktop composition near the hero and focused Chat and
+Studio captures later. Do not use real history, generated UI mockups, fake
+browser chrome, or controls that are absent from the application.
+
+Until a signed desktop beta exists, the primary action is **Self-host Jinx** and
+the Windows edition is described as coming. Once the signed beta is verified,
+switch the primary action to **Download for Windows**. Place supported
+Windows/NVIDIA requirements and expected download/storage implications next to
+it. Link the advanced Linux/self-hosted edition separately.
+
+Recommended narrative:
+
+1. Outcome-led hero and download
+2. Real workspace preview
+3. Chat and Studio as the two desktop-beta jobs; Code is labeled self-hosted
+4. How local inference and optional network tools differ
+5. Model choice, storage, and hardware expectations
+6. Privacy and local data ownership
+7. Compatibility/download call to action
+
+Do not invent pricing, testimonials, customer logos, compliance claims,
+platform support, or an available installer.
+
+## Responsive and accessibility requirements
+
+- Preserve a clear heading hierarchy and logical focus order.
+- Keyboard users can reach every action and escape dialogs/sheets.
+- Selection and status never rely on color alone.
+- Loading, empty, error, cancelled, interrupted, and offline states have text.
+- Rich media is expandable and retains accessible labels.
+- Narrow screens reduce columns and move navigation; they do not hide required
+  functionality without an intentional mobile scope decision.
+- Every animation honors reduced motion.
 
 ## Engineering constraints
 
-The redesign is presentation-only. Preserve API routes, local-only behavior,
-model persistence, chat/session state, generation polling, archive storage,
-and pairing flows. Prefer shadcn/Radix primitives (`src/components/ui/*`)
-over hand-rolling a new interactive component — that's the whole point of
-this system now. Keep bespoke layout classes only where there's genuinely no
-shadcn equivalent (`.chat-workspace`, `.chat-panel`, `.chat-composer*`,
-`.chat-markdown`, `.app-shell`/`.app-frame`/`.app-column`/`.app-main`/
-`.app-page`) — all retargeted onto the new tokens; don't reintroduce the old
-`--color-paper`/`--color-ink`/`--color-rule`/etc. token names, which were
-fully removed. Keep the stylesheet small and avoid page-specific override
-stacks.
+Visual work preserves route behavior, local-inference guarantees, user edits,
+job polling, archive persistence, Range support, and pairing compatibility.
+
+Prefer existing shadcn/Radix primitives. Bespoke CSS is reserved for layout
+with no component equivalent, such as the application shell, Chat workspace,
+composer, markdown, and output canvas. Keep those rules token-based and avoid
+page-specific override stacks.

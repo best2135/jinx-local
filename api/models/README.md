@@ -1,92 +1,155 @@
-# Model registry
+# Model registry contract
 
-`image.json` / `video.json` are the hot-swappable model lists for
-`image_models.py` / `video_models.py` — loaded via `api/model_registry.py`.
+`image.json` and `video.json` define the generation models Jinx knows how
+to drive. `api/model_registry.py` loads them once at backend startup.
+`api/models_download.py` adds installed/downloadable state and performs
+registry-backed downloads.
 
-**To add or swap a model:** add/edit an entry here, then place the matching
-checkpoint file(s) in ComfyUI's `models/checkpoints` (or `models/diffusion_models`
-/ `models/unet`, `models/clip`, `models/vae` for split-file models like Flux and
-Wan) directory. No Python code changes needed. Restart the FastAPI process to
-pick up the new registry (it's loaded once at import time).
+The JSON files—not this README—are the exact current catalog.
 
-`${VAR_NAME}` in a string value is substituted from `config.py`'s env vars at
-load time (currently just `${COMFYUI_CKPT}` on the `juggernaut` image entry) —
-everything else is a literal filename that must exist in ComfyUI's models
-folder.
+## Adding or changing a model
 
-Each image model also declares a `lora_family`. This is the training family
-used for compatibility checks, which is deliberately separate from the graph
-loader `type`: for example WAI-NSFW-Illustrious uses the SDXL checkpoint graph
-but accepts `illustrious` LoRAs, while SDXL Base accepts `sdxl` LoRAs.
+For a model using an existing workflow `type`:
+
+1. Add or edit its JSON entry.
+2. Provide the required filenames and loader fields for that workflow type.
+3. Declare at least one valid `capabilities` value.
+4. Add accurate install size, source, license, and file metadata.
+5. Place the files in the matching ComfyUI model subfolders or let Jinx
+   download them.
+6. Restart FastAPI and verify listing, installation detection, generation,
+   provenance, and failure behavior.
+
+Adding a new workflow family also requires a graph builder in
+`api/image_models.py` or `api/video_models.py`. The registry is
+hot-swappable data for supported workflow types; it is not a generic ComfyUI
+workflow interpreter.
+
+`${VAR_NAME}` placeholders are substituted from caller-provided
+configuration values. Keep environment defaults in `api/config.py`.
+
+## Required concepts
+
+### Capabilities
+
+Every entry has a non-empty `capabilities` array using values from
+`api/capabilities.py`:
+
+- `text_to_image`
+- `image_to_image`
+- `upscale`
+- `text_to_video`
+- `image_to_video`
+
+Chat capability is discovered from installed Ollama tags rather than stored in
+these registries.
+
+### Workflow type
+
+`type` selects the Python workflow builder and therefore determines which
+loader fields are required. Keep product capability separate from graph shape:
+two models can expose the same capability through different workflow types.
+
+### Installation
+
+An `install` object describes:
+
+- `size_gb`
+- `license` and `license_note`
+- upstream `source_url`
+- the files Jinx may download, including URL, ComfyUI subfolder, and filename
+
+An empty `files` list means the model cannot be installed automatically.
+Explain the manual path in `license_note`; do not fabricate a direct URL or
+bypass provider authentication.
+
+Hugging Face gated downloads require a token from a user who has accepted the
+upstream license. CivitAI or other browser-gated sources may remain manual.
+Jinx does not redistribute weights or grant rights beyond upstream licenses.
+
+### Desktop Model Library availability
+
+Before the desktop Model Library ships, each curated entry must have one
+acquisition state in addition to its installed and hardware-compatibility
+state:
+
+- **Downloadable** — Jinx may fetch the artifact directly from its declared
+  source.
+- **Terms required** — the user must review or accept upstream terms before
+  Jinx can fetch it.
+- **Import only** — Jinx may run a compatible file the user obtained but does
+  not provide the download.
+- **Unavailable** — source, license, or distribution information is incomplete.
+
+These states must not be inferred from a URL alone. No model weight belongs in
+the signed application installer. Existing entries with incomplete provenance,
+including the WAI NSFW entry, remain unavailable for desktop installation until
+their source and license metadata are completed.
+
+Large split-file families often share text encoders, VAEs, base weights, or
+LoRAs. The downloader skips verified files already present, so registry entries
+may repeat shared file declarations.
+
+### Hardware hints
+
+Catalog sizes and VRAM hints are advisory. Runtime memory depends on resolution,
+offloading, precision, other loaded models, and workflow details. Never turn an
+approximate install size into a claim of exact VRAM compatibility.
+
+## Installed detection and downloads
+
+Installed state is derived from the required files on disk. Registry downloads:
+
+- run as durable jobs;
+- write resumable partial files where supported;
+- expose progress and errors;
+- skip completed shared files; and
+- never silently fall back to another model when a file is missing.
+
+The current self-hosted UI exposes this under Settings. The accepted desktop
+design moves it to Model Library with curated supported entries and a clearly
+separate Imported area.
+
+Desktop import scans only a folder the user selects. Reuse compatible files in
+place rather than copying them, and label assets without verified registry
+metadata as Imported. Before deletion, show defaults and conversation
+references, block removal during active work, and preserve historical chats and
+generated artifacts.
 
 ## Image LoRA library
 
-Image LoRAs are independent from the base-model registry. Place `.safetensors`
-or `.pt` files in ComfyUI's `models/loras/` directory, then open Settings →
-Models. Jinx discovers them automatically and stores only their metadata in
-SQLite. Configure the training family, optional comma-separated trigger words,
-and default strength before selecting a new file.
+Image LoRAs are not duplicate base-model entries. Jinx discovers
+`.safetensors` and `.pt` files under ComfyUI's `models/loras` directory
+and stores logical metadata in SQLite:
 
-The Image workspace and paired phone can build an ordered stack of up to four
-compatible LoRAs. The API accepts logical LoRA ids rather than filesystem paths,
-resolves the complete stack before starting a job, restores configured trigger
-words after local prompt enhancement, chains ComfyUI `LoraLoader` nodes in the
-selected order, and stores a versioned plan in generation provenance. Character
-profiles can save a separate default stack per training family. Video model
-LoRAs such as Wan Lightning remain owned by `video.json` and are excluded from
-the image library.
+- training family
+- trigger words
+- default strength
+- installed/compatible state
 
-The provenance shape reserves `schedule` and `mask` fields for ComfyUI's hook
-keyframes and conditioning masks. They are currently `null`; exposing those
-features requires explicit mask/timeline controls rather than guessing values
-from an ordinary image prompt.
+Each image registry entry declares `lora_family`. This is the training family,
+not necessarily the workflow `type`; an Illustrious checkpoint can use the
+SDXL graph while rejecting ordinary SDXL LoRAs.
 
-Every entry must also carry a non-empty `"capabilities"` array (e.g.
-`["text_to_image"]`, `["text_to_video", "image_to_video"]`) — `model_registry.py`
-raises at load time if one is missing. Valid values are the `api/capabilities.py`
-`Capability` enum's six members; `api/capabilities.installed_models_for()` is
-how a caller asks for "an installed model that can do X" without hardcoding
-model keys.
+Image requests carry an ordered stack of logical LoRA ids. The backend validates
+the full stack, restores configured trigger words after prompt enhancement,
+chains loaders in order, and records a versioned provenance plan. Character
+profiles may keep family-specific default stacks.
 
-**`video.json`'s `wan22` entry ships with placeholder filenames** matching
-the Comfy-Org repackaged Wan 2.2 14B naming convention at the time this was
-written — this space moves fast and repackaging names drift. Verify the
-exact filenames against whatever you actually download and update the JSON
-to match; `video_models.py` raises a clear error (via ComfyUI's own
-validation) rather than silently falling back if a checkpoint is missing, so
-a filename mismatch surfaces immediately, not as a mysterious hang.
+Video acceleration LoRAs declared inside `video.json` belong to that video
+workflow and do not appear in the image LoRA library.
 
-## Downloading from the app (recommended)
+## Manual installation
 
-Settings → Models lists every entry below with its size, license, and
-install status, and can download `base` (already installed by
-`scripts/install.sh`), `flux`, and `wan22` directly — no terminal needed. Flux
-is gated on Hugging Face, so it needs a Hugging Face token pasted into
-Settings first (an account with the FLUX.1-dev license accepted). Juggernaut
-XL is CivitAI-only and CivitAI blocks programmatic downloads, so it always
-stays a manual step (Settings shows the same instructions as the table
-below). This reads the `install` block each registry entry carries
-(`size_gb`, `license`, `files` — the URLs/subfolders/filenames to fetch) —
-see `api/models_download.py`.
+When automatic installation is unavailable:
 
-The manual path below still works and is the only option for Juggernaut, or
-if you'd rather not put a Hugging Face token in the app.
+1. Follow the registry entry's `source_url`.
+2. Review and accept the upstream license.
+3. Download the exact files expected by the entry.
+4. Place them in the declared ComfyUI subfolders.
+5. Update filenames in the registry if the upstream repackaging changed.
+6. Restart FastAPI and verify installed detection.
 
-## Optional models (not auto-installed)
-
-`scripts/install.sh` only auto-downloads the `base` image model (SDXL 1.0,
-permissively licensed, ~6.5GB). These three are left out — large downloads,
-and in one case a license that needs a deliberate opt-in:
-
-| Registry entry | Where to find it | Target subfolder | Notes |
-|---|---|---|---|
-| `juggernaut` (image) | CivitAI — search "Juggernaut XL" | `models/checkpoints/` | CivitAI increasingly gates programmatic downloads behind an account/API key; a browser download + manual copy into the volume may be simpler than scripting it. |
-| `flux` (image) | Hugging Face — `black-forest-labs/FLUX.1-dev` (unet/clip/vae) | `models/diffusion_models/`, `models/text_encoders/`, `models/vae/` | **Non-commercial license (Black Forest Labs)** — read it before use, this repo does not redistribute the weights or imply a license grant. Gated on Hugging Face; needs an accepted-license account + token. |
-| `wan22` (video) | Hugging Face — search "Comfy-Org Wan 2.2 repackaged" | `models/diffusion_models/`, `models/text_encoders/`, `models/vae/` | ~30GB total across the high-noise/low-noise UNETs + clip + vae. Repackaging filenames drift over time — always verify against `video.json` after downloading. |
-
-Once downloaded into the right subfolder (matching the filename already in
-`image.json`/`video.json`, or after you edit the JSON to match what you
-actually got), use `scripts/fetch-optional-model.sh <url> <subfolder>
-<filename>` to pull a file straight into the running `comfyui` container's
-model volume, or copy it in by hand. Restart the `api` container afterward
-(`docker compose restart api`) to pick up any registry JSON edits.
+`scripts/fetch-optional-model.sh <url> <subfolder> <filename>` can copy a
+known direct file into a running self-hosted ComfyUI model volume. It is a
+transport helper, not a license or compatibility override.

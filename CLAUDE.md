@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Commands
 
-Without Docker (`./scripts/dev.sh` runs all of this together — see `AGENTS.md` "Running locally"):
+Without Docker (`./scripts/dev.sh` runs all services together; see `README.md`):
 
 ```bash
 npx tsc --noEmit --pretty false   # typecheck
