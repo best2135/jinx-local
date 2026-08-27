@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono, Inter } from "next/font/google";
+import { Geist, Geist_Mono, Instrument_Serif, Inter } from "next/font/google";
 
 import { AppChrome } from "@/components/AppChrome";
 import { ChatRailSlotProvider } from "@/components/ChatRailSlot";
@@ -28,8 +28,14 @@ const interFont = Inter({
   subsets: ["latin"],
 });
 
+const instrumentSerif = Instrument_Serif({
+  variable: "--font-instrument-serif",
+  subsets: ["latin"],
+  weight: "400",
+});
+
 export const metadata: Metadata = {
-  title: "Jinx AI",
+  title: "Jinx Local",
   description:
     "Jinx AI: chat, image generation, and video generation, running entirely on your own local hardware.",
   metadataBase: new URL("https://jinxai.app"),
@@ -62,7 +68,7 @@ export default function RootLayout({
       lang="en"
       data-theme="light"
       suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable} ${interFont.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} ${interFont.variable} ${instrumentSerif.variable} h-full antialiased`}
     >
       <head>
         {/* Sets data-theme before paint so the manual toggle's choice doesn't flash
