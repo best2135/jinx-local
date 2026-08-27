@@ -21,8 +21,8 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Jinx — Private AI on your machine',
-  description: 'Chat, create, and code with private AI that runs entirely on your own machine.',
+  title: 'Optimus - The AI platform to build and ship',
+  description: 'The creative platform for teams who ship. Build, deploy, and scale with unprecedented velocity.',
   generator: 'v0.app',
 }
 
