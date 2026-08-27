@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node 'C:\\jinx-web\\.codex\\hooks\\mobile-typecheck.js'"
+            "command": "node 'C:\\jinx-local\\.codex\\hooks\\mobile-typecheck.js'"
           }
         ]
       }
