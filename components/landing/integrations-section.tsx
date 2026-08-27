@@ -14,7 +14,7 @@ const integrations = [
   { name: "Figma", category: "Design" },
   { name: "Linear", category: "Project Management" },
   { name: "Notion", category: "Documentation" },
-  { name: "OpenAI", category: "AI/ML" },
+  { name: "Local models", category: "On-device AI" },
 ];
 
 export function IntegrationsSection() {
@@ -48,12 +48,12 @@ export function IntegrationsSection() {
             <span className="w-8 h-px bg-foreground/30" />
           </span>
           <h2 className="text-4xl lg:text-6xl font-display tracking-tight mb-6">
-            Works with everything
+            Fits the way
             <br />
-            you already use.
+            you already work.
           </h2>
           <p className="text-xl text-muted-foreground">
-            200+ pre-built integrations. Connect your entire stack in minutes.
+            Bring your local files, projects, models, and tools into one private workspace.
           </p>
         </div>
 

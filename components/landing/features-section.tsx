@@ -5,26 +5,26 @@ import { useEffect, useRef, useState } from "react";
 const features = [
   {
     number: "01",
-    title: "Instant Deployment",
-    description: "Push to production in seconds. Our edge network ensures your applications load instantly, anywhere in the world.",
+    title: "Runs locally",
+    description: "Keep your prompts, files, and conversations on your own machine. No cloud dependency, no data leaving your workspace.",
     visual: "deploy",
   },
   {
     number: "02",
-    title: "AI-Native Workflows",
-    description: "Build intelligent applications with built-in AI capabilities. From inference to training, everything scales automatically.",
+    title: "One workspace for AI",
+    description: "Move from chat to creation without switching tools. Jinx brings models, context, and actions together in one focused workspace.",
     visual: "ai",
   },
   {
     number: "03",
-    title: "Real-time Collaboration",
-    description: "Work together seamlessly. Live preview, instant feedback, and version control that actually makes sense.",
+    title: "Context that stays with you",
+    description: "Give AI the context it needs from your local files and projects, while keeping control over what it can access.",
     visual: "collab",
   },
   {
     number: "04",
-    title: "Enterprise Security",
-    description: "Bank-grade encryption, SOC 2 compliance, and granular access controls. Your data stays yours.",
+    title: "Private by default",
+    description: "Your work stays on your device. Jinx is designed around local-first privacy instead of asking you to trust another data silo.",
     visual: "security",
   },
 ];

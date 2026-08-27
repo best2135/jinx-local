@@ -5,20 +5,20 @@ import { useEffect, useRef, useState } from "react";
 const steps = [
   {
     number: "I",
-    title: "Connect your tools",
-    description: "Integrate with your existing stack in minutes. We support 200+ data sources out of the box.",
-    code: `import { optimus } from '@optimus/core'
+    title: "Bring your context",
+    description: "Connect your local projects and files so Jinx can work with the context that matters to you.",
+    code: `import { jinx } from '@jinx/local'
 
-optimus.connect({
+jinx.connect({
   source: 'your-database',
   sync: true
 })`,
   },
   {
     number: "II",
-    title: "Build your workflow",
-    description: "Design powerful automations with our visual builder or write code directly.",
-    code: `optimus.workflow('process', {
+    title: "Choose how to work",
+    description: "Chat, create, and code in one workspace with a model and workflow that fit your task.",
+    code: `jinx.workflow('process', {
   trigger: 'event',
   actions: [
     'validate',
@@ -29,9 +29,9 @@ optimus.connect({
   },
   {
     number: "III",
-    title: "Ship to production",
-    description: "Deploy globally with zero configuration. Your app goes live in under 30 seconds.",
-    code: `optimus.deploy({
+    title: "Keep control",
+    description: "Run locally, review every action, and keep your data and output where they belong: with you.",
+    code: `jinx.deploy({
   target: 'production',
   regions: 'auto'
 })

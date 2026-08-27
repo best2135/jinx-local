@@ -6,23 +6,23 @@ import { Copy, Check } from "lucide-react";
 const codeExamples = [
   {
     label: "Install",
-    code: `npm install @optimus/sdk
+    code: `npm install jinx
 
 # or
-yarn add @optimus/sdk
-pnpm add @optimus/sdk`,
+yarn add jinx
+pnpm add jinx`,
   },
   {
     label: "Initialize",
-    code: `import { Optimus } from '@optimus/sdk'
+    code: `import { Jinx } from 'jinx'
 
-const optimus = new Optimus({
-  apiKey: process.env.OPTIMUS_KEY
+const jinx = new Jinx({
+  workspace: './local-context'
 })`,
   },
   {
     label: "Deploy",
-    code: `const app = await optimus.deploy({
+    code: `const result = await jinx.run({
   name: 'my-app',
   region: 'auto',
   scaling: {
@@ -122,13 +122,13 @@ export function DevelopersSection() {
               For developers
             </span>
             <h2 className="text-4xl lg:text-6xl font-display tracking-tight mb-8">
-              Built by devs.
+              Built for focus.
               <br />
-              <span className="text-muted-foreground">For devs.</span>
+              <span className="text-muted-foreground">Made for creators.</span>
             </h2>
             <p className="text-xl text-muted-foreground mb-12 leading-relaxed">
               A thoughtfully designed SDK that gets out of your way. 
-              Ship faster with intuitive APIs and exceptional documentation.
+              Build with a local-first AI workspace that keeps your context close and your workflow in your hands.
             </p>
             
             {/* Features */}

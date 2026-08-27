@@ -4,14 +4,14 @@ import { useEffect, useState } from "react";
 
 const testimonials = [
   {
-    quote: "Optimus transformed our deployment pipeline. What used to take hours now happens in seconds.",
+    quote: "Jinx gives us a private AI workspace without sending our working context to another platform.",
     author: "Sarah Chen",
     role: "CTO",
     company: "Meridian Labs",
     metric: "10x faster deployments",
   },
   {
-    quote: "The developer experience is unmatched. Our team's productivity has never been higher.",
+    quote: "Having chat, creation, and code together makes AI feel like part of our workflow—not another tab.",
     author: "Marcus Webb",
     role: "Engineering Lead",
     company: "Flux Systems",

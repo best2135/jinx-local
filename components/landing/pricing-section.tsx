@@ -9,7 +9,7 @@ const plans = [
     description: "For individuals and small projects",
     price: { monthly: 0, annual: 0 },
     features: [
-      "Up to 3 projects",
+      "Personal workspace",
       "1GB storage",
       "Community support",
       "Basic analytics",
@@ -23,7 +23,7 @@ const plans = [
     description: "For growing teams and businesses",
     price: { monthly: 29, annual: 24 },
     features: [
-      "Unlimited projects",
+      "Unlimited local projects",
       "100GB storage",
       "Priority support",
       "Advanced analytics",
@@ -70,7 +70,7 @@ export function PricingSection() {
             <span className="text-stroke">pricing</span>
           </h2>
           <p className="text-lg text-muted-foreground max-w-xl">
-            Start free and scale as you grow. No hidden fees, no surprises.
+            Choose the workspace that fits your needs. Keep your AI workflow private and in your hands.
           </p>
         </div>
 

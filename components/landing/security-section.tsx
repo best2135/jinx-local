@@ -6,23 +6,23 @@ import { Shield, Lock, Eye, FileCheck } from "lucide-react";
 const securityFeatures = [
   {
     icon: Shield,
-    title: "SOC 2 Type II",
-    description: "Independently audited security controls with continuous monitoring.",
+    title: "Local-first privacy",
+    description: "Your conversations and files stay on your own machine.",
   },
   {
     icon: Lock,
     title: "End-to-end encryption",
-    description: "AES-256 encryption for data at rest and TLS 1.3 in transit.",
+    description: "Jinx works without sending your working context to a remote silo.",
   },
   {
     icon: Eye,
     title: "Zero-trust architecture",
-    description: "Every request is authenticated and authorized. No exceptions.",
+    description: "You decide which local projects, files, and capabilities AI can access.",
   },
   {
     icon: FileCheck,
     title: "GDPR & HIPAA",
-    description: "Full compliance with data protection and healthcare regulations.",
+    description: "A privacy-first foundation for personal and professional work.",
   },
 ];
 
@@ -64,8 +64,7 @@ export function SecuritySection() {
               non-negotiable.
             </h2>
             <p className="text-xl text-muted-foreground leading-relaxed mb-12">
-              Enterprise-grade security isn&apos;t optional. It&apos;s built into every layer 
-              of our platform, from infrastructure to application.
+              Privacy isn&apos;t an add-on. Jinx is designed so your work stays local, private, and yours from the first prompt to the final result.
             </p>
 
             {/* Certifications */}
