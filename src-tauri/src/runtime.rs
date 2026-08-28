@@ -221,10 +221,14 @@ impl RuntimeSupervisor {
             .current_dir(&spec.working_dir)
             .env("API_SHARED_SECRET", &token)
             .env("JINX_DESKTOP_RUNTIME", "1")
-            // The static Tauri document uses the canonical Tauri origin. Keep
+            // The static Tauri document uses the canonical Tauri origin; the
+            // loopback Vite origin is only for local desktop development. Keep
             // the allow-list narrow and pass the desktop contract versions to
             // the child so the browser can fail closed on mismatched files.
-            .env("WEB_ORIGIN", "http://tauri.localhost,tauri://localhost")
+            .env(
+                "WEB_ORIGIN",
+                "http://tauri.localhost,tauri://localhost,http://127.0.0.1:5173",
+            )
             .env("JINX_API_VERSION", env!("CARGO_PKG_VERSION"))
             .env("JINX_RUNTIME_MANIFEST_VERSION", "desktop-v1")
             .env("PYTHONUNBUFFERED", "1")
