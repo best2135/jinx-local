@@ -1,0 +1,169 @@
+{
+  "schema": "jinx.update-channel-index",
+  "schema_version": 1,
+  "index_id": "jinx-update-index-development",
+  "issued_at": "2026-08-29T00:00:00Z",
+  "min_client_version": "0.1.0",
+  "channels": [
+    {
+      "name": "stable",
+      "opt_in": false,
+      "entry_ids": ["stable-0.1.1"]
+    },
+    {
+      "name": "beta",
+      "opt_in": true,
+      "entry_ids": ["beta-0.2.0-beta.1"]
+    }
+  ],
+  "entries": [
+    {
+      "entry_id": "stable-0.1.1",
+      "channel": "stable",
+      "release_set_id": "stable-0.1.1-r2026-09",
+      "app_version": "0.1.1",
+      "installer": {
+        "release_set_id": "stable-0.1.1-r2026-09",
+        "installer_name": "Jinx_0.1.1_x64-setup.exe",
+        "version": "0.1.1",
+        "url": "https://example.invalid/jinx/installer/Jinx_0.1.1_x64-setup.exe",
+        "size_bytes": 1,
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "provenance": {
+          "source_url": "https://example.invalid/jinx/installer-source",
+          "source_revision": "example-stable-0.1.1",
+          "license_id": "Apache-2.0",
+          "license_url": "https://example.invalid/licenses/apache-2.0",
+          "audit_status": "example-only"
+        }
+      },
+      "runtime_manifest": {
+        "release_set_id": "stable-0.1.1-r2026-09",
+        "manifest_id": "jinx-desktop-0.1.1-windows-x86_64",
+        "version": "2026.09.0",
+        "url": "https://example.invalid/jinx/runtime-manifests/2026.09.0.json",
+        "size_bytes": 1,
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "key_id": "runtime-example-2026",
+        "provenance": {
+          "source_url": "https://example.invalid/jinx/runtime-source",
+          "source_revision": "example-runtime-2026.09.0",
+          "license_id": "Apache-2.0",
+          "license_url": "https://example.invalid/licenses/apache-2.0",
+          "audit_status": "example-only"
+        }
+      },
+      "catalog": {
+        "release_set_id": "stable-0.1.1-r2026-09",
+        "catalog_id": "jinx-model-catalog-2026-09",
+        "version": "2026.09.0",
+        "url": "https://example.invalid/jinx/model-catalog/2026.09.0.json",
+        "size_bytes": 1,
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "key_id": "catalog-example-2026",
+        "provenance": {
+          "source_url": "https://example.invalid/jinx/catalog-source",
+          "source_revision": "example-catalog-2026.09.0",
+          "license_id": "Apache-2.0",
+          "license_url": "https://example.invalid/licenses/apache-2.0",
+          "audit_status": "example-only"
+        }
+      },
+      "database": {
+        "from_schema_version": 2,
+        "target_schema_version": 3,
+        "minimum_readable_schema_version": 1,
+        "migration": "requires-snapshot"
+      },
+      "rollback": {
+        "minimum_readable_app_version": "0.1.0",
+        "minimum_readable_runtime_manifest_version": "2026.08.0",
+        "minimum_readable_schema_version": 2,
+        "previous_runtime_required": true,
+        "snapshot_required": true,
+        "compatible": true
+      },
+      "release_notes_url": "https://example.invalid/jinx/releases/0.1.1",
+      "rollout": {
+        "percentage": 100,
+        "mandatory": false,
+        "paused": false
+      },
+      "requires_restart": true
+    },
+    {
+      "entry_id": "beta-0.2.0-beta.1",
+      "channel": "beta",
+      "release_set_id": "beta-0.2.0-beta.1-r2026-10",
+      "app_version": "0.2.0-beta.1",
+      "installer": {
+        "release_set_id": "beta-0.2.0-beta.1-r2026-10",
+        "installer_name": "Jinx_0.2.0-beta.1_x64-setup.exe",
+        "version": "0.2.0-beta.1",
+        "url": "https://example.invalid/jinx/installer/Jinx_0.2.0-beta.1_x64-setup.exe",
+        "size_bytes": 1,
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "provenance": {
+          "source_url": "https://example.invalid/jinx/installer-source",
+          "source_revision": "example-beta-0.2.0-beta.1",
+          "license_id": "Apache-2.0",
+          "license_url": "https://example.invalid/licenses/apache-2.0",
+          "audit_status": "example-only"
+        }
+      },
+      "runtime_manifest": {
+        "release_set_id": "beta-0.2.0-beta.1-r2026-10",
+        "manifest_id": "jinx-desktop-0.2.0-beta.1-windows-x86_64",
+        "version": "2026.10.0",
+        "url": "https://example.invalid/jinx/runtime-manifests/2026.10.0.json",
+        "size_bytes": 1,
+        "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "key_id": "runtime-example-2026",
+        "provenance": {
+          "source_url": "https://example.invalid/jinx/runtime-source",
+          "source_revision": "example-runtime-2026.10.0",
+          "license_id": "Apache-2.0",
+          "license_url": "https://example.invalid/licenses/apache-2.0",
+          "audit_status": "example-only"
+        }
+      },
+      "catalog": {
+        "release_set_id": "beta-0.2.0-beta.1-r2026-10",
+        "catalog_id": "jinx-model-catalog-2026-10",
+        "version": "2026.10.0",
+        "url": "https://example.invalid/jinx/model-catalog/2026.10.0.json",
+        "size_bytes": 1,
+        "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "key_id": "catalog-example-2026",
+        "provenance": {
+          "source_url": "https://example.invalid/jinx/catalog-source",
+          "source_revision": "example-catalog-2026.10.0",
+          "license_id": "Apache-2.0",
+          "license_url": "https://example.invalid/licenses/apache-2.0",
+          "audit_status": "example-only"
+        }
+      },
+      "database": {
+        "from_schema_version": 2,
+        "target_schema_version": 3,
+        "minimum_readable_schema_version": 1,
+        "migration": "requires-snapshot"
+      },
+      "rollback": {
+        "minimum_readable_app_version": "0.1.1",
+        "minimum_readable_runtime_manifest_version": "2026.09.0",
+        "minimum_readable_schema_version": 2,
+        "previous_runtime_required": true,
+        "snapshot_required": true,
+        "compatible": true
+      },
+      "release_notes_url": "https://example.invalid/jinx/releases/0.2.0-beta.1",
+      "rollout": {
+        "percentage": 50,
+        "mandatory": false,
+        "paused": false
+      },
+      "requires_restart": true
+    }
+  ]
+}
