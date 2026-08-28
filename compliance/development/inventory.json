@@ -1,0 +1,328 @@
+{
+  "schema": "jinx.release-compliance-inventory",
+  "schema_version": 1,
+  "release": {
+    "app_version": "0.1.0",
+    "runtime_version": "2026.08.0",
+    "channel": "beta",
+    "issued_at": "2026-08-29T00:00:00Z",
+    "build_id": "development-example"
+  },
+  "runtime_manifest": {
+    "manifest_id": "jinx-desktop-0.1.0-windows-x86_64",
+    "envelope_sha256": "95e502330f4d6456e764f2608270f395135474f10b7a647700c1766f4a6523b0",
+    "payload_sha256": "883a90fca6ff62e73a20c755d027468be01818a2cbe0d368893ecfbbe1827041",
+    "key_id": "dev-example-2026",
+    "signature_verified": true
+  },
+  "installer": {
+    "artifact_ids": ["jinx-installer"],
+    "includes_models": false
+  },
+  "components": [
+    {
+      "id": "backend-bundle",
+      "name": "Jinx backend CPython bundle",
+      "kind": "runtime-binary",
+      "version": "0.1.0",
+      "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+      "size_bytes": 1,
+      "hash_verified": false,
+      "size_verified": false,
+      "license_id": "Apache-2.0",
+      "license_url": "https://example.invalid/licenses/apache-2.0",
+      "source_url": "https://example.invalid/jinx/backend",
+      "source_revision": "example-only",
+      "source_offer": {
+        "status": "placeholder",
+        "url": "https://example.invalid/source-offers/jinx-backend",
+        "notes": "Development fixture only; no release artifact is asserted."
+      },
+      "notice": {
+        "status": "placeholder",
+        "path": "notices/backend.txt",
+        "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+      },
+      "redistribution": "notice-required",
+      "redistribution_evidence": {
+        "status": "placeholder",
+        "url": "https://example.invalid/redistribution/jinx-backend",
+        "notes": "Development fixture only."
+      },
+      "build": {
+        "configuration": "python=3.12; wheels=example-only",
+        "toolchain": "example-only",
+        "flags": [],
+        "reproducible": false,
+        "ffmpeg_buildconf": null
+      },
+      "artifact_path": "runtime/backend.zip",
+      "distribution": "staged-runtime",
+      "production": true,
+      "audit_status": "placeholder",
+      "manifest_artifact_id": "backend-bundle"
+    },
+    {
+      "id": "comfyui-runtime",
+      "name": "ComfyUI",
+      "kind": "runtime-binary",
+      "version": "0.0.1",
+      "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+      "size_bytes": 1,
+      "hash_verified": false,
+      "size_verified": false,
+      "license_id": "GPL-3.0-only",
+      "license_url": "https://example.invalid/licenses/comfyui-gpl-3.0",
+      "source_url": "https://example.invalid/comfyui/source",
+      "source_revision": "9cf91339b708a245762fa38ffeec9702b381e0db",
+      "source_offer": {
+        "status": "placeholder",
+        "url": "https://example.invalid/source-offers/comfyui",
+        "notes": "Pinned source is recorded for development only."
+      },
+      "notice": {
+        "status": "placeholder",
+        "path": "notices/comfyui.txt",
+        "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+      },
+      "redistribution": "conditional",
+      "redistribution_evidence": {
+        "status": "placeholder",
+        "url": "https://example.invalid/redistribution/comfyui",
+        "notes": "GPL source and aggregate-distribution review remain outstanding."
+      },
+      "build": {
+        "configuration": "pytorch=2.5.1; cuda=12.4; cudnn=9",
+        "toolchain": "docker-example-only",
+        "flags": ["enable-gpl", "enable-nonfree"],
+        "reproducible": false,
+        "ffmpeg_buildconf": "ffmpeg version example --enable-gpl --enable-nonfree"
+      },
+      "artifact_path": "runtime/comfyui.zip",
+      "distribution": "staged-runtime",
+      "production": true,
+      "audit_status": "placeholder",
+      "manifest_artifact_id": "comfyui-runtime"
+    },
+    {
+      "id": "jinx-installer",
+      "name": "Jinx per-user NSIS installer",
+      "kind": "installer",
+      "version": "0.1.0",
+      "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+      "size_bytes": 1,
+      "hash_verified": false,
+      "size_verified": false,
+      "license_id": "Apache-2.0",
+      "license_url": "https://example.invalid/licenses/apache-2.0",
+      "source_url": "https://example.invalid/jinx/installer",
+      "source_revision": "example-only",
+      "source_offer": {
+        "status": "placeholder",
+        "url": "https://example.invalid/source-offers/jinx-installer",
+        "notes": "Development fixture only."
+      },
+      "notice": {
+        "status": "placeholder",
+        "path": "notices/jinx-installer.txt",
+        "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+      },
+      "redistribution": "allowed",
+      "redistribution_evidence": {
+        "status": "placeholder",
+        "url": "https://example.invalid/redistribution/jinx",
+        "notes": "Development fixture only."
+      },
+      "build": {
+        "configuration": "tauri=example-only; nsis=per-user",
+        "toolchain": "windows-example-only",
+        "flags": [],
+        "reproducible": false,
+        "ffmpeg_buildconf": null
+      },
+      "artifact_path": "Jinx-Setup.exe",
+      "distribution": "installer",
+      "production": true,
+      "audit_status": "placeholder",
+      "manifest_artifact_id": null
+    },
+    {
+      "id": "ollama-standalone",
+      "name": "Ollama standalone Windows archive",
+      "kind": "runtime-binary",
+      "version": "0.12.0",
+      "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+      "size_bytes": 1,
+      "hash_verified": false,
+      "size_verified": false,
+      "license_id": "MIT",
+      "license_url": "https://example.invalid/licenses/ollama-mit",
+      "source_url": "https://example.invalid/ollama/source",
+      "source_revision": "example-only",
+      "source_offer": {
+        "status": "placeholder",
+        "url": "https://example.invalid/source-offers/ollama",
+        "notes": "Official standalone ZIP binary notices require release audit."
+      },
+      "notice": {
+        "status": "placeholder",
+        "path": "notices/ollama.txt",
+        "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+      },
+      "redistribution": "notice-required",
+      "redistribution_evidence": {
+        "status": "placeholder",
+        "url": "https://example.invalid/redistribution/ollama",
+        "notes": "Exact release ZIP notice inventory is not asserted."
+      },
+      "build": {
+        "configuration": "official-standalone-zip",
+        "toolchain": "upstream",
+        "flags": [],
+        "reproducible": false,
+        "ffmpeg_buildconf": null
+      },
+      "artifact_path": "runtime/ollama.zip",
+      "distribution": "staged-runtime",
+      "production": true,
+      "audit_status": "placeholder",
+      "manifest_artifact_id": "ollama-standalone"
+    },
+    {
+      "id": "ruff-dev",
+      "name": "ruff",
+      "kind": "python-wheel",
+      "version": "0.9.0",
+      "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+      "size_bytes": 1,
+      "hash_verified": false,
+      "size_verified": false,
+      "license_id": "MIT",
+      "license_url": "https://example.invalid/licenses/ruff-mit",
+      "source_url": "https://example.invalid/ruff/source",
+      "source_revision": "example-only",
+      "source_offer": {
+        "status": "placeholder",
+        "url": "https://example.invalid/source-offers/ruff",
+        "notes": "Ruff is intentionally shown as an invalid production leak."
+      },
+      "notice": {
+        "status": "placeholder",
+        "path": "notices/ruff.txt",
+        "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+      },
+      "redistribution": "allowed",
+      "redistribution_evidence": {
+        "status": "placeholder",
+        "url": "https://example.invalid/redistribution/ruff",
+        "notes": "Development fixture only."
+      },
+      "build": {
+        "configuration": "development-only",
+        "toolchain": "development-only",
+        "flags": [],
+        "reproducible": false,
+        "ffmpeg_buildconf": null
+      },
+      "artifact_path": "dev/ruff.whl",
+      "distribution": "metadata-only",
+      "production": true,
+      "audit_status": "placeholder",
+      "manifest_artifact_id": null
+    },
+    {
+      "id": "webview2-bootstrapper",
+      "name": "Microsoft WebView2 Evergreen bootstrapper",
+      "kind": "runtime-binary",
+      "version": "123.0.0.0",
+      "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+      "size_bytes": 1,
+      "hash_verified": false,
+      "size_verified": false,
+      "license_id": "LicenseRef-Microsoft-WebView2",
+      "license_url": "https://example.invalid/licenses/webview2-eula",
+      "source_url": "https://example.invalid/webview2/distribution",
+      "source_revision": "example-only",
+      "source_offer": {
+        "status": "placeholder",
+        "url": "https://example.invalid/source-offers/webview2",
+        "notes": "Microsoft runtime redistribution terms require release review."
+      },
+      "notice": {
+        "status": "placeholder",
+        "path": "notices/webview2.txt",
+        "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+      },
+      "redistribution": "conditional",
+      "redistribution_evidence": {
+        "status": "placeholder",
+        "url": "https://example.invalid/redistribution/webview2",
+        "notes": "EULA and installer strategy are not audited in this fixture."
+      },
+      "build": {
+        "configuration": "evergreen-bootstrapper",
+        "toolchain": "microsoft",
+        "flags": [],
+        "reproducible": false,
+        "ffmpeg_buildconf": null
+      },
+      "artifact_path": "runtime/webview2-bootstrapper.exe",
+      "distribution": "external-runtime",
+      "production": true,
+      "audit_status": "placeholder",
+      "manifest_artifact_id": "webview2-bootstrapper"
+    }
+  ],
+  "controls": {
+    "comfyui": {
+      "component_id": "comfyui-runtime",
+      "gpl_source_status": "placeholder",
+      "gpl_source_path": "source/comfyui-9cf91339.tar.gz",
+      "source_url": "https://example.invalid/comfyui/source",
+      "source_revision": "9cf91339b708a245762fa38ffeec9702b381e0db",
+      "notice_path": "notices/comfyui.txt"
+    },
+    "ffmpeg": {
+      "pyav_component_id": "comfyui-runtime",
+      "ffmpeg_component_id": "comfyui-runtime",
+      "buildconf": "ffmpeg version example --enable-gpl --enable-nonfree",
+      "enabled_features": ["enable-gpl", "enable-nonfree"],
+      "source_offer_status": "placeholder",
+      "source_offer_url": "https://example.invalid/source-offers/comfyui"
+    },
+    "ollama": {
+      "component_id": "ollama-standalone",
+      "archive_kind": "standalone-zip",
+      "notice_status": "placeholder",
+      "notice_path": "notices/ollama.txt"
+    },
+    "cpython": {
+      "component_id": "backend-bundle",
+      "distribution": "embeddable-zip",
+      "notice_status": "placeholder",
+      "notice_path": "notices/backend.txt"
+    },
+    "webview2": {
+      "component_id": "webview2-bootstrapper",
+      "strategy": "evergreen-bootstrapper",
+      "eula_url": "https://example.invalid/licenses/webview2-eula",
+      "redistribution_status": "placeholder"
+    },
+    "pytorch": {
+      "component_id": "comfyui-runtime",
+      "wheel_license_ids": ["BSD-3-Clause"],
+      "notice_status": "placeholder",
+      "notice_path": "notices/comfyui.txt"
+    },
+    "nvidia": {
+      "component_id": "comfyui-runtime",
+      "distribution_scope": "full-toolkit",
+      "runtime_dll_allowlist": ["cuda-toolkit"],
+      "host_driver_required": false
+    },
+    "installer": {
+      "model_weights_present": true,
+      "weight_paths": ["models/example.safetensors"]
+    }
+  }
+}

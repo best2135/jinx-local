@@ -1,0 +1,99 @@
+# Desktop release compliance
+
+`release_compliance.py` is the release gate for the Windows desktop. It takes
+an exact dependency inventory and a cryptographically verified runtime
+manifest, then writes a deterministic SBOM, notice index, source-offer report,
+provenance report, and machine-readable gate report. It is deliberately
+fail-closed: a report can be generated while blocked so CI and Diagnostics can
+show the missing evidence, but the command exits non-zero and the installer
+must not be published.
+
+## Inventory contract
+
+The input JSON must have exactly these top-level fields:
+
+```text
+schema = "jinx.release-compliance-inventory"
+schema_version = 1
+release = { app_version, runtime_version, channel, issued_at, build_id }
+runtime_manifest = { manifest_id, envelope_sha256, payload_sha256, key_id,
+                     signature_verified }
+installer = { artifact_ids, includes_models }
+components = [ ... ]
+controls = { comfyui, ffmpeg, ollama, cpython, webview2, pytorch, nvidia,
+             installer }
+```
+
+Components are sorted by unique `id`. Every component records its exact
+`version`, positive `size_bytes`, lowercase `sha256`, `hash_verified`,
+`size_verified`, SPDX/custom `license_id` and URL, source URL and immutable
+revision, source-offer and notice evidence, redistribution evidence, exact
+build configuration, safe artifact path, distribution location, production
+status, audit status, and (for staged/external runtimes) the corresponding
+runtime-manifest artifact ID. Unknown fields are rejected.
+
+`controls` make high-risk release decisions explicit instead of inferring them
+from package names:
+
+- ComfyUI requires GPL-3.0 notices and a corresponding-source bundle bound to
+  the pinned source revision.
+- PyAV and FFmpeg must carry the exact FFmpeg `buildconf`; `--enable-nonfree`
+  always blocks, and GPL features require a source offer and notices.
+- Ollama must be the official standalone ZIP with its notices.
+- CPython must be the embeddable ZIP with PSF notices.
+- WebView2 must record its Evergreen/fixed/standalone strategy and verified
+  EULA/redistribution evidence.
+- PyTorch must list the exact wheel licenses and notices.
+- NVIDIA permits only an audited runtime-DLL allowlist. The driver and full
+  CUDA Toolkit are host prerequisites and are never bundled.
+- Ruff cannot be production-distributed, and model weights cannot be in the
+  installer (or any production component).
+
+Development fixtures use `.invalid` URLs and `placeholder` audit/evidence
+states. `--development` permits parsing those fixtures; it does not make
+them pass the release gate.
+
+## Release commands
+
+Validate only the inventory shape:
+
+```bash
+python scripts/release_compliance.py validate release-inventory.json
+```
+
+Run the gate and write the bundle. The runtime envelope and trusted public key
+are mandatory; the key is never taken from the inventory or downloaded data:
+
+```bash
+python scripts/release_compliance.py generate release-inventory.json \
+  --runtime-manifest runtime-manifest-envelope.json \
+  --public-key /secure/runtime-release-public-key.pub \
+  --key-id release-2026 \
+  --artifact-root dist \
+  --evidence-root compliance-evidence \
+  --output-dir compliance/release
+```
+
+The command writes:
+
+```text
+report.json
+sbom.cyclonedx.json
+THIRD-PARTY-NOTICES.txt
+source-offer.json
+provenance.json
+```
+
+Exit code `0` means publishable. Exit code `1` means the bundle was written
+but the release is blocked. Exit code `2` means the inventory, manifest, key,
+or command was malformed/unavailable. A failed release must retain the report
+for remediation instead of being retried with silently changed metadata.
+
+## Tauri hand-off
+
+Tauri consumes only a `report.json` with `outcome: "pass"` and the matching
+`runtime_manifest` digests. It may display the source/license provenance from
+the reports, but it must independently verify the signed runtime envelope,
+the artifact sizes, and SHA-256 hashes before any process is started. The
+compliance tool does not grant model or runtime rights; model catalogs and
+their license acceptance flow remain independent.

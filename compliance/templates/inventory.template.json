@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Jinx release compliance inventory",
+  "description": "Use compliance/development/inventory.json as an executable example. Replace every placeholder with audited release evidence before running the gate.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "schema_version",
+    "release",
+    "runtime_manifest",
+    "installer",
+    "components",
+    "controls"
+  ],
+  "properties": {
+    "schema": {"const": "jinx.release-compliance-inventory"},
+    "schema_version": {"const": 1},
+    "release": {
+      "type": "object",
+      "description": "Exact release identity and immutable UTC build timestamp."
+    },
+    "runtime_manifest": {
+      "type": "object",
+      "description": "Digests and trusted key ID from a separately verified signed runtime envelope."
+    },
+    "installer": {
+      "type": "object",
+      "description": "Installer component IDs and an explicit false model-weight declaration."
+    },
+    "components": {
+      "type": "array",
+      "description": "Sorted exact binary/wheel/npm/Rust/runtime inventory; see compliance/README.md."
+    },
+    "controls": {
+      "type": "object",
+      "description": "ComfyUI, FFmpeg/PyAV, Ollama, CPython, WebView2, PyTorch, NVIDIA, and installer controls."
+    }
+  }
+}
