@@ -221,6 +221,12 @@ impl RuntimeSupervisor {
             .current_dir(&spec.working_dir)
             .env("API_SHARED_SECRET", &token)
             .env("JINX_DESKTOP_RUNTIME", "1")
+            // The static Tauri document uses the canonical Tauri origin. Keep
+            // the allow-list narrow and pass the desktop contract versions to
+            // the child so the browser can fail closed on mismatched files.
+            .env("WEB_ORIGIN", "http://tauri.localhost,tauri://localhost")
+            .env("JINX_API_VERSION", env!("CARGO_PKG_VERSION"))
+            .env("JINX_RUNTIME_MANIFEST_VERSION", "desktop-v1")
             .env("PYTHONUNBUFFERED", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -391,13 +397,18 @@ impl RuntimeSupervisor {
         if !self.is_active(generation) {
             return;
         }
-        let token = lock(&self.inner.snapshot).access_token.clone();
-        let mut line = line;
-        if let Some(token) = token {
-            line = line.replace(&token, "[redacted]");
-        }
-        let line = line.chars().take(LOG_LINE_LIMIT).collect::<String>();
         let mut snapshot = lock(&self.inner.snapshot);
+        // Re-check while holding the snapshot lock. Shutdown clears the token
+        // under this same lock, so a late reader cannot append an unredacted
+        // line after the endpoint has been invalidated.
+        if !self.is_active(generation) {
+            return;
+        }
+        let line = match snapshot.access_token.as_deref() {
+            Some(token) => line.replace(token, "[redacted]"),
+            None => line,
+        };
+        let line = line.chars().take(LOG_LINE_LIMIT).collect::<String>();
         if snapshot.logs.len() == LOG_LIMIT {
             snapshot.logs.pop_front();
         }

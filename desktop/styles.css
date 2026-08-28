@@ -184,6 +184,85 @@ summary:focus-visible {
   font-size: 13px;
 }
 
+.compatibility {
+  border-bottom: 1px solid var(--line);
+  padding: 18px 0;
+}
+
+.compatibility-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.compatibility-summary {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.compatibility-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 28px;
+  margin-top: 14px;
+}
+
+.mini-label {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.status-list {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.status-item {
+  display: grid;
+  grid-template-columns: 9px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.status-dot {
+  width: 9px;
+  height: 9px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.status-dot.healthy,
+.status-dot.supported {
+  background: var(--foreground);
+}
+
+.status-dot.degraded,
+.status-dot.limited {
+  background: #ad7b29;
+}
+
+.status-dot.unavailable {
+  background: var(--danger);
+}
+
+.status-item-detail {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
 summary {
   min-height: 44px;
   cursor: pointer;
@@ -248,6 +327,11 @@ pre {
 
   .status-panel .button {
     margin-left: 58px;
+  }
+
+  .compatibility-grid {
+    grid-template-columns: 1fr;
+    gap: 18px;
   }
 
   .footer-row {
