@@ -9,6 +9,8 @@
   "scripts": {
     "dev": "next dev",
     "dev:all": "bash scripts/dev.sh",
+    "desktop:dev": "tauri dev --config src-tauri/tauri.conf.json",
+    "desktop:build": "tauri build --config src-tauri/tauri.conf.json",
     "build": "next build",
     "start": "next start",
     "lint": "eslint src --max-warnings=0",
@@ -46,6 +48,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.2.12",
+    "@tauri-apps/cli": "^2.11.4",
     "tailwindcss": "^4",
     "typescript": "^5",
     "vitest": "^4.1.11"

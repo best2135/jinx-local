@@ -1,0 +1,257 @@
+:root {
+  color-scheme: light;
+  --background: #f5f4ef;
+  --foreground: #181816;
+  --muted: #6d6b64;
+  --line: rgb(24 24 22 / 14%);
+  --surface-strong: #e8e6de;
+  --danger: #9b332f;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  background: var(--background);
+  color: var(--foreground);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  background: var(--background);
+}
+
+button,
+summary {
+  font: inherit;
+}
+
+.shell {
+  display: flex;
+  width: min(100% - 48px, 960px);
+  min-height: 100vh;
+  margin: 0 auto;
+  flex-direction: column;
+  padding: 36px 0 28px;
+}
+
+.brand-row,
+.footer-row,
+.status-panel {
+  display: flex;
+  align-items: center;
+}
+
+.brand-row {
+  gap: 12px;
+}
+
+.brand-mark {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 1px solid var(--foreground);
+  border-radius: 10px;
+  font-family: Georgia, serif;
+  font-size: 22px;
+}
+
+.brand-name,
+.eyebrow,
+.status-label,
+.status-detail,
+.lede,
+.footer-row {
+  margin: 0;
+}
+
+.brand-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.eyebrow {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+}
+
+.hero {
+  display: flex;
+  width: min(100%, 700px);
+  margin: auto 0;
+  flex-direction: column;
+  gap: 20px;
+}
+
+h1 {
+  max-width: 650px;
+  margin: 0;
+  font-family: Georgia, serif;
+  font-size: clamp(42px, 7vw, 76px);
+  font-weight: 400;
+  letter-spacing: -0.055em;
+  line-height: 0.96;
+}
+
+.lede {
+  max-width: 540px;
+  color: var(--muted);
+  font-size: 17px;
+  line-height: 1.55;
+}
+
+.status-panel {
+  min-height: 92px;
+  gap: 14px;
+  border-block: 1px solid var(--line);
+  padding: 18px 0;
+}
+
+.status-icon {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--surface-strong);
+  font-family: Georgia, serif;
+  font-size: 22px;
+}
+
+.status-icon.ready {
+  background: var(--foreground);
+  color: var(--background);
+}
+
+.status-icon.error {
+  background: var(--danger);
+  color: white;
+}
+
+.status-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.status-label {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.status-detail {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.button {
+  min-width: 44px;
+  min-height: 44px;
+  cursor: pointer;
+  border: 1px solid var(--foreground);
+  border-radius: 999px;
+  padding: 0 16px;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.button.secondary {
+  background: transparent;
+}
+
+.button:hover,
+.button:focus-visible {
+  background: var(--surface-strong);
+}
+
+.button:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 3px;
+}
+
+.logs {
+  border-bottom: 1px solid var(--line);
+  padding: 14px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+summary {
+  min-height: 44px;
+  cursor: pointer;
+  padding-top: 12px;
+}
+
+pre {
+  max-height: 190px;
+  overflow: auto;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.footer-row {
+  justify-content: space-between;
+  gap: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.hidden {
+  display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --background: #181816;
+    --foreground: #f5f4ef;
+    --muted: #a4a19a;
+    --line: rgb(245 244 239 / 18%);
+    --surface-strong: #2a2925;
+  }
+}
+
+@media (max-width: 620px) {
+  .shell {
+    width: min(100% - 32px, 960px);
+    padding-top: 24px;
+  }
+
+  .hero {
+    margin: 80px 0;
+  }
+
+  .status-panel {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .status-copy {
+    padding-top: 3px;
+  }
+
+  .status-panel .button {
+    margin-left: 58px;
+  }
+
+  .footer-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

@@ -19,6 +19,8 @@
 
 # production
 /build
+/src-tauri/target/
+/src-tauri/gen/
 
 # misc
 .DS_Store
@@ -62,4 +64,3 @@ uv.lock
 compose.override.yaml
 agent_docs/
 .codex_workflow_hidden_resources/
-
