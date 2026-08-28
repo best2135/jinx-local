@@ -220,4 +220,54 @@ describe("self-hosted Jinx client", () => {
     await expect(client.archive.clear()).resolves.toBeUndefined();
     expect(fetcher).toHaveBeenCalledWith("/api/archive", { method: "DELETE" });
   });
+
+  it("reads diagnostics through the owned Route Handler", async () => {
+    const diagnostics = {
+      contract_version: 1,
+      collected_at: "2026-08-29T00:00:00Z",
+      handshake: {
+        contract_version: 1,
+        api_version: "0.1.0",
+        runtime_manifest_version: "self-hosted-v1",
+        components: {
+          api: { status: "healthy" },
+          ollama: { status: "healthy" },
+          comfyui: { status: "unavailable", detail: "not reachable" },
+        },
+        capabilities: {
+          chat: { status: "supported" },
+          image: { status: "unavailable", reason: "ComfyUI is unavailable" },
+          video: { status: "unavailable", reason: "ComfyUI is unavailable" },
+        },
+      },
+      health: { gpu: [], services: [] },
+      failures: [],
+      actions: [
+        {
+          id: "retry-health",
+          label: "Check again",
+          status: "supported",
+          description: "Run a fresh local handshake and component health check.",
+        },
+      ],
+      system: { os: "Windows", os_release: "11", python: "3.12.0", gpu_count: 0 },
+    };
+    const fetcher = vi.fn(async () => Response.json(diagnostics));
+    const client = createSelfHostedJinxClient({ fetcher });
+
+    await expect(client.diagnostics.get()).resolves.toEqual(diagnostics);
+    expect(fetcher).toHaveBeenCalledWith("/api/desktop/diagnostics", undefined);
+  });
+
+  it("downloads a support bundle through the owned Route Handler", async () => {
+    const bundle = new Blob(["reviewable diagnostics"], { type: "application/zip" });
+    const fetcher = vi.fn(async () => new Response(bundle));
+    const client = createSelfHostedJinxClient({ fetcher });
+
+    const received = await client.diagnostics.createSupportBundle();
+
+    expect(await received.text()).toBe("reviewable diagnostics");
+    expect(received.type).toBe("application/zip");
+    expect(fetcher).toHaveBeenCalledWith("/api/desktop/diagnostics/support-bundle", { method: "POST" });
+  });
 });

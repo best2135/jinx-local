@@ -35,6 +35,7 @@ from api import (
     code_assistant,
     db,
     desktop_handshake,
+    diagnostics,
     git_service,
     image_loras,
     image_models,
@@ -1574,6 +1575,32 @@ async def desktop_handshake_route(x_internal_secret: str | None = Header(default
     """Authenticated, versioned startup contract for desktop-capable clients."""
     _require_internal_secret(x_internal_secret)
     return await asyncio.to_thread(desktop_handshake.get_handshake)
+
+
+@app.get("/diagnostics", response_model=diagnostics.DiagnosticsResponse)
+async def diagnostics_route(x_internal_secret: str | None = Header(default=None)):
+    """Authenticated, read-only runtime diagnostics for desktop clients."""
+    _require_internal_secret(x_internal_secret)
+    return await asyncio.to_thread(diagnostics.get_diagnostics)
+
+
+@app.post("/diagnostics/support-bundle")
+async def diagnostics_support_bundle_route(x_internal_secret: str | None = Header(default=None)):
+    """Create a user-triggered, in-memory diagnostics export.
+
+    The bundle contains only the privacy-safe diagnostics contract. It is not
+    retained by FastAPI and this endpoint never uploads it anywhere.
+    """
+    _require_internal_secret(x_internal_secret)
+    payload, filename = await asyncio.to_thread(diagnostics.build_support_bundle)
+    return StreamingResponse(
+        iter((payload,)),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Length": str(len(payload)),
+        },
+    )
 
 
 def _workspace_error(exc: workspace_fs.WorkspaceError) -> HTTPException:

@@ -8,6 +8,7 @@ import {
   type DesktopComponentName,
   type DesktopComponentStatus,
   type DesktopHandshake,
+  type DiagnosticsSnapshot,
 } from "./types";
 
 type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -181,6 +182,23 @@ export function createSelfHostedJinxClient({
             throw new JinxClientError(status.error ?? `${name} didn't finish (${status.status})`, null);
           }
         }
+      },
+    },
+    diagnostics: {
+      async get() {
+        return requestJson<DiagnosticsSnapshot>(
+          "/api/desktop/diagnostics",
+          undefined,
+          "couldn't read local diagnostics",
+        );
+      },
+      async createSupportBundle() {
+        const response = await request(
+          "/api/desktop/diagnostics/support-bundle",
+          { method: "POST" },
+          "couldn't create a support bundle",
+        );
+        return response.blob();
       },
     },
   };

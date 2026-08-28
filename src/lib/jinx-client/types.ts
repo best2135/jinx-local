@@ -34,3 +34,54 @@ export interface DesktopHandshake {
   components: Record<DesktopComponentName, DesktopComponentHealth>;
   capabilities: Record<DesktopCapabilityName, DesktopCapabilitySupport>;
 }
+
+export interface DiagnosticGpu {
+  index: number;
+  name: string;
+  utilization_pct: number;
+  vram_used_mb: number;
+  vram_total_mb: number;
+  temp_c: number;
+}
+
+export interface DiagnosticService {
+  name: string;
+  status: DesktopComponentStatus;
+  detail?: string | null;
+}
+
+export interface DiagnosticFailure {
+  id: string;
+  kind: string;
+  status: "error" | "cancelled" | "interrupted";
+  message: string;
+  occurred_at: string;
+  fingerprint: string;
+}
+
+export interface DiagnosticAction {
+  id: string;
+  label: string;
+  status: "supported" | "unavailable";
+  description: string;
+  reason?: string | null;
+  component?: string | null;
+}
+
+export interface DiagnosticsSnapshot {
+  contract_version: 1;
+  collected_at: string;
+  handshake: DesktopHandshake;
+  health: {
+    gpu: DiagnosticGpu[];
+    services: DiagnosticService[];
+  };
+  failures: DiagnosticFailure[];
+  actions: DiagnosticAction[];
+  system: {
+    os: string;
+    os_release: string;
+    python: string;
+    gpu_count: number;
+  };
+}

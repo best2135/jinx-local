@@ -3,7 +3,17 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Archive, Code2, Image as ImageIcon, MessageSquare, PanelLeftClose, PanelLeftOpen, Settings, Video } from "lucide-react";
+import {
+  Activity,
+  Archive,
+  Code2,
+  Image as ImageIcon,
+  MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings,
+  Video,
+} from "lucide-react";
 
 import { useChatRailSlot } from "@/components/ChatRailSlot";
 import { Logomark } from "@/components/Logomark";
@@ -16,6 +26,7 @@ const NAV_ITEMS = [
   { href: "/video", label: "Video", Icon: Video },
   { href: "/archive", label: "Archive", Icon: Archive },
   { href: "/code", label: "Code", Icon: Code2 },
+  { href: "/diagnostics", label: "Diagnostics", Icon: Activity },
 ] as const;
 
 const RAIL_EXPANDED_STORAGE_KEY = "jinx:rail-expanded";
