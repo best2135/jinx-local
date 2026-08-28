@@ -3,13 +3,12 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { Activity, Bot, Cpu, Globe2, Plus, Search, SlidersHorizontal, Smartphone, Trash2 } from "lucide-react";
 import QRCode from "qrcode";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { useGeneration } from "@/components/GenerationProvider";
 import { InstalledModelPicker } from "@/components/InstalledModelPicker";
-import { ProgressBar } from "@/components/ProgressBar";
 import { SettingsSystemPanel } from "@/components/SettingsSystemPanel";
+import { ModelLibrary } from "@/components/settings/ModelLibrary";
 import { CharacterSettings } from "./CharacterSettings";
 import { LoraLibrarySettings } from "./LoraLibrarySettings";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
@@ -307,302 +306,22 @@ function PairedDevicesSection() {
   );
 }
 
-const CHAT_MODEL_SUGGESTIONS = [
-  "qwen3.5:9b",
-  "llama3.1:8b",
-  "mistral-nemo",
-  "gemma2:9b",
-  "hf.co/mradermacher/gemma-3-1b-it-heretic-abliterated-uncensored-GGUF:Q4_K_M",
-];
-
-const CHAT_MODEL_FRIENDLY_NAMES: Record<string, string> = {
-  "hf.co/mradermacher/Qwen3.5-9B-Claude-4.6-Opus-Deckard-V4.2-Uncensored-Heretic-Thinking-i1-GGUF:i1-Q4_K_M":
-    "Claude Opus Uncensored",
-};
-
-// Ollama tags pulled from Hugging Face carry the uploader ("hf.co/mradermacher/…")
-// and GGUF quantization suffix ("…-GGUF:i1-Q4_K_M") — useful as the literal tag
-// to pull/select, noisy as a display label since the quant/format is already
-// shown separately via the model's hint. Plain Ollama tags (e.g. "qwen3.5:9b")
-// are left untouched — their ":size" suffix is meaningful, not quant noise.
-function shortChatModelLabel(tag: string): string {
-  const friendly = CHAT_MODEL_FRIENDLY_NAMES[tag];
-  if (friendly) return friendly;
-  const hfMatch = /^hf\.co\/[^/]+\/(.+)$/i.exec(tag);
-  if (!hfMatch) return tag;
-  return hfMatch[1].replace(/-GGUF.*$/i, "").replace(/-i\d+$/i, "");
-}
-
-function licenseLabel(license: ModelInfo["license"]) {
-  if (license === "gated-hf") return "Hugging Face token required";
-  if (license === "gated-civitai") return "manual install only";
-  return "open license";
-}
-
-function installedModelLabel(models: ModelInfo[], available: boolean) {
-  if (!available) return "unavailable";
-  if (models.length === 0) return "none configured";
-  const installed = models.filter((model) => model.installed).length;
-  return `${installed} of ${models.length} installed`;
-}
-
-function ModelCard({
-  model,
-  kind,
-  hfTokenSaved,
-  highlighted,
-  registerRef,
-}: {
-  model: ModelInfo;
-  kind: "image" | "video";
-  hfTokenSaved: boolean;
-  highlighted: boolean;
-  registerRef: (el: HTMLDivElement | null) => void;
-}) {
-  const { models } = useGeneration();
-  const isActiveJob = models.kind === kind && models.key === model.key;
-  const downloading = isActiveJob && (models.status === "queued" || models.status === "running");
-  const anotherDownloadRunning =
-    !isActiveJob && (models.status === "queued" || models.status === "running");
-  const installed = model.installed || (isActiveJob && models.status === "done");
-  const canAutoDownload = model.downloadable && (model.license !== "gated-hf" || hfTokenSaved);
-
-  return (
-    <div
-      ref={registerRef}
-      className={cn(
-        "flex scroll-mt-24 flex-col gap-2 border-b py-5 text-sm last:border-b-0",
-        highlighted && "rounded-lg bg-muted/50 px-3 ring-2 ring-ring ring-offset-2 ring-offset-background",
-      )}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex flex-col">
-          <span className="font-medium">{model.label}</span>
-          {model.hint && <span className="text-[13px] text-muted-foreground">{model.hint}</span>}
-        </div>
-        <Badge variant="secondary" className="shrink-0 rounded-full font-mono text-xs">
-          {installed ? "installed" : "not installed"}
-        </Badge>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
-        {model.size_gb != null && <span>~{model.size_gb} GB</span>}
-        <span>{licenseLabel(model.license)}</span>
-      </div>
-
-      <details className="group/technical mt-1 text-[13px] text-muted-foreground">
-        <summary className="inline-flex min-h-11 cursor-pointer items-center rounded-md py-1 font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
-          Technical details
-        </summary>
-        <div className="mt-2 flex flex-col gap-2 rounded-lg bg-muted/60 p-3">
-          <div>
-            <span className="block font-mono text-[11px] uppercase tracking-wide text-muted-foreground">Model key</span>
-            <code className="mt-1 block break-all font-mono text-xs text-foreground" title={model.key}>
-              {model.key}
-            </code>
-          </div>
-          {model.license_note && <p>{model.license_note}</p>}
-          {model.source_url && (
-            <a
-              href={model.source_url}
-              target="_blank"
-              rel="noreferrer"
-              className="font-medium text-primary hover:underline"
-            >
-              View model source
-            </a>
-          )}
-        </div>
-      </details>
-
-      {!installed && model.downloadable && (
-        <div className="mt-1 flex flex-col gap-1.5">
-          {downloading ? (
-            <>
-              <ProgressBar progress={models.progress} label={`Downloading ${model.label}`} />
-              <span role="status" aria-live="polite" className="font-mono text-xs text-muted-foreground">
-                {models.status === "queued"
-                  ? "queued…"
-                  : models.progress != null
-                    ? `${Math.round(models.progress * 100)}%`
-                    : "downloading…"}
-              </span>
-            </>
-          ) : (
-            <Button
-              type="button"
-              size="sm"
-              disabled={!canAutoDownload || anotherDownloadRunning}
-              onClick={() => void models.start(kind, model.key)}
-              className="self-start"
-            >
-              Download model
-            </Button>
-          )}
-          {!canAutoDownload && model.license === "gated-hf" && (
-            <p className="text-[13px] text-muted-foreground">add a Hugging Face token above to enable this download.</p>
-          )}
-          {anotherDownloadRunning && (
-            <p className="text-[13px] text-muted-foreground">another model download is already in progress.</p>
-          )}
-          {isActiveJob && models.status === "error" && (
-            <p role="alert" className="text-[13px] text-destructive">
-              {models.error}
-            </p>
-          )}
-        </div>
-      )}
-
-      {!installed && !model.downloadable && (
-        <p className="text-[13px] text-muted-foreground">no automatic download for this one. see the notes above.</p>
-      )}
-    </div>
-  );
-}
-
-function ChatModelSection({
-  chatModel,
-  savedChatModel,
-  setChatModel,
-  initialInstalled,
-  installedChatModels,
-  disabled,
-}: {
-  chatModel: string;
-  savedChatModel: string;
-  setChatModel: (v: string) => void;
-  initialInstalled: boolean;
-  installedChatModels: ModelInfo[];
-  disabled: boolean;
-}) {
-  const { models } = useGeneration();
-  const [tag, setTag] = useState(chatModel);
-  const [pullOpen, setPullOpen] = useState(false);
-  const isActiveJob = models.kind === "chat" && models.key === tag;
-  const pulling = isActiveJob && (models.status === "queued" || models.status === "running");
-  const anotherDownloadRunning =
-    !isActiveJob && (models.status === "queued" || models.status === "running");
-  const justPulled = isActiveJob && models.status === "done";
-  const savedModelInstalled = initialInstalled || installedChatModels.some((model) => model.key === savedChatModel);
-  const selectedModelInstalled = installedChatModels.some((model) => model.key === chatModel) || justPulled;
-
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium">Default for new chats</p>
-          <p className="mt-1 text-sm text-muted-foreground">Only installed Ollama models appear in this menu.</p>
-        </div>
-        <Badge variant="secondary" className="rounded-full font-mono text-xs">
-          {selectedModelInstalled ? "installed" : savedModelInstalled ? "download needed" : "not set"}
-        </Badge>
-      </div>
-
-      <InstalledModelPicker
-        kind="chat"
-        models={installedChatModels}
-        selectedKey={chatModel}
-        onSelectionChange={setChatModel}
-        helperText="This model is used when you start a new conversation."
-        loadError={null}
-        emptyMessage="No chat models are installed yet. Add one below."
-        disabled={disabled}
-        menuPlacement="below"
-      />
-
-      {chatModel !== savedChatModel && (
-        <p role="status" className="break-words text-sm text-muted-foreground">
-          default after save: <span className="font-medium text-foreground" title={chatModel}>{shortChatModelLabel(chatModel) || "none"}</span>
-        </p>
-      )}
-
-      <Accordion type="single" collapsible value={pullOpen ? "pull" : ""} onValueChange={(value) => setPullOpen(value === "pull")} className="border-t pt-3">
-        <AccordionItem value="pull" className="border-b-0">
-          <AccordionTrigger className="py-2 text-sm hover:no-underline">Add another chat model</AccordionTrigger>
-          <AccordionContent>
-            <div className="flex flex-col gap-3 pt-2">
-              <div>
-                <Label htmlFor="chat-model-tag" className="font-display text-sm font-semibold">Ollama model tag</Label>
-                <p id="chat-model-tag-help" className="mt-1 text-sm text-muted-foreground">Pull a model by its Ollama tag. Downloads stay on this computer.</p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Input id="chat-model-tag" name="chat_model_tag" type="text" value={tag} onChange={(e) => setTag(e.target.value)} placeholder="e.g. llama3.1:8b" autoComplete="off" spellCheck={false} disabled={disabled} aria-describedby="chat-model-tag-help" className="min-w-0 flex-1 text-[15px]" />
-                <Button type="button" size="sm" disabled={disabled || pulling || anotherDownloadRunning || !tag.trim()} onClick={() => void models.start("chat", tag.trim())}>
-                  {pulling ? "pulling…" : "Pull model"}
-                </Button>
-              </div>
-              {anotherDownloadRunning && <p className="text-sm text-muted-foreground">another model download is already in progress.</p>}
-              <div className="flex flex-wrap gap-2">
-                {CHAT_MODEL_SUGGESTIONS.map((suggestion) => (
-                  <Button key={suggestion} type="button" variant="outline" size="sm" title={suggestion} disabled={disabled} onClick={() => setTag(suggestion)} className="block max-w-[240px] truncate text-left font-normal">
-                    {shortChatModelLabel(suggestion)}
-                  </Button>
-                ))}
-              </div>
-              {pulling && <div className="flex flex-col gap-1.5"><ProgressBar progress={models.progress} label={`Pulling ${tag}`} /><span role="status" aria-live="polite" className="break-words font-mono text-xs text-muted-foreground">{models.statusText ?? (models.status === "queued" ? "queued…" : "pulling…")}</span></div>}
-              {isActiveJob && models.status === "error" && <p role="alert" className="text-sm text-destructive">{models.error}</p>}
-              {justPulled && <div role="status" aria-live="polite" className="flex flex-wrap items-center gap-2"><p className="text-sm text-muted-foreground">Download complete.</p>{chatModel !== tag && <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => setChatModel(tag)}>Use as default</Button>}</div>}
-            </div>
-          </AccordionContent>
-        </AccordionItem>
-      </Accordion>
-    </div>
-  );
-}
-
-function SettingsModelSelector({
-  kind,
-  models,
-  selectedKey,
-  onSelectionChange,
-  available,
-  disabled,
-}: {
-  kind: "image" | "video";
-  models: ModelInfo[];
-  selectedKey: string;
-  onSelectionChange: (key: string) => void;
-  available: boolean;
-  disabled: boolean;
-}) {
-  return (
-    <div className="min-w-0">
-      <div className="mb-2 flex items-center justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium">Default {kind} model</p>
-          <p className="mt-1 text-sm text-muted-foreground">Used when you open the {kind} workspace.</p>
-        </div>
-        <Badge variant="secondary" className="font-mono text-xs">{models.filter((model) => model.installed).length} installed</Badge>
-      </div>
-      <InstalledModelPicker
-        kind={kind}
-        models={models}
-        selectedKey={selectedKey}
-        onSelectionChange={onSelectionChange}
-        helperText={`Choose an installed ${kind} model. Download others below.`}
-        loadError={available ? null : `The local ${kind} model registry is unavailable.`}
-        emptyMessage={`No ${kind} models are installed yet. Download one below.`}
-        disabled={disabled}
-        menuPlacement="below"
-      />
-    </div>
-  );
-}
-
 type SettingsSection = "general" | "characters" | "internet" | "models" | "devices" | "system";
+type SettingsSectionGroup = "preferences" | "workspace";
 
 const SETTINGS_SECTIONS: Array<{
   id: SettingsSection;
   label: string;
   description: string;
+  group: SettingsSectionGroup;
   Icon: typeof SlidersHorizontal;
 }> = [
-  { id: "general", label: "General", description: "Assistant behavior", Icon: SlidersHorizontal },
-  { id: "characters", label: "Characters", description: "Agents, memory, and lore", Icon: Bot },
-  { id: "internet", label: "Internet", description: "Web browsing and MCP servers", Icon: Globe2 },
-  { id: "models", label: "Models", description: "Chat, image, and video", Icon: Cpu },
-  { id: "devices", label: "Devices", description: "Pairing and access", Icon: Smartphone },
-  { id: "system", label: "System", description: "Services and GPU", Icon: Activity },
+  { id: "general", label: "General", description: "Assistant identity and behavior", group: "preferences", Icon: SlidersHorizontal },
+  { id: "internet", label: "Privacy & tools", description: "Network permissions and MCP", group: "preferences", Icon: Globe2 },
+  { id: "models", label: "Model Library", description: "Install and choose local models", group: "workspace", Icon: Cpu },
+  { id: "characters", label: "Character Library", description: "Agents, memory, and lore", group: "workspace", Icon: Bot },
+  { id: "devices", label: "Connections", description: "Pairing and access", group: "workspace", Icon: Smartphone },
+  { id: "system", label: "Diagnostics", description: "Services and GPU", group: "workspace", Icon: Activity },
 ];
 
 function normalizeSettingsSection(value: string | null): SettingsSection | null {
@@ -712,7 +431,6 @@ export function SettingsClient({
     return "general";
   });
 
-  const cardRefs = useRef(new Map<string, HTMLDivElement>());
   const [settingsSearch, setSettingsSearch] = useState("");
 
   useEffect(() => {
@@ -740,17 +458,6 @@ export function SettingsClient({
       window.removeEventListener("hashchange", syncSectionFromUrl);
     };
   }, [downloadKind]);
-
-  useEffect(() => {
-    if (activeSection !== "models" || !downloadKind || !downloadKey) return;
-    const frame = window.requestAnimationFrame(() => {
-      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      cardRefs.current
-        .get(`${downloadKind}:${downloadKey}`)
-        ?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "center" });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [activeSection, downloadKind, downloadKey]);
 
   useEffect(() => {
     if (!isDirty) return;
@@ -868,22 +575,35 @@ export function SettingsClient({
                 />
               </div>
 
-              <nav aria-label="Settings sections" className="app-horizontal-scroll mt-5 flex gap-1 overflow-x-auto pb-1 sm:flex-col sm:overflow-visible sm:pb-0">
-                {visibleSections.map(({ id, label, Icon }) => {
-                  const active = activeSection === id;
+              <nav aria-label="Settings sections" className="app-horizontal-scroll mt-5 flex gap-4 overflow-x-auto pb-1 sm:flex-col sm:overflow-visible sm:pb-0">
+                {(["preferences", "workspace"] as const).map((group) => {
+                  const groupSections = visibleSections.filter((section) => section.group === group);
+                  if (groupSections.length === 0) return null;
                   return (
-                    <Button
-                      key={id}
-                      type="button"
-                      variant={active ? "secondary" : "ghost"}
-                      size="sm"
-                      aria-current={active ? "page" : undefined}
-                      onClick={() => selectSection(id)}
-                      className="shrink-0 justify-start gap-3 rounded-lg px-3 text-left font-medium sm:w-full"
-                    >
-                      <Icon className={cn("size-[18px] shrink-0", active ? "text-foreground" : "text-muted-foreground")} />
-                      <span className="truncate">{label}</span>
-                    </Button>
+                    <div key={group} className="flex shrink-0 flex-col gap-1 sm:gap-1.5">
+                      <p className="hidden px-3 pb-1 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground sm:block">
+                        {group === "preferences" ? "Preferences" : "Workspace"}
+                      </p>
+                      <div className="flex gap-1 sm:flex-col">
+                        {groupSections.map(({ id, label, Icon }) => {
+                          const active = activeSection === id;
+                          return (
+                            <Button
+                              key={id}
+                              type="button"
+                              variant={active ? "secondary" : "ghost"}
+                              size="sm"
+                              aria-current={active ? "page" : undefined}
+                              onClick={() => selectSection(id)}
+                              className="shrink-0 justify-start gap-3 rounded-lg px-3 text-left font-medium sm:w-full"
+                            >
+                              <Icon className={cn("size-[18px] shrink-0", active ? "text-foreground" : "text-muted-foreground")} />
+                              <span className="truncate">{label}</span>
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   );
                 })}
               </nav>
@@ -1097,161 +817,41 @@ export function SettingsClient({
         )}
 
         {activeSection === "models" && (
-          <section id="models" aria-labelledby="models-content-heading">
-            <h3 id="models-content-heading" className="sr-only">Model defaults and downloads</h3>
-            <fieldset disabled={!settingsAvailable} className="disabled:opacity-60">
-              <div className="divide-y rounded-xl border">
-                <div className="grid gap-4 px-5 py-6 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] lg:items-start">
-                  <div>
-                    <h4 className="text-sm font-semibold">Default chat model</h4>
-                    <p className="mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">Used for new conversations. Existing chats keep their selected model.</p>
-                  </div>
-                  <ChatModelSection
-                    chatModel={chatModel}
-                    savedChatModel={persisted.chatModel}
-                    setChatModel={(value) => {
-                      setChatModel(value);
-                      setSaved(false);
-                    }}
-                    initialInstalled={initialChatModelInstalled}
-                    installedChatModels={installedChatModels}
-                    disabled={!settingsAvailable}
-                  />
-                </div>
-
-                <div className="px-5 py-6">
-                  <div className="mb-4">
-                    <h4 className="text-sm font-semibold">Default image and video models</h4>
-                    <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">The same installed-model selector is used in each workspace. Downloadable models are listed below.</p>
-                  </div>
-                  <div className="divide-y border-t">
-                    <div className="grid gap-4 py-4 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] sm:items-center">
-                      <div>
-                        <h5 className="text-sm font-medium">Image model</h5>
-                        <p className="mt-1 text-sm text-muted-foreground">Used when you open Images.</p>
-                      </div>
-                      <SettingsModelSelector
-                        kind="image"
-                        models={imageModels}
-                        selectedKey={imageModel}
-                        onSelectionChange={(value) => {
-                          setImageModel(value);
-                          setSaved(false);
-                        }}
-                        available={imageModelsAvailable}
-                        disabled={!settingsAvailable}
-                      />
-                    </div>
-                    <div className="grid gap-4 py-4 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] sm:items-center">
-                      <div>
-                        <h5 className="text-sm font-medium">Video model</h5>
-                        <p className="mt-1 text-sm text-muted-foreground">Used when you open Video.</p>
-                      </div>
-                      <SettingsModelSelector
-                        kind="video"
-                        models={videoModels}
-                        selectedKey={videoModel}
-                        onSelectionChange={(value) => {
-                          setVideoModel(value);
-                          setSaved(false);
-                        }}
-                        available={videoModelsAvailable}
-                        disabled={!settingsAvailable}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid gap-4 px-5 py-6 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] sm:items-start">
-                  <div>
-                    <h4 className="text-sm font-semibold">Download access</h4>
-                    <p id="hf-token-help" className="mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">Only gated Hugging Face downloads need a token. It stays on this computer.</p>
-                  </div>
-                  <div>
-                    <Input
-                      id="hf-token"
-                      name="hf_token"
-                      type="password"
-                      value={hfToken}
-                      onChange={(event) => {
-                        setHfToken(event.target.value);
-                        setSaved(false);
-                      }}
-                      aria-describedby="hf-token-help"
-                      autoComplete="off"
-                      spellCheck={false}
-                      placeholder="hf_…"
-                      className="text-sm"
-                      disabled={!settingsAvailable}
-                    />
-                    <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noreferrer" className="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-primary underline-offset-4 hover:underline">
-                      Manage Hugging Face tokens
-                    </a>
-                  </div>
-                </div>
-              </div>
-            </fieldset>
-
+          <section id="models" aria-labelledby="model-library-heading">
+            <ModelLibrary
+              chatModel={chatModel}
+              savedChatModel={persisted.chatModel}
+              onChatModelChange={(value) => {
+                setChatModel(value);
+                setSaved(false);
+              }}
+              initialChatModelInstalled={initialChatModelInstalled}
+              installedChatModels={installedChatModels}
+              imageModel={imageModel}
+              onImageModelChange={(value) => {
+                setImageModel(value);
+                setSaved(false);
+              }}
+              imageModels={imageModels}
+              imageModelsAvailable={imageModelsAvailable}
+              videoModel={videoModel}
+              onVideoModelChange={(value) => {
+                setVideoModel(value);
+                setSaved(false);
+              }}
+              videoModels={videoModels}
+              videoModelsAvailable={videoModelsAvailable}
+              hfToken={hfToken}
+              onHfTokenChange={(value) => {
+                setHfToken(value);
+                setSaved(false);
+              }}
+              settingsAvailable={settingsAvailable}
+              downloadKind={downloadKind}
+              downloadKey={downloadKey}
+            />
             <div className="mt-10">
-              <div className="flex flex-wrap items-end justify-between gap-3 border-b pb-3">
-                <div>
-                  <h4 className="text-base font-semibold">Image models</h4>
-                  <p className="mt-1 text-sm text-muted-foreground">Installed and downloadable models for Images.</p>
-                </div>
-                <Badge variant="secondary" className="font-mono text-xs">{installedModelLabel(imageModels, imageModelsAvailable)}</Badge>
-              </div>
-              {!imageModelsAvailable ? (
-                <p role="alert" className="border-b py-4 text-sm text-destructive">Image models are unavailable. Check the local API, then refresh.</p>
-              ) : (
-                <div className="rounded-xl border px-5">
-                  {imageModels.map((modelInfo) => (
-                    <ModelCard
-                      key={modelInfo.key}
-                      model={modelInfo}
-                      kind="image"
-                      hfTokenSaved={!!persisted.hfToken.trim()}
-                      highlighted={downloadKind === "image" && downloadKey === modelInfo.key}
-                      registerRef={(element) => {
-                        if (element) cardRefs.current.set(`image:${modelInfo.key}`, element);
-                        else cardRefs.current.delete(`image:${modelInfo.key}`);
-                      }}
-                    />
-                  ))}
-                  {imageModels.length === 0 && <p className="border-b py-4 text-sm text-muted-foreground">No image models configured.</p>}
-                </div>
-              )}
-            </div>
-
-            <LoraLibrarySettings initialLoras={imageLoras} />
-
-            <div className="mt-10">
-              <div className="flex flex-wrap items-end justify-between gap-3 border-b pb-3">
-                <div>
-                  <h4 className="text-base font-semibold">Video models</h4>
-                  <p className="mt-1 text-sm text-muted-foreground">Installed and downloadable models for Video.</p>
-                </div>
-                <Badge variant="secondary" className="font-mono text-xs">{installedModelLabel(videoModels, videoModelsAvailable)}</Badge>
-              </div>
-              {!videoModelsAvailable ? (
-                <p role="alert" className="border-b py-4 text-sm text-destructive">Video models are unavailable. Check the local API, then refresh.</p>
-              ) : (
-                <div className="rounded-xl border px-5">
-                  {videoModels.map((modelInfo) => (
-                    <ModelCard
-                      key={modelInfo.key}
-                      model={modelInfo}
-                      kind="video"
-                      hfTokenSaved={!!persisted.hfToken.trim()}
-                      highlighted={downloadKind === "video" && downloadKey === modelInfo.key}
-                      registerRef={(element) => {
-                        if (element) cardRefs.current.set(`video:${modelInfo.key}`, element);
-                        else cardRefs.current.delete(`video:${modelInfo.key}`);
-                      }}
-                    />
-                  ))}
-                  {videoModels.length === 0 && <p className="border-b py-4 text-sm text-muted-foreground">No video models configured.</p>}
-                </div>
-              )}
+              <LoraLibrarySettings initialLoras={imageLoras} />
             </div>
           </section>
         )}
