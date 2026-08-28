@@ -7,5 +7,5 @@ contains no model weights or credentials. A release manifest must use real,
 audited URLs and provenance and must pass validation without `--development`.
 
 `envelope.json` is signed by the development-only Ed25519 key represented by
-`public-key.pem`. The corresponding private key is intentionally not stored in
+`public-key.pub`. The corresponding private key is intentionally not stored in
 the repository. Never trust this key in a production Tauri build.

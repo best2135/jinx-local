@@ -113,7 +113,7 @@ python scripts/runtime_manifest.py validate \
   runtime-manifests/development/manifest.json --development
 python scripts/runtime_manifest.py verify \
   runtime-manifests/development/envelope.json \
-  --public-key runtime-manifests/development/public-key.pem \
+  --public-key runtime-manifests/development/public-key.pub \
   --key-id dev-example-2026 --development
 ```
 

@@ -1,0 +1,85 @@
+{
+  "format_version": 1,
+  "vectors": [
+    {
+      "allow_development": true,
+      "envelope": "../development/envelope.json",
+      "expected": {
+        "outcome": "accept",
+        "reason": "signature_and_schema_valid"
+      },
+      "id": "valid",
+      "key_id": "dev-example-2026",
+      "public_key": "../development/public-key.pub",
+      "target": {
+        "api_version": "0.1.0",
+        "capabilities": ["chat", "image"],
+        "client_version": "0.1.2",
+        "os": "windows",
+        "arch": "x86_64",
+        "windows_build": 22621
+      }
+    },
+    {
+      "allow_development": true,
+      "envelope": "../development/envelope.json",
+      "mutation": {
+        "path": "payload.release.app_version",
+        "value": "0.1.1"
+      },
+      "expected": {
+        "outcome": "reject",
+        "reason": "payload_digest_mismatch"
+      },
+      "id": "tampered-payload",
+      "key_id": "dev-example-2026",
+      "public_key": "../development/public-key.pub",
+      "target": {
+        "api_version": "0.1.0",
+        "capabilities": ["chat", "image"],
+        "client_version": "0.1.2",
+        "os": "windows",
+        "arch": "x86_64",
+        "windows_build": 22621
+      }
+    },
+    {
+      "allow_development": true,
+      "envelope": "../development/envelope.json",
+      "expected": {
+        "outcome": "reject",
+        "reason": "signature_invalid"
+      },
+      "id": "wrong-key",
+      "key_id": "dev-example-2026",
+      "public_key": "wrong-public-key.pub",
+      "target": {
+        "api_version": "0.1.0",
+        "capabilities": ["chat", "image"],
+        "client_version": "0.1.2",
+        "os": "windows",
+        "arch": "x86_64",
+        "windows_build": 22621
+      }
+    },
+    {
+      "allow_development": true,
+      "envelope": "../development/envelope.json",
+      "expected": {
+        "outcome": "reject",
+        "reason": "client_version_incompatible"
+      },
+      "id": "incompatible-client",
+      "key_id": "dev-example-2026",
+      "public_key": "../development/public-key.pub",
+      "target": {
+        "api_version": "0.1.0",
+        "capabilities": ["chat", "image"],
+        "client_version": "0.2.0",
+        "os": "windows",
+        "arch": "x86_64",
+        "windows_build": 22621
+      }
+    }
+  ]
+}

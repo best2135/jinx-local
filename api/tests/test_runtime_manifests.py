@@ -23,6 +23,9 @@ from scripts.runtime_manifest import (
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "runtime_manifest.py"
 DEVELOPMENT_MANIFEST = ROOT / "runtime-manifests" / "development" / "manifest.json"
+DEVELOPMENT_ENVELOPE = ROOT / "runtime-manifests" / "development" / "envelope.json"
+DEVELOPMENT_PUBLIC_KEY = ROOT / "runtime-manifests" / "development" / "public-key.pub"
+CONFORMANCE_VECTORS = ROOT / "runtime-manifests" / "conformance" / "vectors.json"
 
 
 class RuntimeManifestTests(unittest.TestCase):
@@ -92,6 +95,72 @@ class RuntimeManifestTests(unittest.TestCase):
         }
         values.update(changes)
         return CompatibilityTarget(**values)
+
+    @staticmethod
+    def target_from_vector(vector):
+        target = vector["target"]
+        return CompatibilityTarget(
+            os=target["os"],
+            arch=target["arch"],
+            windows_build=target["windows_build"],
+            client_version=target["client_version"],
+            api_version=target["api_version"],
+            capabilities=frozenset(target["capabilities"]),
+        )
+
+    def test_tracked_development_fixture_verifies_without_ignored_pem(self):
+        self.assertTrue(DEVELOPMENT_PUBLIC_KEY.exists())
+        fresh_checkout = self.temp_path / "fresh-checkout"
+        fresh_checkout.mkdir()
+        fresh_envelope = fresh_checkout / "envelope.json"
+        fresh_public_key = fresh_checkout / "public-key.pub"
+        shutil.copyfile(DEVELOPMENT_ENVELOPE, fresh_envelope)
+        shutil.copyfile(DEVELOPMENT_PUBLIC_KEY, fresh_public_key)
+        vector = load_json(CONFORMANCE_VECTORS)["vectors"][0]
+        verified = verify_envelope(
+            load_json(fresh_envelope),
+            fresh_public_key,
+            expected_key_id=vector["key_id"],
+            target=self.target_from_vector(vector),
+            allow_development=True,
+        )
+        self.assertEqual(verified.payload["manifest_id"], "jinx-desktop-0.1.0-windows-x86_64")
+
+    def test_conformance_vectors_have_the_declared_outcomes(self):
+        conformance_root = CONFORMANCE_VECTORS.parent
+        vectors = load_json(CONFORMANCE_VECTORS)["vectors"]
+        self.assertEqual(
+            [vector["id"] for vector in vectors],
+            ["valid", "tampered-payload", "wrong-key", "incompatible-client"],
+        )
+        expected_errors = {
+            "tampered-payload": "payload_sha256",
+            "wrong-key": "signature verification failed",
+            "incompatible-client": "desktop client is newer",
+        }
+        for vector in vectors:
+            with self.subTest(vector=vector["id"]):
+                envelope = load_json(conformance_root / vector["envelope"])
+                mutation = vector.get("mutation")
+                if mutation:
+                    current = envelope
+                    path_parts = mutation["path"].split(".")
+                    for part in path_parts[:-1]:
+                        current = current[part]
+                    current[path_parts[-1]] = mutation["value"]
+                try:
+                    verify_envelope(
+                        envelope,
+                        conformance_root / vector["public_key"],
+                        expected_key_id=vector["key_id"],
+                        target=self.target_from_vector(vector),
+                        allow_development=vector["allow_development"],
+                    )
+                except ManifestError as exc:
+                    self.assertEqual(vector["expected"]["outcome"], "reject")
+                    self.assertRegex(str(exc), expected_errors[vector["id"]])
+                else:
+                    self.assertEqual(vector["expected"]["outcome"], "accept")
 
     def test_valid_payload_and_envelope(self):
         payload = self.release_payload()
