@@ -3,6 +3,9 @@ import type {
   BackupImportResult,
   BackupReview,
   DesktopHandshake,
+  ModelCatalogAcceptance,
+  ModelCatalogDownloadStatus,
+  ModelCatalogSnapshot,
   DiagnosticsSnapshot,
 } from "./types";
 
@@ -33,9 +36,19 @@ export interface BackupPort {
   import(file: Blob, filename?: string): Promise<BackupImportResult>;
 }
 
+export interface ModelCatalogPort {
+  get(): Promise<ModelCatalogSnapshot>;
+  refresh(): Promise<ModelCatalogSnapshot>;
+  accept(key: string): Promise<ModelCatalogAcceptance>;
+  startDownload(key: string): Promise<{ job_id: string }>;
+  getDownloadStatus(jobId: string): Promise<ModelCatalogDownloadStatus>;
+  cancelDownload(jobId: string): Promise<{ ok: boolean }>;
+}
+
 export interface JinxClient {
   handshake(): Promise<DesktopHandshake>;
   archive: ArchivePort;
   diagnostics: DiagnosticsPort;
   backup: BackupPort;
+  modelCatalog: ModelCatalogPort;
 }

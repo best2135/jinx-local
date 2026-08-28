@@ -3,18 +3,22 @@
 import {
   Check,
   CircleAlert,
+  CircleX,
   Download,
   ExternalLink,
   HardDrive,
   Image as ImageIcon,
   KeyRound,
+  Loader2,
   MessageSquare,
+  RefreshCw,
   Search,
   ShieldCheck,
   Video,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { useJinxClient } from "@/components/JinxClientProvider";
 import { useGeneration } from "@/components/GenerationProvider";
 import { InstalledModelPicker } from "@/components/InstalledModelPicker";
 import { ProgressBar } from "@/components/ProgressBar";
@@ -25,6 +29,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { ModelInfo, ModelKind } from "@/lib/api";
+import type { ModelCatalogEntry, ModelCatalogEntryAction, ModelCatalogSnapshot } from "@/lib/jinx-client/types";
 import { cn } from "@/lib/utils";
 
 const CHAT_MODEL_SUGGESTIONS = [
@@ -159,6 +164,268 @@ function renderAcquisitionIcon(name: "check" | "alert" | "external" | "shield" |
 
 function formatSize(size: number | null) {
   return size == null ? "Size not reported" : `~${size} GB`;
+}
+
+function formatBytes(size: number | null) {
+  if (size == null) return "Size not reported";
+  if (size < 1024 * 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(0)} MB`;
+  return `${(size / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+function catalogKindLabel(kind: ModelCatalogEntry["kind"]) {
+  return kind === "chat" ? "Chat" : kind === "image" ? "Image" : kind === "video" ? "Video" : "LoRA";
+}
+
+function catalogActionLabel(action: ModelCatalogEntryAction) {
+  if (action === "download") return "Download";
+  if (action === "review-terms") return "Review terms";
+  if (action === "import-manually") return "Import manually";
+  return "Unavailable";
+}
+
+function catalogActionVariant(action: ModelCatalogEntryAction) {
+  return action === "download" ? ("secondary" as const) : action === "unavailable" ? ("destructive" as const) : ("outline" as const);
+}
+
+function CatalogEntryCard({
+  entry,
+  activeDownload,
+  accepting,
+  credentialReady,
+  onAccept,
+  onDownload,
+  onCancel,
+}: {
+  entry: ModelCatalogEntry;
+  activeDownload: CatalogDownloadState | null;
+  accepting: boolean;
+  credentialReady: boolean;
+  onAccept: () => void;
+  onDownload: () => void;
+  onCancel: () => void;
+}) {
+  const isActive = activeDownload?.key === entry.key;
+  const isRunning = isActive && (activeDownload.status === "queued" || activeDownload.status === "running");
+  const hasFinished = isActive && activeDownload.status === "done";
+  const hasFailed = isActive && ["error", "cancelled", "interrupted"].includes(activeDownload.status);
+  const sourceUrl = entry.source?.url ?? entry.license?.url ?? entry.rights?.terms_url ?? null;
+  const sourceLabel = entry.source ? `${entry.source.provider}${entry.source.revision ? ` · ${entry.source.revision}` : ""}` : "Not supplied";
+  const hardware = entry.hardware.min_vram_gb == null ? "Hardware not specified" : `${entry.hardware.min_vram_gb} GB VRAM minimum`;
+  const licenseLabel = entry.license?.identifier ?? "License not supplied";
+  const credentialRequired = entry.acquisition.mode === "gated-user-authorized" && entry.source?.provider === "huggingface";
+  const canDownload = !credentialRequired || credentialReady;
+
+  return (
+    <article className="flex flex-col gap-4 rounded-xl border p-4 sm:p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="break-words text-base font-semibold">{entry.label}</h4>
+            <Badge variant="outline" className="font-mono text-[10px]">{catalogKindLabel(entry.kind)}</Badge>
+          </div>
+          <p className="mt-1 break-all font-mono text-xs text-muted-foreground">{entry.key} · v{entry.version ?? "unknown"}</p>
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {entry.installed && <Badge variant="secondary" className="gap-1 font-mono text-[10px]"><Check className="size-3" aria-hidden="true" /> Installed</Badge>}
+          <Badge variant={catalogActionVariant(entry.action)} className="font-mono text-[10px]">{catalogActionLabel(entry.action)}</Badge>
+        </div>
+      </div>
+
+      <dl className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+        <div className="min-w-0"><dt className="text-xs text-muted-foreground">Source</dt><dd className="mt-1 break-words font-medium">{sourceLabel}</dd></div>
+        <div className="min-w-0"><dt className="text-xs text-muted-foreground">License / rights</dt><dd className="mt-1 break-words font-medium">{licenseLabel} · {entry.rights?.commercial_use ?? "unknown"}</dd></div>
+        <div className="min-w-0"><dt className="text-xs text-muted-foreground">Storage</dt><dd className="mt-1 break-words font-medium">{formatBytes(entry.storage.download_size_bytes)} download · {formatBytes(entry.storage.install_size_bytes)} installed</dd></div>
+        <div className="min-w-0"><dt className="text-xs text-muted-foreground">Hardware</dt><dd className="mt-1 break-words font-medium">{hardware}</dd></div>
+      </dl>
+
+      {entry.action === "unavailable" && entry.blocked_reasons.length > 0 && (
+        <p className="flex items-start gap-2 rounded-lg bg-destructive/5 px-3 py-2.5 text-sm text-muted-foreground">
+          <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />
+          <span>Unavailable: {entry.blocked_reasons.join(", ")}</span>
+        </p>
+      )}
+      {entry.action === "review-terms" && (
+        <p className="flex items-start gap-2 rounded-lg bg-muted/60 px-3 py-2.5 text-sm text-muted-foreground">
+          <ShieldCheck className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>Review the declared license and source terms before Jinx can download this model.</span>
+        </p>
+      )}
+      {entry.action === "import-manually" && (
+        <p className="flex items-start gap-2 rounded-lg bg-muted/60 px-3 py-2.5 text-sm text-muted-foreground">
+          <ExternalLink className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>This source is browser/manual only. Jinx will not mirror or auto-download it.</span>
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <span>{entry.files.length} file{entry.files.length === 1 ? "" : "s"}</span>
+          <span>{entry.storage.library_subfolder ?? "model library"}</span>
+          {entry.acceptance.accepted_at && <span>Terms accepted {new Date(entry.acceptance.accepted_at).toLocaleDateString()}</span>}
+          {sourceUrl && <a href={sourceUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-8 items-center gap-1 font-medium text-primary underline-offset-4 hover:underline">View terms/source <ExternalLink className="size-3" aria-hidden="true" /></a>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {entry.action === "review-terms" && (
+            <Button type="button" variant="outline" onClick={onAccept} disabled={accepting}>
+              {accepting ? <Loader2 className="animate-spin" aria-hidden="true" /> : <ShieldCheck aria-hidden="true" />}
+              {accepting ? "Saving…" : "I accept these terms"}
+            </Button>
+          )}
+          {entry.action === "download" && !entry.installed && !isRunning && (
+            <Button type="button" onClick={onDownload} disabled={!canDownload || Boolean(activeDownload && activeDownload.status !== "done" && activeDownload.status !== "error" && activeDownload.status !== "cancelled" && activeDownload.status !== "interrupted")}>
+              <Download aria-hidden="true" /> Download
+            </Button>
+          )}
+          {isRunning && (
+            <Button type="button" variant="outline" onClick={onCancel}>
+              Cancel
+            </Button>
+          )}
+          {hasFinished && <span role="status" className="text-sm text-muted-foreground">Download complete.</span>}
+          {hasFailed && <Button type="button" variant="outline" onClick={onDownload} disabled={!canDownload}>Retry / resume</Button>}
+        </div>
+      </div>
+      {credentialRequired && !credentialReady && <p className="text-sm text-muted-foreground">Add a Hugging Face token in Download access before downloading this gated source.</p>}
+      {isRunning && (
+        <div className="flex flex-col gap-1.5" role="status" aria-live="polite">
+          <ProgressBar progress={activeDownload.progress} label={`Downloading ${entry.label}`} />
+          <span className="font-mono text-xs text-muted-foreground">{activeDownload.statusText ?? (activeDownload.status === "queued" ? "Queued…" : `${Math.round((activeDownload.progress ?? 0) * 100)}% downloaded`)}</span>
+        </div>
+      )}
+      {isActive && activeDownload.status === "error" && activeDownload.error && <p role="alert" className="break-words text-sm text-destructive">{activeDownload.error}</p>}
+    </article>
+  );
+}
+
+type CatalogDownloadState = {
+  key: string;
+  jobId: string;
+  status: "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
+  progress: number | null;
+  statusText: string | null;
+  error: string | null;
+};
+
+function ModelCatalogSection({ hfTokenSaved }: { hfTokenSaved: boolean }) {
+  const client = useJinxClient();
+  const [snapshot, setSnapshot] = useState<ModelCatalogSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [acceptingKey, setAcceptingKey] = useState<string | null>(null);
+  const [download, setDownload] = useState<CatalogDownloadState | null>(null);
+
+  const loadCatalog = useCallback(async (refresh = false) => {
+    if (refresh) setRefreshing(true);
+    else setLoading(true);
+    setError(null);
+    try {
+      const next = refresh ? await client.modelCatalog.refresh() : await client.modelCatalog.get();
+      setSnapshot(next);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't read the signed model catalog");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void loadCatalog();
+  }, [loadCatalog]);
+
+  useEffect(() => {
+    if (!download || ["done", "error", "cancelled", "interrupted"].includes(download.status)) return;
+    let stopped = false;
+    async function poll() {
+      try {
+        const status = await client.modelCatalog.getDownloadStatus(download!.jobId);
+        if (stopped) return;
+        setDownload((current) => current ? { ...current, ...status } : current);
+        if (status.status === "done") await loadCatalog(true);
+      } catch (cause) {
+        if (!stopped) setDownload((current) => current ? { ...current, status: "error", error: cause instanceof Error ? cause.message : "couldn't check download status" } : current);
+      }
+    }
+    const id = window.setInterval(() => void poll(), 2000);
+    void poll();
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+    };
+  }, [client, download, loadCatalog]);
+
+  async function accept(entry: ModelCatalogEntry) {
+    setAcceptingKey(entry.key);
+    setError(null);
+    try {
+      await client.modelCatalog.accept(entry.key);
+      await loadCatalog(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't record model terms acceptance");
+    } finally {
+      setAcceptingKey(null);
+    }
+  }
+
+  async function startDownload(entry: ModelCatalogEntry) {
+    setError(null);
+    try {
+      const started = await client.modelCatalog.startDownload(entry.key);
+      setDownload({ key: entry.key, jobId: started.job_id, status: "queued", progress: null, statusText: null, error: null });
+    } catch (cause) {
+      setDownload({ key: entry.key, jobId: "", status: "error", progress: null, statusText: null, error: cause instanceof Error ? cause.message : "couldn't start the catalog download" });
+    }
+  }
+
+  async function cancelDownload() {
+    if (!download?.jobId) return;
+    try {
+      await client.modelCatalog.cancelDownload(download.jobId);
+      setDownload((current) => current ? { ...current, status: "cancelled", statusText: "Cancelled" } : current);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't cancel the catalog download");
+    }
+  }
+
+  const phase = snapshot?.status === "verified" ? "verified" : snapshot?.status === "stale" ? "stale" : snapshot?.status === "invalid" ? "invalid" : "unavailable";
+  const entries = snapshot?.entries ?? [];
+
+  return (
+    <section aria-labelledby="model-catalog-heading" className="flex flex-col gap-4 rounded-xl border bg-muted/10 p-4 sm:p-5">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="font-mono text-[11px] uppercase tracking-[0.15em] text-muted-foreground">Curated desktop catalog</p>
+            <Badge variant={phase === "verified" ? "secondary" : phase === "invalid" || phase === "stale" ? "destructive" : "outline"} className="gap-1 font-mono text-[10px] uppercase">
+              {phase === "verified" ? <ShieldCheck className="size-3" aria-hidden="true" /> : <CircleAlert className="size-3" aria-hidden="true" />}
+              {phase}
+            </Badge>
+          </div>
+          <h3 id="model-catalog-heading" className="mt-2 text-lg font-semibold">Verified Model Catalog</h3>
+          <p className="mt-1 max-w-3xl text-sm leading-relaxed text-muted-foreground">
+            Curated entries are enabled only after the local signed catalog passes verification. Source, license, size, and hardware details stay attached to every action.
+          </p>
+        </div>
+        <Button type="button" variant="outline" onClick={() => void loadCatalog(true)} disabled={loading || refreshing}>
+          <RefreshCw className={refreshing ? "size-4 animate-spin" : "size-4"} aria-hidden="true" />
+          {refreshing ? "Refreshing…" : "Refresh catalog"}
+        </Button>
+      </div>
+
+      {loading && <div role="status" aria-busy="true" className="flex items-center gap-2 rounded-lg border bg-background px-3 py-3 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" aria-hidden="true" /> Checking the signed catalog…</div>}
+      {error && <div role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-3 text-sm text-muted-foreground"><CircleX className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" /><span>{error}{snapshot ? " The last catalog result remains below for review." : ""}</span></div>}
+      {!loading && !error && snapshot && phase !== "verified" && <p className="rounded-lg border bg-background px-3 py-3 text-sm text-muted-foreground">No catalog actions are enabled until a trusted local cache verifies. {snapshot.error ?? "Configure the signed catalog cache for this desktop."}</p>}
+
+      {phase === "verified" && (
+        <>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground"><span>Catalog {snapshot?.catalog_version}</span><span>{entries.length} entries</span>{snapshot?.verified_at && <span>Verified {new Date(snapshot.verified_at).toLocaleString()}</span>}</div>
+          <div className="grid gap-3">{entries.map((entry) => <CatalogEntryCard key={entry.key} entry={entry} activeDownload={download} accepting={acceptingKey === entry.key} credentialReady={hfTokenSaved} onAccept={() => void accept(entry)} onDownload={() => void startDownload(entry)} onCancel={() => void cancelDownload()} />)}</div>
+          {entries.length === 0 && <p className="rounded-lg border bg-background px-3 py-3 text-sm text-muted-foreground">The verified catalog has no entries for this client.</p>}
+        </>
+      )}
+    </section>
+  );
 }
 
 function SettingsModelSelector({
@@ -577,13 +844,16 @@ export function ModelLibrary({
 
   return (
     <div className="flex flex-col gap-8">
+      <ModelCatalogSection hfTokenSaved={Boolean(hfToken.trim())} />
+
       <section aria-labelledby="model-library-heading" className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
+              <p className="font-mono text-[11px] uppercase tracking-[0.15em] text-muted-foreground">Advanced self-hosted registry</p>
               <h3 id="model-library-heading" className="text-xl font-semibold tracking-[-0.025em]">Model Library</h3>
               <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-                Choose what Jinx can run here. Installations stay on this computer; source and license guidance is shown before every download.
+                Choose from the local registry used by the self-hosted edition. Installations stay on this computer; source and license guidance is shown before every download.
               </p>
             </div>
             <Badge variant="secondary" className="gap-1.5 font-mono text-xs">

@@ -326,4 +326,82 @@ describe("self-hosted Jinx client", () => {
       body: expect.any(FormData),
     });
   });
+
+  it("reads the verified model catalog and keeps its policy action typed", async () => {
+    const catalog = {
+      status: "verified",
+      catalog_id: "jinx-model-catalog",
+      catalog_version: "2026.08.0",
+      verified_at: "2026-08-29T00:00:00Z",
+      entries: [{ key: "base", status: "downloadable", action: "download" }],
+      error: null,
+    };
+    const fetcher = vi.fn(async () => Response.json(catalog));
+    const client = createSelfHostedJinxClient({ fetcher });
+
+    await expect(client.modelCatalog.get()).resolves.toEqual(catalog);
+    expect(fetcher).toHaveBeenCalledWith("/api/desktop/model-catalog", undefined);
+  });
+
+  it("refreshes, accepts, starts, polls, and cancels a catalog download through owned routes", async () => {
+    const catalog = {
+      status: "verified",
+      catalog_id: "jinx-model-catalog",
+      catalog_version: "2026.08.0",
+      verified_at: "2026-08-29T00:00:00Z",
+      entries: [],
+      error: null,
+    };
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(catalog))
+      .mockResolvedValueOnce(Response.json({ key: "flux", accepted: true, accepted_at: "2026-08-29T00:00:00Z", fingerprint: "f" }))
+      .mockResolvedValueOnce(Response.json({ job_id: "catalog-job" }))
+      .mockResolvedValueOnce(Response.json({ status: "running", progress: 0.4, status_text: "fetching", error: null }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    const client = createSelfHostedJinxClient({ fetcher });
+
+    await expect(client.modelCatalog.refresh()).resolves.toEqual(catalog);
+    await expect(client.modelCatalog.accept("flux")).resolves.toMatchObject({ key: "flux", accepted: true });
+    await expect(client.modelCatalog.startDownload("flux")).resolves.toEqual({ job_id: "catalog-job" });
+    await expect(client.modelCatalog.getDownloadStatus("catalog-job")).resolves.toMatchObject({
+      status: "running",
+      progress: 0.4,
+    });
+    await expect(client.modelCatalog.cancelDownload("catalog-job")).resolves.toEqual({ ok: true });
+
+    expect(fetcher).toHaveBeenNthCalledWith(1, "/api/desktop/model-catalog/refresh", { method: "POST" });
+    expect(fetcher).toHaveBeenNthCalledWith(2, "/api/desktop/model-catalog/entries/flux/accept", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accepted: true }),
+    });
+    expect(fetcher).toHaveBeenNthCalledWith(3, "/api/desktop/model-catalog/download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: "flux" }),
+    });
+    expect(fetcher).toHaveBeenNthCalledWith(4, "/api/desktop/model-catalog/download/status/catalog-job", undefined);
+    expect(fetcher).toHaveBeenNthCalledWith(5, "/api/desktop/model-catalog/download/catalog-job/cancel", { method: "POST" });
+  });
+
+  it("fails closed when a catalog entry action is unknown", async () => {
+    const fetcher = vi.fn(async () =>
+      Response.json({
+        status: "verified",
+        catalog_id: "jinx-model-catalog",
+        catalog_version: "2026.08.0",
+        verified_at: null,
+        entries: [{ key: "base", status: "downloadable", action: "download-from-client-url" }],
+        error: null,
+      }),
+    );
+    const client = createSelfHostedJinxClient({ fetcher });
+
+    await expect(client.modelCatalog.get()).rejects.toMatchObject({
+      name: "JinxClientError",
+      message: "invalid model catalog entry status",
+      status: null,
+    });
+  });
 });

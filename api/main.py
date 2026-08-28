@@ -42,6 +42,7 @@ from api import (
     image_models,
     job_states,
     language_services,
+    model_catalog,
     models_download,
     operations,
     project_tasks,
@@ -278,6 +279,14 @@ class ModelDownloadRequest(BaseModel):
 
 class ModelDownloadJobResponse(BaseModel):
     job_id: str
+
+
+class ModelCatalogDownloadRequest(BaseModel):
+    key: str
+
+
+class ModelCatalogAcceptanceRequest(BaseModel):
+    accepted: bool
 
 
 class ModelDownloadStatusResponse(BaseModel):
@@ -1576,6 +1585,94 @@ async def desktop_handshake_route(x_internal_secret: str | None = Header(default
     """Authenticated, versioned startup contract for desktop-capable clients."""
     _require_internal_secret(x_internal_secret)
     return await asyncio.to_thread(desktop_handshake.get_handshake)
+
+
+@app.get("/desktop/model-catalog")
+async def desktop_model_catalog_route(x_internal_secret: str | None = Header(default=None)):
+    """Read the explicitly configured, signature-verified model catalog."""
+    _require_internal_secret(x_internal_secret)
+    return await asyncio.to_thread(model_catalog.get_catalog_snapshot)
+
+
+@app.post("/desktop/model-catalog/refresh")
+async def desktop_model_catalog_refresh_route(x_internal_secret: str | None = Header(default=None)):
+    """Re-read the local catalog cache; this endpoint never fetches a URL."""
+    _require_internal_secret(x_internal_secret)
+    return await asyncio.to_thread(model_catalog.refresh_catalog)
+
+
+@app.post("/desktop/model-catalog/entries/{key}/accept")
+async def desktop_model_catalog_accept(
+    key: str,
+    req: ModelCatalogAcceptanceRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    if not req.accepted:
+        raise HTTPException(status_code=400, detail="explicit acceptance is required")
+    try:
+        return await asyncio.to_thread(model_catalog.accept_entry, key)
+    except model_catalog.ModelCatalogUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except model_catalog.ModelCatalogAuthorizationError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except model_catalog.ModelCatalogError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/desktop/model-catalog/download", response_model=ModelDownloadJobResponse)
+async def desktop_model_catalog_download(
+    req: ModelCatalogDownloadRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    """Start a download using only a verified catalog key.
+
+    URLs, hashes, licenses, and credentials are deliberately not accepted
+    from the request body; the catalog adapter resolves them server-side.
+    """
+    _require_internal_secret(x_internal_secret)
+    key = req.key.strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="empty catalog entry key")
+    try:
+        job_id = await asyncio.to_thread(model_catalog.start_catalog_download, key, "local")
+    except model_catalog.ModelCatalogUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except model_catalog.ModelCatalogAuthorizationError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except model_catalog.ModelCatalogError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return ModelDownloadJobResponse(job_id=job_id)
+
+
+@app.get("/desktop/model-catalog/download/status/{job_id}", response_model=ModelDownloadStatusResponse)
+async def desktop_model_catalog_download_status(
+    job_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    job = await asyncio.to_thread(model_catalog.get_download_status, job_id, "local")
+    if job is None or job.get("kind") != "model_catalog_download":
+        raise HTTPException(status_code=404, detail="unknown catalog download job")
+    return ModelDownloadStatusResponse(
+        status=job["status"],
+        progress=job.get("progress"),
+        status_text=job.get("status_text"),
+        error=job.get("error"),
+    )
+
+
+@app.post("/desktop/model-catalog/download/{job_id}/cancel")
+async def desktop_model_catalog_download_cancel(
+    job_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    job = await asyncio.to_thread(model_catalog.get_download_status, job_id, "local")
+    if job is None or job.get("kind") != "model_catalog_download":
+        raise HTTPException(status_code=404, detail="unknown catalog download job")
+    ok = await asyncio.to_thread(model_catalog.cancel_download, job_id, "local")
+    return {"ok": bool(ok)}
 
 
 @app.get("/diagnostics", response_model=diagnostics.DiagnosticsResponse)

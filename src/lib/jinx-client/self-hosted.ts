@@ -10,6 +10,12 @@ import {
   type DesktopComponentName,
   type DesktopComponentStatus,
   type DesktopHandshake,
+  type ModelCatalogAcceptance,
+  type ModelCatalogDownloadStatus,
+  type ModelCatalogEntryAction,
+  type ModelCatalogEntryStatus,
+  type ModelCatalogSnapshot,
+  type ModelCatalogStatus,
   type DiagnosticsSnapshot,
 } from "./types";
 
@@ -32,6 +38,28 @@ interface JobStatusResponse {
   status: string;
   error?: string | null;
 }
+
+const MODEL_CATALOG_STATUSES: readonly ModelCatalogStatus[] = ["verified", "unavailable", "invalid", "stale"];
+const MODEL_CATALOG_ENTRY_STATUSES: readonly ModelCatalogEntryStatus[] = [
+  "downloadable",
+  "terms-required",
+  "import-only",
+  "unavailable",
+];
+const MODEL_CATALOG_ENTRY_ACTIONS: readonly ModelCatalogEntryAction[] = [
+  "download",
+  "review-terms",
+  "import-manually",
+  "unavailable",
+];
+const MODEL_CATALOG_JOB_STATUSES: readonly ModelCatalogDownloadStatus["status"][] = [
+  "queued",
+  "running",
+  "done",
+  "error",
+  "cancelled",
+  "interrupted",
+];
 
 const DESKTOP_COMPONENTS: readonly DesktopComponentName[] = ["api", "ollama", "comfyui"];
 const DESKTOP_CAPABILITIES: readonly DesktopCapabilityName[] = ["chat", "image", "video"];
@@ -138,6 +166,44 @@ export function createSelfHostedJinxClient({
     return candidate as unknown as DesktopHandshake;
   }
 
+  function parseModelCatalogSnapshot(payload: unknown): ModelCatalogSnapshot {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw new JinxClientError("invalid model catalog response", null);
+    }
+    const candidate = payload as Record<string, unknown>;
+    if (!MODEL_CATALOG_STATUSES.includes(candidate.status as ModelCatalogStatus)) {
+      throw new JinxClientError("invalid model catalog status", null);
+    }
+    if (!Array.isArray(candidate.entries)) {
+      throw new JinxClientError("invalid model catalog entries", null);
+    }
+    for (const entry of candidate.entries) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new JinxClientError("invalid model catalog entry", null);
+      }
+      const item = entry as Record<string, unknown>;
+      if (
+        typeof item.key !== "string" ||
+        !MODEL_CATALOG_ENTRY_STATUSES.includes(item.status as ModelCatalogEntryStatus) ||
+        !MODEL_CATALOG_ENTRY_ACTIONS.includes(item.action as ModelCatalogEntryAction)
+      ) {
+        throw new JinxClientError("invalid model catalog entry status", null);
+      }
+    }
+    return candidate as unknown as ModelCatalogSnapshot;
+  }
+
+  function parseModelCatalogDownloadStatus(payload: unknown): ModelCatalogDownloadStatus {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw new JinxClientError("invalid model catalog download status", null);
+    }
+    const candidate = payload as Record<string, unknown>;
+    if (!MODEL_CATALOG_JOB_STATUSES.includes(candidate.status as ModelCatalogDownloadStatus["status"])) {
+      throw new JinxClientError("invalid model catalog download status", null);
+    }
+    return candidate as unknown as ModelCatalogDownloadStatus;
+  }
+
   return {
     async handshake() {
       const payload = await requestJson<unknown>(
@@ -236,6 +302,61 @@ export function createSelfHostedJinxClient({
           file,
           filename,
           "couldn't import that backup",
+        );
+      },
+    },
+    modelCatalog: {
+      async get() {
+        const payload = await requestJson<unknown>(
+          "/api/desktop/model-catalog",
+          undefined,
+          "couldn't read the signed model catalog",
+        );
+        return parseModelCatalogSnapshot(payload);
+      },
+      async refresh() {
+        const payload = await requestJson<unknown>(
+          "/api/desktop/model-catalog/refresh",
+          { method: "POST" },
+          "couldn't refresh the signed model catalog",
+        );
+        return parseModelCatalogSnapshot(payload);
+      },
+      async accept(key: string) {
+        return requestJson<ModelCatalogAcceptance>(
+          `/api/desktop/model-catalog/entries/${encodeURIComponent(key)}/accept`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ accepted: true }),
+          },
+          "couldn't record model terms acceptance",
+        );
+      },
+      async startDownload(key: string) {
+        return requestJson<{ job_id: string }>(
+          "/api/desktop/model-catalog/download",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ key }),
+          },
+          "couldn't start the catalog download",
+        );
+      },
+      async getDownloadStatus(jobId: string) {
+        const payload = await requestJson<unknown>(
+          `/api/desktop/model-catalog/download/status/${encodeURIComponent(jobId)}`,
+          undefined,
+          "couldn't check catalog download status",
+        );
+        return parseModelCatalogDownloadStatus(payload);
+      },
+      async cancelDownload(jobId: string) {
+        return requestJson<{ ok: boolean }>(
+          `/api/desktop/model-catalog/download/${encodeURIComponent(jobId)}/cancel`,
+          { method: "POST" },
+          "couldn't cancel the catalog download",
         );
       },
     },
