@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod runtime;
+mod manifest;
+mod manifest_download;
 
+use manifest_download::{ManifestManager, ManifestPlan, ManifestStatus};
 use runtime::{RuntimeEndpoint, RuntimeStatus, RuntimeSupervisor};
 use tauri::{Manager, RunEvent, State};
 
@@ -29,6 +32,44 @@ fn runtime_restart(
     Ok(())
 }
 
+#[tauri::command]
+fn runtime_manifest_plan(
+    app: tauri::AppHandle,
+    manager: State<'_, ManifestManager>,
+) -> Result<ManifestPlan, String> {
+    manager.plan(&app)
+}
+
+#[tauri::command]
+fn runtime_manifest_status(
+    app: tauri::AppHandle,
+    manager: State<'_, ManifestManager>,
+) -> ManifestStatus {
+    manager.status(&app)
+}
+
+#[tauri::command]
+fn runtime_manifest_start(
+    app: tauri::AppHandle,
+    manager: State<'_, ManifestManager>,
+) -> Result<(), String> {
+    manager.start(app)
+}
+
+#[tauri::command]
+fn runtime_manifest_cancel(manager: State<'_, ManifestManager>) -> Result<(), String> {
+    manager.cancel();
+    Ok(())
+}
+
+#[tauri::command]
+fn runtime_manifest_repair(
+    app: tauri::AppHandle,
+    manager: State<'_, ManifestManager>,
+) -> Result<(), String> {
+    manager.repair(&app)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -38,6 +79,7 @@ fn main() {
             }
         }))
         .manage(RuntimeSupervisor::default())
+        .manage(ManifestManager::default())
         .setup(|app| {
             app.state::<RuntimeSupervisor>().start(app.handle().clone());
             Ok(())
@@ -45,7 +87,12 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             runtime_status,
             desktop_runtime_endpoint,
-            runtime_restart
+            runtime_restart,
+            runtime_manifest_plan,
+            runtime_manifest_status,
+            runtime_manifest_start,
+            runtime_manifest_cancel,
+            runtime_manifest_repair
         ])
         .build(tauri::generate_context!())
         .expect("error while building Jinx desktop shell")
@@ -53,6 +100,7 @@ fn main() {
             match event {
                 RunEvent::ExitRequested { .. } | RunEvent::Exit => {
                     app.state::<RuntimeSupervisor>().shutdown();
+                    app.state::<ManifestManager>().cancel();
                 }
                 _ => {}
             }
