@@ -1,6 +1,16 @@
 import { JinxClientError } from "./errors";
+import { consumeChatStream } from "./chat-stream";
 import type { ArchiveOperationName, JinxClient } from "./port";
 import {
+  type CharacterImportContextInput,
+  type CharacterImportContextResult,
+  type ChatReply,
+  type ChatSession,
+  type ChatSessionCreateResult,
+  type ChatSessionDetail,
+  type ChatSessionUpdate,
+  type ChatStreamHandlers,
+  type ChatStreamInput,
   DESKTOP_HANDSHAKE_CONTRACT_VERSION,
   type ArchiveGeneration,
   type BackupImportResult,
@@ -17,6 +27,13 @@ import {
   type ModelCatalogSnapshot,
   type ModelCatalogStatus,
   type DiagnosticsSnapshot,
+  type JinxCharacterInfo,
+  type JinxImageJob,
+  type JinxImageJobStatus,
+  type JinxImageLoraList,
+  type JinxModelDownloadStatus,
+  type JinxModelKind,
+  type JinxModelInfo,
 } from "./types";
 
 type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -38,6 +55,21 @@ interface JobStatusResponse {
   status: string;
   error?: string | null;
 }
+
+const JINX_JOB_STATUSES: readonly JinxImageJobStatus["status"][] = [
+  "queued",
+  "running",
+  "done",
+  "error",
+  "cancelled",
+  "interrupted",
+];
+const MODEL_DOWNLOAD_STATUSES: readonly JinxModelDownloadStatus["status"][] = [
+  "queued",
+  "running",
+  "done",
+  "error",
+];
 
 const MODEL_CATALOG_STATUSES: readonly ModelCatalogStatus[] = ["verified", "unavailable", "invalid", "stale"];
 const MODEL_CATALOG_ENTRY_STATUSES: readonly ModelCatalogEntryStatus[] = [
@@ -86,6 +118,7 @@ export function createSelfHostedJinxClient({
     try {
       response = await fetcher(path, init);
     } catch (cause) {
+      if (cause instanceof Error && cause.name === "AbortError") throw cause;
       const message = cause instanceof Error ? cause.message : "local Jinx request failed";
       throw new JinxClientError(message, null);
     }
@@ -204,6 +237,42 @@ export function createSelfHostedJinxClient({
     return candidate as unknown as ModelCatalogDownloadStatus;
   }
 
+  function parseImageJob(payload: unknown): JinxImageJob {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw new JinxClientError("invalid image job response", null);
+    }
+    const candidate = payload as Record<string, unknown>;
+    if (typeof candidate.job_id !== "string" || !candidate.job_id) {
+      throw new JinxClientError("invalid image job id", null);
+    }
+    if (candidate.warning !== undefined && candidate.warning !== null && typeof candidate.warning !== "string") {
+      throw new JinxClientError("invalid image job warning", null);
+    }
+    return candidate as unknown as JinxImageJob;
+  }
+
+  function parseImageJobStatus(payload: unknown): JinxImageJobStatus {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw new JinxClientError("invalid image job status", null);
+    }
+    const candidate = payload as Record<string, unknown>;
+    if (!JINX_JOB_STATUSES.includes(candidate.status as JinxImageJobStatus["status"])) {
+      throw new JinxClientError("invalid image job status", null);
+    }
+    return candidate as unknown as JinxImageJobStatus;
+  }
+
+  function parseModelDownloadStatus(payload: unknown): JinxModelDownloadStatus {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw new JinxClientError("invalid model download status", null);
+    }
+    const candidate = payload as Record<string, unknown>;
+    if (!MODEL_DOWNLOAD_STATUSES.includes(candidate.status as JinxModelDownloadStatus["status"])) {
+      throw new JinxClientError("invalid model download status", null);
+    }
+    return candidate as unknown as JinxModelDownloadStatus;
+  }
+
   return {
     async handshake() {
       const payload = await requestJson<unknown>(
@@ -256,6 +325,194 @@ export function createSelfHostedJinxClient({
             throw new JinxClientError(status.error ?? `${name} didn't finish (${status.status})`, null);
           }
         }
+      },
+    },
+    chat: {
+      async listSessions(query, signal) {
+        const params = query?.trim() ? `?q=${encodeURIComponent(query.trim().slice(0, 120))}` : "";
+        return requestJson<{ sessions: ChatSession[] }>(
+          `/api/chat/sessions${params}`,
+          signal ? { signal } : undefined,
+          "couldn't load your chats",
+        );
+      },
+      async getSession(id, signal) {
+        return requestJson<ChatSessionDetail>(
+          `/api/chat/sessions/${encodeURIComponent(id)}`,
+          signal ? { signal } : undefined,
+          "couldn't load that chat",
+        );
+      },
+      async createSession(input = {}) {
+        return requestJson<ChatSessionCreateResult>(
+          "/api/chat/sessions",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(input),
+          },
+          "couldn't start a new chat",
+        );
+      },
+      async updateSession(id, update: ChatSessionUpdate) {
+        return requestJson<ChatSession>(
+          `/api/chat/sessions/${encodeURIComponent(id)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(update),
+          },
+          "couldn't update that conversation",
+        );
+      },
+      async deleteSession(id) {
+        await request(
+          `/api/chat/sessions/${encodeURIComponent(id)}`,
+          { method: "DELETE" },
+          "couldn't delete that chat",
+        );
+      },
+      async branchSession(id, messageIndex) {
+        return requestJson<ChatSession>(
+          `/api/chat/sessions/${encodeURIComponent(id)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(messageIndex === undefined ? {} : { message_index: messageIndex }),
+          },
+          "couldn't branch this chat",
+        );
+      },
+      async streamMessage(input: ChatStreamInput, handlers: ChatStreamHandlers = {}, signal?: AbortSignal) {
+        const options = input.options ?? {};
+        const response = await request(
+          "/api/chat/stream",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              message: input.message,
+              sessionId: input.sessionId,
+              ...(input.context ? { context: input.context } : {}),
+              ...(options.allowImageGeneration ? { allowImageGeneration: true } : {}),
+              ...(options.imageModel ? { imageModel: options.imageModel } : {}),
+              ...(options.videoModel ? { videoModel: options.videoModel } : {}),
+              ...(options.imageMode && options.imageMode !== "auto" ? { imageMode: options.imageMode } : {}),
+              ...(options.attachments?.length ? { attachments: options.attachments } : {}),
+            }),
+            ...(signal ? { signal } : {}),
+          },
+          "chat backend unreachable, try again in a sec",
+        );
+        if (!response.body) throw new JinxClientError("chat stream was unavailable", null);
+        return consumeChatStream(response.body, handlers);
+      },
+      async generateScene(sessionId, imageModel) {
+        return requestJson<ChatReply>(
+          "/api/chat/scene",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sessionId, ...(imageModel ? { imageModel } : {}) }),
+          },
+          "the local image model could not render this scene",
+        );
+      },
+      async importContext(input: CharacterImportContextInput) {
+        return requestJson<CharacterImportContextResult>(
+          "/api/characters/import-context",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(input),
+          },
+          "couldn't import saved Context",
+        );
+      },
+      async readCharacterAvatar(characterId, updatedAt) {
+        const query = updatedAt ? `?v=${encodeURIComponent(updatedAt)}` : "";
+        const response = await request(
+          `/api/characters/${encodeURIComponent(characterId)}/avatar${query}`,
+          undefined,
+          "profile picture not found",
+        );
+        return response.blob();
+      },
+      async getCharacters(includeArchived = false) {
+        const query = includeArchived ? "?includeArchived=true" : "";
+        return requestJson<{ characters: JinxCharacterInfo[]; default_character_id: string | null }>(
+          `/api/characters${query}`,
+          undefined,
+          "character service is unavailable",
+        );
+      },
+    },
+    image: {
+      async startGeneration(input) {
+        const payload = await requestJson<unknown>(
+          "/api/image",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(input),
+          },
+          "couldn't start generation",
+        );
+        return parseImageJob(payload);
+      },
+      async getStatus(jobId, signal) {
+        const payload = await requestJson<unknown>(
+          `/api/image/status/${encodeURIComponent(jobId)}`,
+          signal ? { signal } : undefined,
+          "couldn't check status",
+        );
+        return parseImageJobStatus(payload);
+      },
+      async readResult(jobId, signal) {
+        const response = await request(
+          `/api/image/result/${encodeURIComponent(jobId)}`,
+          signal ? { signal } : undefined,
+          "couldn't load the generated image",
+        );
+        return response.blob();
+      },
+      async cancel(jobId) {
+        return requestJson<{ ok: boolean }>(
+          `/api/jobs/${encodeURIComponent(jobId)}/cancel`,
+          { method: "POST" },
+          "couldn't cancel generation",
+        );
+      },
+      async listModels() {
+        return requestJson<{ models: JinxModelInfo[] }>(
+          "/api/models/image",
+          undefined,
+          "couldn't load installed image models",
+        );
+      },
+      async listLoras() {
+        return requestJson<JinxImageLoraList>("/api/loras", undefined, "couldn't load image LoRAs");
+      },
+    },
+    modelDownloads: {
+      async start(kind: JinxModelKind, key: string) {
+        return requestJson<{ job_id: string }>(
+          "/api/models/download",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ kind, key }),
+          },
+          "couldn't start download",
+        );
+      },
+      async getStatus(jobId: string) {
+        const payload = await requestJson<unknown>(
+          `/api/models/download/status/${encodeURIComponent(jobId)}`,
+          undefined,
+          "couldn't check download status",
+        );
+        return parseModelDownloadStatus(payload);
       },
     },
     diagnostics: {

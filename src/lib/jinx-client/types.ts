@@ -215,3 +215,251 @@ export interface ModelCatalogDownloadStatus {
   status_text: string | null;
   error: string | null;
 }
+
+/**
+ * Product-facing model metadata.  Keeping this shape in the client contract
+ * means workspace components do not need to import the server-only API
+ * module when they are rendered by the future desktop entry point.
+ */
+export interface JinxModelInfo {
+  key: string;
+  label: string;
+  hint: string | null;
+  type: string | null;
+  lora_family?: string | null;
+  installed: boolean;
+  size_gb: number | null;
+  license: "open" | "gated-hf" | "gated-civitai" | null;
+  license_note: string | null;
+  source_url: string | null;
+  downloadable: boolean;
+  capabilities: string[];
+  negative_prompt_supported: boolean;
+  default_negative_prompt: string | null;
+}
+
+export interface JinxLoraSelection {
+  id: string;
+  strength: number;
+  region?: "global" | "left" | "right" | "top" | "bottom";
+}
+
+export interface JinxImageLoraInfo {
+  id: string;
+  label: string;
+  family: "sdxl" | "illustrious" | "flux" | "unconfigured";
+  trigger_words: string[];
+  default_strength: number;
+  installed: boolean;
+  compatible_model_keys: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface JinxImageLoraList {
+  loras: JinxImageLoraInfo[];
+  max_stack_size: number;
+}
+
+export type JinxModelKind = "image" | "video" | "chat";
+
+export interface JinxModelDownloadStatus {
+  status: "queued" | "running" | "done" | "error";
+  progress: number | null;
+  status_text: string | null;
+  error: string | null;
+}
+
+export type JinxJobStatus = "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
+
+export interface JinxImageJob {
+  job_id: string;
+  warning?: string | null;
+}
+
+export interface JinxImageJobStatus {
+  status: JinxJobStatus;
+  error: string | null;
+  status_text: string | null;
+  progress: number | null;
+}
+
+export interface JinxChatImageResult {
+  generation_id: string;
+  prompt: string;
+  model: string;
+  image_base64: string;
+  mode?: "text-to-image" | "image-to-image";
+  reference_status?: string | null;
+  reference_message?: string | null;
+}
+
+export interface JinxChatVideoResult {
+  generation_id: string;
+  prompt: string;
+  model: string;
+}
+
+export interface ChatAttachment {
+  kind: "image" | "video";
+  generation_id: string;
+  prompt: string;
+  model: string;
+  mode?: "text-to-image" | "image-to-image";
+  source?: string;
+  reference_status?: string | null;
+  reference_message?: string | null;
+}
+
+export interface ChatInputImage {
+  name: string;
+  mime_type: string;
+  source_generation_id?: string;
+}
+
+export interface ChatInputAttachments {
+  kind: "input_images";
+  images: ChatInputImage[];
+}
+
+export interface ChatRequestAttachment {
+  dataBase64: string;
+  name?: string;
+  mimeType?: string;
+  sourceGenerationId?: string;
+}
+
+export interface ChatRequestOptions {
+  allowImageGeneration?: boolean;
+  imageModel?: string;
+  videoModel?: string;
+  imageMode?: "auto" | "chat" | "image_generate" | "image_edit" | "video_generate";
+  attachments?: ChatRequestAttachment[];
+}
+
+export interface ChatReply {
+  reply: string;
+  backend?: string;
+  model?: string;
+  image?: JinxChatImageResult | null;
+  video?: JinxChatVideoResult | null;
+  image_error?: string | null;
+  video_error?: string | null;
+  title?: string | null;
+  mode?: "chat" | "image_generate" | "image_edit" | "video_generate";
+  character_id?: string | null;
+  character_name?: string | null;
+  memory_changed?: boolean;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  updated_at: string;
+  model: string;
+  workflow: string;
+  pinned: boolean;
+  snippet?: string | null;
+  internet_enabled?: boolean | null;
+  character_id?: string | null;
+  character_name?: string | null;
+  character_locked?: boolean;
+  temperature?: number;
+  max_output_tokens?: number;
+}
+
+export interface ChatMessage {
+  role: string;
+  message: string;
+  created_at: string;
+  attachment?: ChatAttachment | ChatInputAttachments | null;
+}
+
+export interface ChatSessionDetail {
+  messages: ChatMessage[];
+  model: string;
+  workflow?: string;
+  internet_enabled?: boolean | null;
+  character_id?: string | null;
+  character_name?: string | null;
+  character_locked?: boolean;
+  temperature: number;
+  max_output_tokens: number;
+}
+
+export interface ChatSessionCreateResult {
+  session_id: string;
+  model: string;
+  workflow: string;
+  internet_enabled?: boolean | null;
+  character_id?: string | null;
+  character_name?: string | null;
+  character_locked?: boolean;
+  temperature: number;
+  max_output_tokens: number;
+}
+
+export interface ChatSessionUpdate {
+  model?: string;
+  title?: string;
+  pinned?: boolean;
+  workflow?: string;
+  internetEnabled?: boolean | null;
+  characterId?: string | null;
+  temperature?: number;
+  maxOutputTokens?: number;
+}
+
+export interface ChatStreamInput {
+  sessionId: string;
+  message: string;
+  context?: string;
+  options?: ChatRequestOptions;
+}
+
+export type ChatStreamEvent =
+  | { kind: "status"; status: string; raw: Record<string, unknown> }
+  | { kind: "token"; token: string; raw: Record<string, unknown> }
+  | { kind: "complete"; reply: ChatReply; raw: Record<string, unknown> }
+  | { kind: "error"; error: string; raw: Record<string, unknown> }
+  | { kind: "message"; raw: Record<string, unknown> };
+
+export interface ChatStreamHandlers {
+  onEvent?: (event: ChatStreamEvent) => void;
+  onStatus?: (status: string) => void;
+  onToken?: (token: string) => void;
+}
+
+export interface JinxCharacterInfo {
+  id: string;
+  user_id: string;
+  name: string;
+  role: string;
+  goal: string;
+  backstory: string;
+  style_instructions: string;
+  model_override: string | null;
+  allow_web_search: boolean;
+  allow_web_fetch: boolean;
+  allowed_mcp_urls: string[];
+  lora_defaults: Record<string, JinxLoraSelection[]>;
+  import_source: string | null;
+  avatar_updated_at: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CharacterImportContextInput {
+  assistant_name: string;
+  persona: string;
+  memories: string[];
+  lore: Array<{ id: string; title: string; keywords: string; content: string }>;
+  active_session_id?: string;
+}
+
+export interface CharacterImportContextResult {
+  character: JinxCharacterInfo;
+  created: boolean;
+  attached: boolean;
+}

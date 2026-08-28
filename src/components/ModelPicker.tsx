@@ -6,7 +6,7 @@ import {
   InstalledModelPicker,
   type InstalledModelPickerKind,
 } from "@/components/InstalledModelPicker";
-import type { ModelInfo } from "@/lib/api";
+import type { JinxModelInfo as ModelInfo } from "@/lib/jinx-client/types";
 
 type GenerationKind = Exclude<InstalledModelPickerKind, "chat">;
 

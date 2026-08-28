@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 
 import { Artifact } from "@/components/chat/Artifact";
+import { useJinxClient } from "@/components/JinxClientProvider";
 
 import { ChatModelPicker } from "@/components/ChatModelPicker";
 import { ChatSessionItem, type ChatSessionSummary } from "@/components/ChatSessionItem";
@@ -49,9 +50,13 @@ import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import { characterAvatarUrl } from "@/lib/character-avatar";
 import { useMediaQuery } from "@/lib/use-media-query";
-import type { CharacterInfo, ChatAttachment, ModelInfo } from "@/lib/api";
+import { useArchiveObjectUrls, useCharacterAvatarObjectUrl } from "@/lib/jinx-client/object-url";
+import type {
+  ChatAttachment,
+  JinxCharacterInfo as CharacterInfo,
+  JinxModelInfo as ModelInfo,
+} from "@/lib/jinx-client/types";
 import { consumeChatImageDraft, loadChatContext, loadVisualPreference, saveVisualPreference } from "@/lib/chat-storage";
 import { useChatRailSlot } from "@/components/ChatRailSlot";
 import { isChatWorkflowId, type ChatWorkflowId } from "@/lib/workflows";
@@ -106,11 +111,11 @@ function CharacterAvatar({
   className?: string;
   onView?: () => void;
 }) {
+  const client = useJinxClient();
+  const avatarSrc = useCharacterAvatarObjectUrl(client, characterId, updatedAt);
   const avatar = (
     <Avatar className={className}>
-      {updatedAt !== null && (
-        <AvatarImage src={characterAvatarUrl(characterId, updatedAt)} alt={`${name} profile picture`} />
-      )}
+      {avatarSrc && <AvatarImage src={avatarSrc} alt={`${name} profile picture`} />}
       <AvatarFallback>{name.trim().slice(0, 1).toUpperCase() || <Bot className="size-3.5" />}</AvatarFallback>
     </Avatar>
   );
@@ -127,58 +132,35 @@ function CharacterAvatar({
   );
 }
 
+function CharacterAvatarDialogImage({
+  characterId,
+  name,
+  updatedAt,
+}: {
+  characterId: string;
+  name: string;
+  updatedAt: string;
+}) {
+  const client = useJinxClient();
+  const avatarSrc = useCharacterAvatarObjectUrl(client, characterId, updatedAt);
+  if (!avatarSrc) {
+    return <p className="py-8 text-center text-sm text-muted-foreground">Loading profile picture…</p>;
+  }
+  return (
+    // eslint-disable-next-line @next/next/no-img-element -- client-owned avatar object URL
+    <img src={avatarSrc} alt={`${name} profile picture`} className="aspect-square w-full rounded-lg object-cover" />
+  );
+}
+
 function timestamp(iso?: string) {
   return new Date(iso ?? Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-async function readJson(response: Response): Promise<Record<string, unknown>> {
-  return response.json().catch(() => ({})) as Promise<Record<string, unknown>>;
-}
-
-async function readChatStream(
-  response: Response,
-  onStatus: (status: string) => void,
-  onToken: (token: string) => void,
-): Promise<Record<string, unknown>> {
-  if (!response.body) throw new Error("chat stream was unavailable");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let completed: Record<string, unknown> | null = null;
-
-  function consumeBlock(block: string) {
-    const payload = block
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5).trimStart())
-      .join("\n");
-    if (!payload) return;
-    const event = JSON.parse(payload) as Record<string, unknown>;
-    if (typeof event.error === "string") throw new Error(event.error);
-    if (typeof event.status === "string") onStatus(event.status);
-    if (typeof event.token === "string" && event.token) onToken(event.token);
-    if (event.done === true) completed = event;
-  }
-
-  while (true) {
-    const { value, done } = await reader.read();
-    buffer += decoder.decode(value, { stream: !done });
-    const blocks = buffer.split(/\r?\n\r?\n/);
-    buffer = blocks.pop() ?? "";
-    for (const block of blocks) consumeBlock(block);
-    if (done) break;
-  }
-  if (buffer.trim()) consumeBlock(buffer);
-  if (!completed) throw new Error("chat stream ended before the answer was ready");
-  return completed;
-}
-
-function responseError(data: Record<string, unknown>, fallback: string) {
-  return typeof data.error === "string" && data.error ? data.error : fallback;
-}
-
 function isAbortError(error: unknown) {
-  return error instanceof DOMException && error.name === "AbortError";
+  return (
+    (typeof DOMException !== "undefined" && error instanceof DOMException && error.name === "AbortError") ||
+    (error instanceof Error && error.name === "AbortError")
+  );
 }
 
 function parseImageAttachment(value: unknown): InlineImageAttachment | undefined {
@@ -269,7 +251,7 @@ function sortSessions(sessions: ChatSessionSummary[]) {
   });
 }
 
-interface ChatClientProps {
+export interface ChatClientProps {
   userName: string;
   assistantName: string;
   initialModels: ModelInfo[];
@@ -296,6 +278,7 @@ export function ChatClient({
   initialCharacters,
   defaultCharacterId,
 }: ChatClientProps) {
+  const client = useJinxClient();
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -354,6 +337,13 @@ export function ChatClient({
   const revealWaitersRef = useRef<Array<() => void>>([]);
   const autoFollowRef = useRef(true);
   const sendInFlightRef = useRef(false);
+
+  const archiveAttachmentIds = messages.flatMap((message) =>
+    message.attachment && !message.attachment.image_base64 ? [message.attachment.generation_id] : [],
+  );
+  const archiveAttachmentUrls = useArchiveObjectUrls(client, archiveAttachmentIds);
+  const libraryImageIds = libraryImages.map((asset) => asset.id);
+  const libraryImageUrls = useArchiveObjectUrls(client, libraryImageIds, libraryOpen);
 
   function stopRevealTimer() {
     if (revealTimerRef.current) clearInterval(revealTimerRef.current);
@@ -479,9 +469,7 @@ export function ChatClient({
 
     void (async () => {
       try {
-        const response = await fetch(`/api/archive/${encodeURIComponent(draft.generationId!)}/file`);
-        if (!response.ok) throw new Error("couldn't load that archive image");
-        const blob = await response.blob();
+        const blob = await client.archive.readArtifact(draft.generationId!);
         const dataUrl = await readFileAsDataUrl(new File([blob], `${draft.generationId}.png`, { type: blob.type || "image/png" }));
         if (cancelled) return;
         const comma = dataUrl.indexOf(",");
@@ -501,7 +489,7 @@ export function ChatClient({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [client]);
 
   function openAvatarView(characterId: string, name: string, updatedAt?: string | null) {
     if (!updatedAt) return;
@@ -568,25 +556,16 @@ export function ChatClient({
     setLibraryLoading(true);
     setLibraryError(null);
     try {
-      const response = await fetch("/api/archive");
-      const data = await readJson(response);
-      if (!response.ok) throw new Error(responseError(data, "couldn't load the local library"));
-      const images = Array.isArray(data.generations)
-        ? data.generations.flatMap((item) => {
-            if (!item || typeof item !== "object") return [];
-            const asset = item as Record<string, unknown>;
-            if (
-              asset.kind !== "image" ||
-              typeof asset.id !== "string" ||
-              typeof asset.prompt !== "string" ||
-              typeof asset.model !== "string" ||
-              typeof asset.created_at !== "string"
-            ) {
-              return [];
-            }
-            return [{ id: asset.id, kind: "image" as const, prompt: asset.prompt, model: asset.model, created_at: asset.created_at }];
-          })
-        : [];
+      const generations = await client.archive.list();
+      const images = generations
+        .filter((asset) => asset.kind === "image")
+        .map((asset) => ({
+          id: asset.id,
+          kind: "image" as const,
+          prompt: asset.prompt,
+          model: asset.model,
+          created_at: asset.created_at,
+        }));
       setLibraryImages(images.slice(0, 24));
     } catch (libraryLoadError) {
       setLibraryError(libraryLoadError instanceof Error ? libraryLoadError.message : "couldn't load the local library");
@@ -597,9 +576,7 @@ export function ChatClient({
 
   async function addLibraryImage(asset: ArchiveImage) {
     try {
-      const response = await fetch(`/api/archive/${encodeURIComponent(asset.id)}/file`);
-      if (!response.ok) throw new Error("couldn't load that library image");
-      const blob = await response.blob();
+      const blob = await client.archive.readArtifact(asset.id);
       const dataUrl = await readFileAsDataUrl(new File([blob], `${asset.id}.png`, { type: blob.type || "image/png" }));
       const comma = dataUrl.indexOf(",");
       if (comma < 0) throw new Error("couldn't read that library image");
@@ -650,15 +627,11 @@ export function ChatClient({
 
     try {
       const normalizedQuery = query.trim().slice(0, 120);
-      const url = normalizedQuery
-        ? `/api/chat/sessions?q=${encodeURIComponent(normalizedQuery)}`
-        : "/api/chat/sessions";
-      const res = await fetch(url, { signal: controller.signal });
-      const data = await readJson(res);
-      if (!res.ok) throw new Error(responseError(data, "couldn't load your chats"));
-
+      const data = await client.chat.listSessions(normalizedQuery || undefined, controller.signal);
       const nextSessions = Array.isArray(data.sessions)
-        ? data.sessions.map(parseSessionSummary).filter((session): session is ChatSessionSummary => session !== null)
+        ? data.sessions
+            .map(parseSessionSummary)
+            .filter((session): session is ChatSessionSummary => session !== null)
         : [];
       if (
         sessionsRequestIdRef.current !== requestId ||
@@ -723,12 +696,10 @@ export function ChatClient({
     setConversationLoading(true);
 
     try {
-      const res = await fetch(`/api/chat/sessions/${id}`, { signal: controller.signal });
-      const data = await readJson(res);
-      if (!res.ok) throw new Error(responseError(data, "couldn't load that chat"));
+      const data = await client.chat.getSession(id, controller.signal);
       if (conversationRequestIdRef.current !== requestId || activeSessionRef.current !== id) return;
 
-      const sessionMessages = Array.isArray(data.messages) ? (data.messages as unknown as SessionMessage[]) : [];
+      const sessionMessages = Array.isArray(data.messages) ? (data.messages as SessionMessage[]) : [];
       const detailModel = typeof data.model === "string" && data.model ? data.model : summaryModel || defaultModel;
       const detailWorkflow = isChatWorkflowId(data.workflow) ? data.workflow : "general";
       const detailInternetOverride = typeof data.internet_enabled === "boolean" ? data.internet_enabled : null;
@@ -816,19 +787,11 @@ export function ChatClient({
     setError(null);
     setModelError(null);
     try {
-      const res = await fetch("/api/chat/sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: defaultModel,
-          ...(webDefaultCharacterId ? { characterId: webDefaultCharacterId } : {}),
-        }),
+      const data = await client.chat.createSession({
+        model: defaultModel,
+        ...(webDefaultCharacterId ? { characterId: webDefaultCharacterId } : {}),
       });
-      const data = await readJson(res);
-      if (!res.ok) throw new Error(responseError(data, "couldn't start a new chat"));
-      if (typeof data.session_id !== "string" || !data.session_id) {
-        throw new Error("couldn't start a new chat");
-      }
+      if (!data.session_id) throw new Error("couldn't start a new chat");
 
       const sessionModel = typeof data.model === "string" && data.model ? data.model : defaultModel;
       cancelConversationRequest();
@@ -884,13 +847,7 @@ export function ChatClient({
     );
 
     try {
-      const res = await fetch(`/api/chat/sessions/${session.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pinned: nextPinned }),
-      });
-      const data = await readJson(res);
-      if (!res.ok) throw new Error(responseError(data, "couldn't update that conversation"));
+      const data = await client.chat.updateSession(session.id, { pinned: nextPinned });
       const updated = parseSessionSummary(data);
       if (!updated) throw new Error("the updated conversation was incomplete");
       setSessions((current) =>
@@ -916,13 +873,7 @@ export function ChatClient({
     setMutatingSessionId(session.id);
     setSessionActionError(null);
     try {
-      const res = await fetch(`/api/chat/sessions/${session.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title }),
-      });
-      const data = await readJson(res);
-      if (!res.ok) throw new Error(responseError(data, "couldn't rename that conversation"));
+      const data = await client.chat.updateSession(session.id, { title });
       const updated = parseSessionSummary(data);
       if (!updated) throw new Error("the renamed conversation was incomplete");
       setSessions((current) =>
@@ -959,9 +910,7 @@ export function ChatClient({
     setDeletingSessionId(session.id);
     setError(null);
     try {
-      const res = await fetch(`/api/chat/sessions/${session.id}`, { method: "DELETE" });
-      const data = await readJson(res);
-      if (!res.ok) throw new Error(responseError(data, "couldn't delete that chat"));
+      await client.chat.deleteSession(session.id);
 
       setSessions((prev) => prev.filter((item) => item.id !== session.id));
       if (session.id === activeSessionRef.current) {
@@ -1003,14 +952,8 @@ export function ChatClient({
     setBranchingMessageIndex(messageIndex ?? -1);
     setError(null);
     try {
-      const res = await fetch(`/api/chat/sessions/${sourceSessionId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(messageIndex === undefined ? {} : { message_index: messageIndex }),
-      });
-      const data = await readJson(res);
-      if (!res.ok) throw new Error(responseError(data, "couldn't branch this chat"));
-      if (typeof data.id !== "string" || !data.id) throw new Error("the new branch did not get an id");
+      const data = await client.chat.branchSession(sourceSessionId, messageIndex);
+      if (!data.id) throw new Error("the new branch did not get an id");
 
       const branch: ChatSessionSummary = {
         id: data.id,
@@ -1046,13 +989,7 @@ export function ChatClient({
     if (!sessionId) return;
     setMutatingSessionId(sessionId);
     try {
-      const res = await fetch(`/api/chat/sessions/${sessionId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ internetEnabled: checked }),
-      });
-      const data = await readJson(res);
-      if (!res.ok) throw new Error(responseError(data, "couldn't update internet access"));
+      await client.chat.updateSession(sessionId, { internetEnabled: checked });
       setSessions((current) =>
         current.map((session) =>
           session.id === sessionId ? { ...session, internet_enabled: checked } : session,
@@ -1086,13 +1023,7 @@ export function ChatClient({
 
     setCharacterUpdatePending(true);
     try {
-      const response = await fetch(`/api/chat/sessions/${sessionId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ characterId }),
-      });
-      const data = await readJson(response);
-      if (!response.ok) throw new Error(responseError(data, "couldn’t assign that character"));
+      const data = await client.chat.updateSession(sessionId, { characterId });
       const assignedId = typeof data.character_id === "string" ? data.character_id : null;
       const assignedName = typeof data.character_name === "string" ? data.character_name : null;
       setSelectedCharacterId(assignedId);
@@ -1128,21 +1059,14 @@ export function ChatClient({
     setError(null);
     try {
       const sessionId = activeSessionRef.current;
-      const response = await fetch("/api/characters/import-context", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          assistant_name: assistantName,
-          persona: context.persona,
-          memories: context.memories,
-          lore: context.lore,
-          ...(sessionId ? { active_session_id: sessionId } : {}),
-        }),
+      const data = await client.chat.importContext({
+        assistant_name: assistantName,
+        persona: context.persona,
+        memories: context.memories,
+        lore: context.lore,
+        ...(sessionId ? { active_session_id: sessionId } : {}),
       });
-      const data = await readJson(response);
-      if (!response.ok) throw new Error(responseError(data, "couldn’t import saved Context"));
-      if (!data.character || typeof data.character !== "object") throw new Error("the imported character was incomplete");
-      const imported = data.character as unknown as CharacterInfo;
+      const imported = data.character as CharacterInfo;
       setCharacters((current) => [imported, ...current.filter((character) => character.id !== imported.id)]);
       setWebDefaultCharacterId(imported.id);
       if (!sessionId || data.attached === true) {
@@ -1207,21 +1131,13 @@ export function ChatClient({
     try {
       let sessionId = activeSessionRef.current;
       if (!sessionId) {
-        const sessionRes = await fetch("/api/chat/sessions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...(workflow === "general" || modelOverrideRef.current ? { model: selectedModel } : {}),
-            workflow,
-            ...(internetOverride !== null ? { internetEnabled: internetOverride } : {}),
-            ...(selectedCharacterId ? { characterId: selectedCharacterId } : {}),
-          }),
+        const sessionData = await client.chat.createSession({
+          ...(workflow === "general" || modelOverrideRef.current ? { model: selectedModel } : {}),
+          workflow,
+          ...(internetOverride !== null ? { internetEnabled: internetOverride } : {}),
+          ...(selectedCharacterId ? { characterId: selectedCharacterId } : {}),
         });
-        const sessionData = await readJson(sessionRes);
-        if (!sessionRes.ok) throw new Error(responseError(sessionData, "couldn't start a new chat"));
-        if (typeof sessionData.session_id !== "string" || !sessionData.session_id) {
-          throw new Error("couldn't start a new chat");
-        }
+        if (!sessionData.session_id) throw new Error("couldn't start a new chat");
 
         sessionId = sessionData.session_id;
         const sessionModel =
@@ -1278,34 +1194,29 @@ export function ChatClient({
       setDraft("");
       resetImageComposer();
 
-      const res = await fetch("/api/chat/stream", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const data = await client.chat.streamMessage(
+        {
           message: trimmed,
           sessionId,
-          ...(visualsEnabled && imageModel && outgoingMode === "auto" && outgoingImages.length === 0
-            ? { allowImageGeneration: true, imageModel }
-            : {}),
-          ...(outgoingMode !== "auto" ? { imageMode: outgoingMode } : {}),
-          ...(outgoingImages.length
-            ? {
-                attachments: outgoingImages.map((image) => ({
-                  dataBase64: image.dataBase64,
-                  name: image.name,
-                  mimeType: image.mimeType,
-                  ...(image.sourceGenerationId ? { sourceGenerationId: image.sourceGenerationId } : {}),
-                })),
-              }
-            : {}),
-        }),
-      });
-      if (!res.ok) {
-        const errorData = await readJson(res);
-        throw new Error(responseError(errorData, "something broke"));
-      }
-      const data = await readChatStream(res, setActivityStatus, queueReplyToken);
-      if (typeof data.reply !== "string") throw new Error("chat returned an empty response");
+          options: {
+            ...(visualsEnabled && imageModel && outgoingMode === "auto" && outgoingImages.length === 0
+              ? { allowImageGeneration: true, imageModel }
+              : {}),
+            ...(outgoingMode !== "auto" ? { imageMode: outgoingMode } : {}),
+            ...(outgoingImages.length
+              ? {
+                  attachments: outgoingImages.map((image) => ({
+                    dataBase64: image.dataBase64,
+                    name: image.name,
+                    mimeType: image.mimeType,
+                    ...(image.sourceGenerationId ? { sourceGenerationId: image.sourceGenerationId } : {}),
+                  })),
+                }
+              : {}),
+          },
+        },
+        { onStatus: setActivityStatus, onToken: queueReplyToken },
+      );
 
       if (activeSessionRef.current !== sessionId) return;
       await finishReplyReveal(data.reply);
@@ -1316,9 +1227,9 @@ export function ChatClient({
         time: timestamp(),
         attachment:
           data.image && typeof data.image === "object"
-            ? parseImageAttachment({ kind: "image", ...(data.image as Record<string, unknown>) })
+            ? parseImageAttachment({ kind: "image", ...data.image })
             : data.video && typeof data.video === "object"
-              ? parseImageAttachment({ kind: "video", ...(data.video as Record<string, unknown>) })
+              ? parseImageAttachment({ kind: "video", ...data.video })
             : undefined,
         imageError:
           typeof data.image_error === "string"
@@ -1406,18 +1317,10 @@ export function ChatClient({
     setActivityStatus("Rendering the current scene locally…");
     resetStreamingReply();
     try {
-      const response = await fetch("/api/chat/scene", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId, imageModel }),
-      });
-      const data = await readJson(response);
-      if (!response.ok) {
-        throw new Error(responseError(data, "the local image model could not render this scene"));
-      }
+      const data = await client.chat.generateScene(sessionId, imageModel);
       const attachment =
         data.image && typeof data.image === "object"
-          ? parseImageAttachment({ kind: "image", ...(data.image as Record<string, unknown>) })
+          ? parseImageAttachment({ kind: "image", ...data.image })
           : undefined;
       if (!attachment) throw new Error("the scene finished without an image");
       if (activeSessionRef.current !== sessionId) return;
@@ -1466,13 +1369,7 @@ export function ChatClient({
     );
 
     try {
-      const res = await fetch(`/api/chat/sessions/${sessionId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: nextModel }),
-      });
-      const data = await readJson(res);
-      if (!res.ok) throw new Error(responseError(data, "the local API rejected that model"));
+      const data = await client.chat.updateSession(sessionId, { model: nextModel });
 
       const persistedModel = typeof data.model === "string" && data.model ? data.model : nextModel;
       if (activeSessionRef.current === sessionId) setSelectedModel(persistedModel);
@@ -1768,7 +1665,12 @@ export function ChatClient({
                       src={
                         m.attachment.image_base64
                           ? `data:image/png;base64,${m.attachment.image_base64}`
-                          : `/api/archive/${encodeURIComponent(m.attachment.generation_id)}/file`
+                          : archiveAttachmentUrls[m.attachment.generation_id]
+                      }
+                      downloadHref={
+                        m.attachment.image_base64
+                          ? `data:image/png;base64,${m.attachment.image_base64}`
+                          : archiveAttachmentUrls[m.attachment.generation_id]
                       }
                       alt={m.attachment.prompt}
                       model={m.attachment.model}
@@ -2132,11 +2034,10 @@ export function ChatClient({
             <DialogDescription className="sr-only">Full-size profile picture.</DialogDescription>
           </DialogHeader>
           {viewedAvatar && (
-            // eslint-disable-next-line @next/next/no-img-element -- full-size local avatar preview
-            <img
-              src={characterAvatarUrl(viewedAvatar.characterId, viewedAvatar.updatedAt)}
-              alt={`${viewedAvatar.name} profile picture`}
-              className="aspect-square w-full rounded-lg object-cover"
+            <CharacterAvatarDialogImage
+              characterId={viewedAvatar.characterId}
+              name={viewedAvatar.name}
+              updatedAt={viewedAvatar.updatedAt}
             />
           )}
         </DialogContent>
@@ -2169,13 +2070,19 @@ export function ChatClient({
                   onClick={() => void addLibraryImage(asset)}
                   className="group overflow-hidden rounded-lg border text-left outline-none transition-colors hover:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  {/* eslint-disable-next-line @next/next/no-img-element -- archive file endpoint */}
-                  <img
-                    src={`/api/archive/${encodeURIComponent(asset.id)}/file`}
-                    alt={asset.prompt}
-                    className="aspect-square w-full object-cover transition-opacity group-hover:opacity-80"
-                    loading="lazy"
-                  />
+                  {libraryImageUrls[asset.id] ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- client-owned archive object URL
+                    <img
+                      src={libraryImageUrls[asset.id]}
+                      alt={asset.prompt}
+                      className="aspect-square w-full object-cover transition-opacity group-hover:opacity-80"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <span className="flex aspect-square w-full items-center justify-center bg-muted/40 text-xs text-muted-foreground">
+                      Loading…
+                    </span>
+                  )}
                   <span className="block truncate px-2 py-1.5 text-xs text-muted-foreground">{asset.prompt}</span>
                 </button>
               ))}
@@ -2202,3 +2109,7 @@ export function ChatClient({
     </div>
   );
 }
+
+// Kept as an app-local compatibility name while the reusable workspace entry
+// lives in src/components/workspaces/ChatWorkspace.tsx.
+export const ChatWorkspace = ChatClient;

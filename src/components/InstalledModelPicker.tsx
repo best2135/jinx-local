@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
 
-import type { ModelInfo } from "@/lib/api";
+import type { JinxModelInfo as ModelInfo } from "@/lib/jinx-client/types";
 import { Button } from "@/components/ui/button";
 import {
   Command,

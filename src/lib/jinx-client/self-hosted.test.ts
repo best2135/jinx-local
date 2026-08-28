@@ -404,4 +404,125 @@ describe("self-hosted Jinx client", () => {
       status: null,
     });
   });
+
+  it("exposes chat lifecycle and stream events through the typed port", async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"status":"Thinking…"}\n\n'));
+        controller.enqueue(new TextEncoder().encode('data: {"token":"hello"}\n\n'));
+        controller.enqueue(new TextEncoder().encode('data: {"done":true,"reply":"hello","model":"qwen"}\n\n'));
+        controller.close();
+      },
+    });
+    const session = {
+      id: "session-1",
+      title: "A chat",
+      updated_at: "2026-08-29T00:00:00Z",
+      model: "qwen",
+      workflow: "general",
+      pinned: false,
+    };
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ sessions: [session] }))
+      .mockResolvedValueOnce(Response.json({ ...session, messages: [], temperature: 0.9, max_output_tokens: -1 }))
+      .mockResolvedValueOnce(Response.json({ ...session, pinned: true }))
+      .mockResolvedValueOnce(new Response(stream, { headers: { "Content-Type": "text/event-stream" } }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    const client = createSelfHostedJinxClient({ fetcher });
+    const statuses: string[] = [];
+
+    await expect(client.chat.listSessions("a" as string)).resolves.toEqual({ sessions: [session] });
+    await expect(client.chat.getSession("session-1")).resolves.toMatchObject({ model: "qwen" });
+    await expect(client.chat.updateSession("session-1", { pinned: true })).resolves.toMatchObject({ pinned: true });
+    await expect(
+      client.chat.streamMessage(
+        { sessionId: "session-1", message: "hello" },
+        { onStatus: (status) => statuses.push(status) },
+      ),
+    ).resolves.toMatchObject({ reply: "hello", model: "qwen" });
+    await expect(client.chat.deleteSession("session-1")).resolves.toBeUndefined();
+
+    expect(statuses).toEqual(["Thinking…"]);
+    expect(fetcher).toHaveBeenNthCalledWith(1, "/api/chat/sessions?q=a", undefined);
+    expect(fetcher).toHaveBeenNthCalledWith(2, "/api/chat/sessions/session-1", undefined);
+    expect(fetcher).toHaveBeenNthCalledWith(3, "/api/chat/sessions/session-1", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pinned: true }),
+    });
+    expect(fetcher).toHaveBeenNthCalledWith(4, "/api/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "hello", sessionId: "session-1" }),
+    });
+    expect(fetcher).toHaveBeenNthCalledWith(5, "/api/chat/sessions/session-1", { method: "DELETE" });
+  });
+
+  it("keeps image generation jobs and protected result reads behind the image port", async () => {
+    const image = new Blob(["image-bytes"], { type: "image/png" });
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ job_id: "image-job", warning: null }))
+      .mockResolvedValueOnce(
+        Response.json({ status: "running", error: null, status_text: "rendering", progress: 0.5 }),
+      )
+      .mockResolvedValueOnce(new Response(image))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ models: [] }))
+      .mockResolvedValueOnce(Response.json({ loras: [], max_stack_size: 4 }));
+    const client = createSelfHostedJinxClient({ fetcher });
+
+    await expect(
+      client.image.startGeneration({
+        prompt: "a local scene",
+        model: "sdxl",
+        enhance: true,
+        loras: [{ id: "style", strength: 0.8, region: "global" }],
+      }),
+    ).resolves.toEqual({ job_id: "image-job", warning: null });
+    await expect(client.image.getStatus("image-job")).resolves.toMatchObject({ status: "running", progress: 0.5 });
+    const received = await client.image.readResult("image-job");
+    expect(received).toBeInstanceOf(Blob);
+    await expect(received.text()).resolves.toBe("image-bytes");
+    await expect(client.image.cancel("image-job")).resolves.toEqual({ ok: true });
+    await expect(client.image.listModels()).resolves.toEqual({ models: [] });
+    await expect(client.image.listLoras()).resolves.toEqual({ loras: [], max_stack_size: 4 });
+
+    expect(fetcher).toHaveBeenNthCalledWith(1, "/api/image", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: "a local scene",
+        model: "sdxl",
+        enhance: true,
+        loras: [{ id: "style", strength: 0.8, region: "global" }],
+      }),
+    });
+    expect(fetcher).toHaveBeenNthCalledWith(3, "/api/image/result/image-job", undefined);
+    expect(fetcher).toHaveBeenNthCalledWith(4, "/api/jobs/image-job/cancel", { method: "POST" });
+  });
+
+  it("keeps legacy model pulls behind the shared download port", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ job_id: "model-job" }))
+      .mockResolvedValueOnce(
+        Response.json({ status: "running", progress: 0.25, status_text: "pulling", error: null }),
+      );
+    const client = createSelfHostedJinxClient({ fetcher });
+
+    await expect(client.modelDownloads.start("chat", "qwen3:8b")).resolves.toEqual({ job_id: "model-job" });
+    await expect(client.modelDownloads.getStatus("model-job")).resolves.toMatchObject({
+      status: "running",
+      progress: 0.25,
+    });
+
+    expect(fetcher).toHaveBeenNthCalledWith(1, "/api/models/download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "chat", key: "qwen3:8b" }),
+    });
+    expect(fetcher).toHaveBeenNthCalledWith(2, "/api/models/download/status/model-job", undefined);
+  });
 });

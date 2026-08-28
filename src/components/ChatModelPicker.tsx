@@ -1,7 +1,7 @@
 "use client";
 
 import { InstalledModelPicker } from "@/components/InstalledModelPicker";
-import type { ModelInfo } from "@/lib/api";
+import type { JinxModelInfo as ModelInfo } from "@/lib/jinx-client/types";
 
 interface ChatModelPickerProps {
   models: ModelInfo[];

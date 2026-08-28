@@ -5,7 +5,7 @@ import { BackendError, getAssistantSettings, getChatModels, getImageModels, list
 import type { CharacterInfo, ModelInfo } from "@/lib/api";
 import { LOCAL_USER_ID } from "@/lib/current-user";
 
-import { ChatClient } from "./ChatClient";
+import { ChatWorkspace } from "@/components/workspaces/ChatWorkspace";
 
 export const metadata: Metadata = {
   title: "Chat - Jinx AI",
@@ -57,7 +57,7 @@ export default async function ChatPage() {
   }
 
   return (
-    <ChatClient
+    <ChatWorkspace
       userName="you"
       assistantName={assistantName}
       initialModels={initialModels}

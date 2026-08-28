@@ -11,18 +11,20 @@ import {
   type ReactNode,
 } from "react";
 
-import type { LoraSelection } from "@/lib/api";
+import { useJinxClient } from "@/components/JinxClientProvider";
+import type { JinxJobStatus, JinxLoraSelection, JinxModelKind } from "@/lib/jinx-client/types";
 
 interface ImageResult {
   imageBase64: string;
+  objectUrl: string;
   backend: string;
   model: string;
   prompt: string;
   filename: string;
 }
 
-type JobStatus = "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
-type ModelKind = "image" | "video" | "chat";
+type JobStatus = JinxJobStatus;
+type ModelKind = JinxModelKind;
 
 /** Mirrors api/job_states.py's TERMINAL_STATUSES — a job in any of these
  * states is done polling for, whether it got there via this tab's own
@@ -62,8 +64,8 @@ interface ImageState {
   setResolution: (v: string) => void;
   enhance: boolean;
   setEnhance: (v: boolean) => void;
-  loras: LoraSelection[];
-  setLoras: (v: LoraSelection[]) => void;
+  loras: JinxLoraSelection[];
+  setLoras: (v: JinxLoraSelection[]) => void;
   pending: boolean;
   error: string | null;
   warning: string | null;
@@ -125,13 +127,14 @@ const GenerationContext = createContext<{ image: ImageState; video: VideoState; 
  * down (video) even though the backend job keeps running.
  */
 export function GenerationProvider({ children }: { children: ReactNode }) {
+  const client = useJinxClient();
   const [imagePrompt, setImagePrompt] = useState("");
   const [imageNegativePrompt, setImageNegativePrompt] = useState("");
   const [imageCustomizeNegativePrompt, setImageCustomizeNegativePrompt] = useState(false);
   const [imageModel, setImageModel] = useState("");
   const [imageResolution, setImageResolution] = useState("auto");
   const [imageEnhance, setImageEnhance] = useState(true);
-  const [imageLoras, setImageLoras] = useState<LoraSelection[]>([]);
+  const [imageLoras, setImageLoras] = useState<JinxLoraSelection[]>([]);
   const [imageSubmitting, setImageSubmitting] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
   const [imageWarning, setImageWarning] = useState<string | null>(null);
@@ -139,6 +142,13 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
   const [imageJob, setImageJob] = useState<{ jobId: string; model: string; prompt: string } | null>(null);
   const [imageJobStatus, setImageJobStatus] = useState<JobStatus | null>(null);
   const [imageCancelling, setImageCancelling] = useState(false);
+
+  useEffect(() => {
+    const objectUrl = imageResult?.objectUrl;
+    return () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [imageResult]);
 
   const [videoPrompt, setVideoPrompt] = useState("");
   const [videoNegativePrompt, setVideoNegativePrompt] = useState("");
@@ -170,9 +180,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
 
     async function poll() {
       try {
-        const res = await fetch(`/api/models/download/status/${modelJobId}`);
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error ?? "couldn't check download status");
+        const data = await client.modelDownloads.getStatus(modelJobId!);
         if (cancelled) return;
         setModelStatus(data.status);
         setModelProgress(data.progress ?? null);
@@ -192,7 +200,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       clearInterval(id);
     };
-  }, [modelJobId, modelStatus]);
+  }, [client, modelJobId, modelStatus]);
 
   const startModelDownload = useCallback(async (kind: ModelKind, key: string) => {
     setModelKind(kind);
@@ -204,20 +212,14 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     setModelError(null);
 
     try {
-      const res = await fetch("/api/models/download", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind, key }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "couldn't start download");
+      const data = await client.modelDownloads.start(kind, key);
       setModelJobId(data.job_id);
       setModelStatus("queued");
     } catch (err) {
       setModelError(err instanceof Error ? err.message : "couldn't start download");
       setModelStatus("error");
     }
-  }, []);
+  }, [client]);
 
   const [videoCancelling, setVideoCancelling] = useState(false);
 
@@ -259,9 +261,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
 
     async function loadResult(jobId: string, model: string, prompt: string) {
       try {
-        const fileRes = await fetch(`/api/image/result/${jobId}`);
-        if (!fileRes.ok) throw new Error("couldn't load the generated image");
-        const blob = await fileRes.blob();
+        const blob = await client.image.readResult(jobId);
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(reader.result as string);
@@ -269,9 +269,11 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
           reader.readAsDataURL(blob);
         });
         if (stopped) return;
+        const objectUrl = URL.createObjectURL(blob);
         startTransition(() => {
           setImageResult({
             imageBase64: dataUrl.split(",")[1] ?? "",
+            objectUrl,
             backend: "local",
             model,
             prompt,
@@ -285,9 +287,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
 
     async function poll() {
       try {
-        const res = await fetch(`/api/image/status/${imageJob!.jobId}`);
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error ?? "couldn't check status");
+        const data = await client.image.getStatus(imageJob!.jobId);
         if (stopped) return;
         if (data.status === "error") setImageError(data.error ?? "generation failed");
         // Load the result BEFORE publishing the terminal "done" status.
@@ -317,7 +317,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       stopped = true;
       clearInterval(id);
     };
-  }, [imageJob, imageJobStatus]);
+  }, [client, imageJob, imageJobStatus]);
 
   const generateImage = useCallback(async () => {
     const trimmed = imagePrompt.trim();
@@ -333,20 +333,14 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
 
     try {
       const size = parseResolution(imageResolution);
-      const res = await fetch("/api/image", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const data = await client.image.startGeneration({
           prompt: trimmed,
           model: imageModel,
           enhance: imageEnhance,
           loras: imageLoras,
           ...(imageCustomizeNegativePrompt ? { negativePrompt: imageNegativePrompt.trim() } : {}),
           ...(size ? { width: size.width, height: size.height } : {}),
-        }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "couldn't start generation");
       setImageJob({ jobId: data.job_id, model: imageModel, prompt: trimmed });
       setImageJobStatus("queued");
       setImageWarning(data.warning ?? null);
@@ -364,15 +358,14 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     imageEnhance,
     imageLoras,
     imageSubmitting,
+    client,
   ]);
 
   const cancelImageJob = useCallback(async () => {
     if (!imageJob || imageCancelling) return;
     setImageCancelling(true);
     try {
-      const res = await fetch(`/api/jobs/${imageJob.jobId}/cancel`, { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "couldn't cancel generation");
+      const data = await client.image.cancel(imageJob.jobId);
       // ok: false means the job already reached a terminal status before this
       // request landed — the next poll tick clears imageCancelling itself.
       if (!data.ok) setImageCancelling(false);
@@ -380,7 +373,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       setImageCancelling(false);
       setImageError(err instanceof Error ? err.message : "couldn't cancel generation");
     }
-  }, [imageJob, imageCancelling]);
+  }, [client, imageJob, imageCancelling]);
 
   const generateVideo = useCallback(async () => {
     const trimmed = videoPrompt.trim();

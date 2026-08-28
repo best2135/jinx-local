@@ -12,6 +12,7 @@ interface ChatRailSlotValue {
 }
 
 const ChatRailSlotContext = createContext<ChatRailSlotValue | null>(null);
+const FALLBACK_CHAT_RAIL_SLOT: ChatRailSlotValue = { slot: null, setSlot: () => undefined };
 
 export function ChatRailSlotProvider({ children }: { children: ReactNode }) {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
@@ -21,6 +22,5 @@ export function ChatRailSlotProvider({ children }: { children: ReactNode }) {
 
 export function useChatRailSlot() {
   const context = useContext(ChatRailSlotContext);
-  if (!context) throw new Error("useChatRailSlot must be used within ChatRailSlotProvider");
-  return context;
+  return context ?? FALLBACK_CHAT_RAIL_SLOT;
 }

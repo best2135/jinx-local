@@ -3,7 +3,7 @@ import { connection } from "next/server";
 
 import { getAssistantSettings, getImageLoras, getImageModels } from "@/lib/api";
 
-import { ImageClient } from "./ImageClient";
+import { ImageRouteClient } from "./ImageRouteClient";
 
 export const metadata: Metadata = {
   title: "Image generation - Jinx AI",
@@ -25,7 +25,7 @@ export default async function ImagePage() {
 
   return (
     <div className="app-page mx-auto flex w-full max-w-[1400px] flex-1 flex-col">
-      <ImageClient
+      <ImageRouteClient
         models={modelResult.models}
         modelLoadError={modelResult.modelLoadError}
         preferredModelKey={settings?.image_model ?? ""}

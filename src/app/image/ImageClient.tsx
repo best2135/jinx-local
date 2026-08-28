@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, ViewTransition } from "react";
-import { useRouter } from "next/navigation";
 import { ImageIcon } from "lucide-react";
 
 import { IMAGE_RESOLUTIONS, useGeneration } from "@/components/GenerationProvider";
@@ -13,15 +12,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import type { ImageLoraInfo, ModelInfo } from "@/lib/api";
+import type { JinxImageLoraInfo, JinxModelInfo } from "@/lib/jinx-client/types";
 import { cn } from "@/lib/utils";
 
-interface ImageClientProps {
-  models: ModelInfo[];
+export interface ImageClientProps {
+  models: JinxModelInfo[];
   modelLoadError: string | null;
   preferredModelKey: string;
-  loraCatalog: ImageLoraInfo[];
+  loraCatalog: JinxImageLoraInfo[];
   maxLoraStackSize: number;
+  onAnimate?: () => void;
 }
 
 type Stage = "idle" | "queued" | "generating" | "error" | "cancelled" | "ready";
@@ -30,8 +30,7 @@ function formatResolution(value: string) {
   return value === "auto" ? "auto resolution" : value.replace("x", " × ");
 }
 
-export function ImageClient({ models, modelLoadError, preferredModelKey, loraCatalog, maxLoraStackSize }: ImageClientProps) {
-  const router = useRouter();
+export function ImageClient({ models, modelLoadError, preferredModelKey, loraCatalog, maxLoraStackSize, onAnimate }: ImageClientProps) {
   const {
     prompt,
     setPrompt,
@@ -79,7 +78,7 @@ export function ImageClient({ models, modelLoadError, preferredModelKey, loraCat
     if (!result) return;
     video.setSourceImage(result.imageBase64);
     video.setPrompt(result.prompt);
-    router.push("/video");
+    onAnimate?.();
   }
 
   const stage: Stage =
@@ -115,7 +114,7 @@ export function ImageClient({ models, modelLoadError, preferredModelKey, loraCat
             ? "Image generation was cancelled."
             : "";
 
-  const dataUri = result ? `data:image/png;base64,${result.imageBase64}` : null;
+  const dataUri = result?.objectUrl ?? (result ? `data:image/png;base64,${result.imageBase64}` : null);
 
   return (
     <div className="flex w-full flex-1 flex-col gap-6 lg:flex-row lg:items-stretch">
@@ -322,7 +321,7 @@ export function ImageClient({ models, modelLoadError, preferredModelKey, loraCat
           {stage === "ready" && result && dataUri && (
             <ViewTransition enter="fade-in" default="none">
               <div className="flex h-full w-full flex-col items-center justify-center gap-4">
-                {/* eslint-disable-next-line @next/next/no-img-element -- base64 data URI, next/image gains nothing here */}
+                {/* eslint-disable-next-line @next/next/no-img-element -- client-owned object URL, next/image gains nothing here */}
                 <img
                   src={dataUri}
                   alt={result.prompt}
@@ -363,3 +362,7 @@ export function ImageClient({ models, modelLoadError, preferredModelKey, loraCat
     </div>
   );
 }
+
+// Compatibility export for the route-level wrapper and the future desktop
+// React entry point.
+export const ImageWorkspace = ImageClient;

@@ -5,7 +5,12 @@ import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { ImageLoraInfo, LoraRegion, LoraSelection } from "@/lib/api";
+import type {
+  JinxImageLoraInfo as ImageLoraInfo,
+  JinxLoraSelection as LoraSelection,
+} from "@/lib/jinx-client/types";
+
+type LoraRegion = NonNullable<LoraSelection["region"]>;
 import { cn } from "@/lib/utils";
 
 const REGION_LABELS: Record<LoraRegion, string> = {
