@@ -7,6 +7,7 @@ import {
   Activity,
   Archive,
   Code2,
+  DatabaseBackup,
   Image as ImageIcon,
   MessageSquare,
   PanelLeftClose,
@@ -27,6 +28,7 @@ const NAV_ITEMS = [
   { href: "/archive", label: "Archive", Icon: Archive },
   { href: "/code", label: "Code", Icon: Code2 },
   { href: "/diagnostics", label: "Diagnostics", Icon: Activity },
+  { href: "/backup", label: "Backup", Icon: DatabaseBackup },
 ] as const;
 
 const RAIL_EXPANDED_STORAGE_KEY = "jinx:rail-expanded";

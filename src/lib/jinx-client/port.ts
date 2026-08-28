@@ -1,4 +1,10 @@
-import type { ArchiveGeneration, DesktopHandshake, DiagnosticsSnapshot } from "./types";
+import type {
+  ArchiveGeneration,
+  BackupImportResult,
+  BackupReview,
+  DesktopHandshake,
+  DiagnosticsSnapshot,
+} from "./types";
 
 export type ArchiveOperationName = "upscale_image" | "image_to_video";
 
@@ -21,8 +27,15 @@ export interface DiagnosticsPort {
   createSupportBundle(): Promise<Blob>;
 }
 
+export interface BackupPort {
+  export(includeMedia?: boolean): Promise<Blob>;
+  inspect(file: Blob, filename?: string): Promise<BackupReview>;
+  import(file: Blob, filename?: string): Promise<BackupImportResult>;
+}
+
 export interface JinxClient {
   handshake(): Promise<DesktopHandshake>;
   archive: ArchivePort;
   diagnostics: DiagnosticsPort;
+  backup: BackupPort;
 }

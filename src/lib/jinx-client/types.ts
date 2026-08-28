@@ -85,3 +85,32 @@ export interface DiagnosticsSnapshot {
     gpu_count: number;
   };
 }
+
+export type BackupModelKind = "chat" | "image" | "video" | "unknown";
+
+export interface BackupModelReference {
+  kind: BackupModelKind;
+  key: string;
+}
+
+export interface BackupReview {
+  format: "jinx-backup";
+  version: number;
+  created_at: string;
+  schema_version: number;
+  includes_media: boolean;
+  tables: Record<string, number>;
+  model_references: BackupModelReference[];
+  media_files: number;
+  media_bytes: number;
+  missing_media: number;
+  checksums_verified: boolean;
+}
+
+export interface BackupImportResult {
+  inserted: Record<string, number>;
+  media_imported: number;
+  media_skipped: number;
+  review: BackupReview;
+  message: string;
+}

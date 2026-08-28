@@ -270,4 +270,60 @@ describe("self-hosted Jinx client", () => {
     expect(received.type).toBe("application/zip");
     expect(fetcher).toHaveBeenCalledWith("/api/desktop/diagnostics/support-bundle", { method: "POST" });
   });
+
+  it("exports a Jinx backup with the explicit media choice", async () => {
+    const bundle = new Blob(["backup-bytes"], { type: "application/zip" });
+    const fetcher = vi.fn(async () => new Response(bundle));
+    const client = createSelfHostedJinxClient({ fetcher });
+
+    const received = await client.backup.export(true);
+
+    await expect(received.text()).resolves.toBe("backup-bytes");
+    expect(fetcher).toHaveBeenCalledWith("/api/desktop/backup/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ include_media: true }),
+    });
+  });
+
+  it("inspects and imports only an explicitly selected backup file", async () => {
+    const review = {
+      format: "jinx-backup",
+      version: 1,
+      created_at: "2026-08-29T00:00:00Z",
+      schema_version: 15,
+      includes_media: false,
+      tables: { chat_sessions: 2 },
+      model_references: [{ kind: "chat", key: "qwen3" }],
+      media_files: 0,
+      media_bytes: 0,
+      missing_media: 0,
+      checksums_verified: true,
+    };
+    const result = {
+      inserted: { chat_sessions: 2 },
+      media_imported: 0,
+      media_skipped: 0,
+      review,
+      message: "Backup imported.",
+    };
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(review))
+      .mockResolvedValueOnce(Response.json(result));
+    const client = createSelfHostedJinxClient({ fetcher });
+    const selected = new Blob(["selected backup"], { type: "application/zip" });
+
+    await expect(client.backup.inspect(selected, "my-backup.zip")).resolves.toEqual(review);
+    await expect(client.backup.import(selected, "my-backup.zip")).resolves.toEqual(result);
+
+    expect(fetcher).toHaveBeenNthCalledWith(1, "/api/desktop/backup/inspect", {
+      method: "POST",
+      body: expect.any(FormData),
+    });
+    expect(fetcher).toHaveBeenNthCalledWith(2, "/api/desktop/backup/import", {
+      method: "POST",
+      body: expect.any(FormData),
+    });
+  });
 });

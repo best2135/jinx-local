@@ -19,14 +19,15 @@ import queue
 import secrets
 import threading
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api import (
+    backup,
     character_avatars,
     character_memory,
     character_runtime,
@@ -1601,6 +1602,61 @@ async def diagnostics_support_bundle_route(x_internal_secret: str | None = Heade
             "Content-Length": str(len(payload)),
         },
     )
+
+
+@app.post("/backup/export")
+async def backup_export_route(
+    req: backup.BackupExportOptions,
+    x_internal_secret: str | None = Header(default=None),
+):
+    """Create a user-triggered Jinx Backup ZIP without retaining it server-side."""
+    _require_internal_secret(x_internal_secret)
+    try:
+        payload, filename = await asyncio.to_thread(backup.export_backup, req.include_media)
+    except backup.BackupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return StreamingResponse(
+        iter((payload,)),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Length": str(len(payload)),
+        },
+    )
+
+
+async def _read_backup_upload(file: UploadFile) -> bytes:
+    payload = await file.read(backup.MAX_BACKUP_BYTES + 1)
+    if len(payload) > backup.MAX_BACKUP_BYTES:
+        raise HTTPException(status_code=413, detail="backup exceeds the size limit")
+    return payload
+
+
+@app.post("/backup/inspect", response_model=backup.BackupReview)
+async def backup_inspect_route(
+    file: Annotated[UploadFile, File(...)],
+    x_internal_secret: str | None = Header(default=None),
+):
+    """Validate an explicitly selected backup before the user confirms import."""
+    _require_internal_secret(x_internal_secret)
+    try:
+        return await asyncio.to_thread(backup.inspect_backup, await _read_backup_upload(file))
+    except backup.BackupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/backup/import", response_model=backup.BackupImportResult)
+async def backup_import_route(
+    file: Annotated[UploadFile, File(...)],
+    x_internal_secret: str | None = Header(default=None),
+):
+    """Import an explicitly selected and reviewed backup as an atomic merge."""
+    _require_internal_secret(x_internal_secret)
+    try:
+        return await asyncio.to_thread(backup.import_backup, await _read_backup_upload(file))
+    except backup.BackupError as exc:
+        status = 409 if "already exists" in str(exc) else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
 
 
 def _workspace_error(exc: workspace_fs.WorkspaceError) -> HTTPException:

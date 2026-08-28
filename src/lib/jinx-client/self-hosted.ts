@@ -3,6 +3,8 @@ import type { ArchiveOperationName, JinxClient } from "./port";
 import {
   DESKTOP_HANDSHAKE_CONTRACT_VERSION,
   type ArchiveGeneration,
+  type BackupImportResult,
+  type BackupReview,
   type DesktopCapabilityName,
   type DesktopCapabilityStatus,
   type DesktopComponentName,
@@ -74,6 +76,12 @@ export function createSelfHostedJinxClient({
     } catch {
       throw new JinxClientError(fallback ?? "local Jinx returned invalid JSON", response.status);
     }
+  }
+
+  async function requestBackupFile<T>(path: string, file: Blob, filename: string, fallback: string): Promise<T> {
+    const form = new FormData();
+    form.append("file", file, filename);
+    return requestJson<T>(path, { method: "POST", body: form }, fallback);
   }
 
   function parseDesktopHandshake(payload: unknown): DesktopHandshake {
@@ -199,6 +207,36 @@ export function createSelfHostedJinxClient({
           "couldn't create a support bundle",
         );
         return response.blob();
+      },
+    },
+    backup: {
+      async export(includeMedia = false) {
+        const response = await request(
+          "/api/desktop/backup/export",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ include_media: includeMedia }),
+          },
+          "couldn't export a Jinx backup",
+        );
+        return response.blob();
+      },
+      async inspect(file, filename = "jinx-backup.zip") {
+        return requestBackupFile<BackupReview>(
+          "/api/desktop/backup/inspect",
+          file,
+          filename,
+          "couldn't inspect that backup",
+        );
+      },
+      async import(file, filename = "jinx-backup.zip") {
+        return requestBackupFile<BackupImportResult>(
+          "/api/desktop/backup/import",
+          file,
+          filename,
+          "couldn't import that backup",
+        );
       },
     },
   };
