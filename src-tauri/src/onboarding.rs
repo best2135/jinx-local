@@ -1,0 +1,642 @@
+//! Durable, non-secret state for the first-run desktop flow.
+//!
+//! Onboarding owns only the user's selected Jinx Library location and the
+//! stage they reached. Runtime downloads and authentication remain owned by
+//! their respective managers. This module deliberately performs no recursive
+//! filesystem scan and never installs a driver or model.
+
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+
+#[cfg(windows)]
+use super::manifest::current_compatibility_target;
+
+const STATE_VERSION: u64 = 1;
+const MAX_STATE_BYTES: u64 = 64 * 1024;
+const STAGES: [&str; 6] = [
+    "welcome",
+    "preflight",
+    "library",
+    "runtime",
+    "starter",
+    "workspace",
+];
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OnboardingState {
+    pub(crate) version: u64,
+    pub(crate) stage: String,
+    pub(crate) library_path: Option<String>,
+    pub(crate) preflight_completed: bool,
+}
+
+impl Default for OnboardingState {
+    fn default() -> Self {
+        Self {
+            version: STATE_VERSION,
+            stage: "welcome".to_owned(),
+            library_path: None,
+            preflight_completed: false,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LibraryValidation {
+    pub(crate) valid: bool,
+    pub(crate) path: String,
+    pub(crate) status: String,
+    pub(crate) detail: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PreflightReport {
+    pub(crate) overall: String,
+    pub(crate) selected_library: Option<String>,
+    pub(crate) platform: PreflightCheck,
+    pub(crate) architecture: PreflightCheck,
+    pub(crate) windows_build: PreflightCheck,
+    pub(crate) nvidia_driver: PreflightCheck,
+    pub(crate) disk: PreflightCheck,
+    pub(crate) network: PreflightCheck,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PreflightCheck {
+    pub(crate) status: String,
+    pub(crate) detail: String,
+    pub(crate) value: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StarterModelStatus {
+    pub(crate) status: String,
+    pub(crate) capability: String,
+    pub(crate) installed: bool,
+    pub(crate) model_id: Option<String>,
+    pub(crate) detail: String,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct OnboardingManager {
+    lock: Arc<Mutex<()>>,
+}
+
+impl OnboardingManager {
+    pub(crate) fn state(&self, app: &AppHandle) -> Result<OnboardingState, String> {
+        let _guard = lock(&self.lock);
+        read_state(app).map_err(to_string)
+    }
+
+    pub(crate) fn set_stage(
+        &self,
+        app: &AppHandle,
+        stage: String,
+    ) -> Result<OnboardingState, String> {
+        let _guard = lock(&self.lock);
+        let mut state = read_state(app).map_err(to_string)?;
+        validate_stage(&stage)?;
+        let target_index = stage_index(&stage).expect("stage was validated");
+        // Reaching the Library screen is the point at which the user chooses
+        // a location; only later stages require a validated selection.
+        if target_index > stage_index("library").unwrap_or(2) {
+            let Some(path) = state.library_path.as_deref() else {
+                return Err("choose a Jinx Library before continuing".to_owned());
+            };
+            if !validate_library_path(app, path)?.valid {
+                return Err("the selected Jinx Library is no longer available".to_owned());
+            }
+        }
+        if target_index >= stage_index("runtime").unwrap_or(3) && !state.preflight_completed {
+            return Err("complete the local hardware and storage preflight first".to_owned());
+        }
+        state.stage = stage;
+        write_state(app, &state).map_err(to_string)?;
+        Ok(state)
+    }
+
+    pub(crate) fn set_library(
+        &self,
+        app: &AppHandle,
+        path: String,
+    ) -> Result<(OnboardingState, LibraryValidation), String> {
+        let _guard = lock(&self.lock);
+        let validation = validate_library_path(app, &path)?;
+        if !validation.valid {
+            return Ok((read_state(app).map_err(to_string)?, validation));
+        }
+        let mut state = read_state(app).map_err(to_string)?;
+        state.library_path = Some(validation.path.clone());
+        state.preflight_completed = false;
+        if stage_index(&state.stage).is_some_and(|index| index > stage_index("library").unwrap_or(2)) {
+            state.stage = "library".to_owned();
+        }
+        write_state(app, &state).map_err(to_string)?;
+        Ok((state, validation))
+    }
+
+    pub(crate) fn preflight(
+        &self,
+        app: &AppHandle,
+        requested_library: Option<String>,
+    ) -> Result<PreflightReport, String> {
+        let _guard = lock(&self.lock);
+        let mut state = read_state(app).map_err(to_string)?;
+        let selected_library = if let Some(path) = requested_library {
+            let validation = validate_library_path(app, &path)?;
+            if !validation.valid {
+                return Ok(report_with_library_error(Some(path), validation.detail));
+            }
+            state.library_path = Some(validation.path);
+            state.preflight_completed = false;
+            state.library_path.clone()
+        } else {
+            state.library_path.clone()
+        };
+        let report = build_preflight(app, selected_library.clone());
+        if report.overall == "ready" {
+            state.preflight_completed = true;
+            write_state(app, &state).map_err(to_string)?;
+        }
+        Ok(report)
+    }
+}
+
+pub(crate) fn starter_model_status() -> StarterModelStatus {
+    StarterModelStatus {
+        status: "pending".to_owned(),
+        capability: "chat".to_owned(),
+        installed: false,
+        model_id: None,
+        detail: "The signed Model Library catalog is not available in this build yet. No starter model is installed.".to_owned(),
+    }
+}
+
+pub(crate) fn validate_library(
+    app: &AppHandle,
+    path: String,
+) -> Result<LibraryValidation, String> {
+    validate_library_path(app, &path)
+}
+
+fn validate_stage(stage: &str) -> Result<(), String> {
+    if stage_index(stage).is_some() {
+        Ok(())
+    } else {
+        Err("onboarding stage is not supported".to_owned())
+    }
+}
+
+fn stage_index(stage: &str) -> Option<usize> {
+    STAGES.iter().position(|candidate| *candidate == stage)
+}
+
+fn read_state(app: &AppHandle) -> Result<OnboardingState, String> {
+    let path = state_path(app)?;
+    reject_path(&path, false)?;
+    let raw = match fs::read(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(OnboardingState::default())
+        }
+        Err(error) => return Err(format!("could not read onboarding state: {error}")),
+    };
+    if raw.len() as u64 > MAX_STATE_BYTES {
+        return Err("onboarding state is too large".to_owned());
+    }
+    let state: OnboardingState = serde_json::from_slice(&raw)
+        .map_err(|_| "onboarding state is invalid".to_owned())?;
+    if state.version != STATE_VERSION {
+        return Err("onboarding state version is unsupported".to_owned());
+    }
+    validate_stage(&state.stage)?;
+    if let Some(path) = state.library_path.as_deref() {
+        if !Path::new(path).is_absolute() {
+            return Err("onboarding state contains a non-absolute Library path".to_owned());
+        }
+    }
+    Ok(state)
+}
+
+fn write_state(app: &AppHandle, state: &OnboardingState) -> Result<(), String> {
+    validate_stage(&state.stage)?;
+    if state.version != STATE_VERSION {
+        return Err("onboarding state version is unsupported".to_owned());
+    }
+    let path = state_path(app)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "onboarding state has no parent directory".to_owned())?;
+    ensure_directory(parent)?;
+    let bytes = serde_json::to_vec(state).map_err(|_| "could not serialize onboarding state".to_owned())?;
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    reject_path(&temporary, false)?;
+    if temporary.exists() {
+        remove_file(&temporary)?;
+    }
+    {
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)
+            .map_err(|error| format!("could not create onboarding state: {error}"))?;
+        file.write_all(&bytes)
+            .map_err(|error| format!("could not write onboarding state: {error}"))?;
+        file.sync_all()
+            .map_err(|error| format!("could not sync onboarding state: {error}"))?;
+    }
+    reject_path(&path, false)?;
+    replace_file(&temporary, &path)
+}
+
+fn state_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|path| path.join("onboarding").join("state.json"))
+        .map_err(|error| format!("could not locate Jinx application data: {error}"))
+}
+
+fn validate_library_path(app: &AppHandle, requested: &str) -> Result<LibraryValidation, String> {
+    let requested = requested.trim();
+    if requested.is_empty() {
+        return Ok(LibraryValidation {
+            valid: false,
+            path: String::new(),
+            status: "invalid".to_owned(),
+            detail: "Choose a folder for the Jinx Library.".to_owned(),
+        });
+    }
+    let path = PathBuf::from(requested);
+    if !path.is_absolute() {
+        return Ok(LibraryValidation {
+            valid: false,
+            path: requested.to_owned(),
+            status: "invalid".to_owned(),
+            detail: "The Jinx Library path must be an absolute folder.".to_owned(),
+        });
+    }
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LibraryValidation {
+                valid: false,
+                path: requested.to_owned(),
+                status: "missing".to_owned(),
+                detail: "That folder does not exist yet. Create it, then choose it again.".to_owned(),
+            })
+        }
+        Err(error) => return Err(format!("could not inspect the selected Library folder: {error}")),
+    };
+    if metadata.file_type().is_symlink() {
+        return Ok(LibraryValidation {
+            valid: false,
+            path: requested.to_owned(),
+            status: "invalid".to_owned(),
+            detail: "Choose a real folder, not a symbolic link.".to_owned(),
+        });
+    }
+    if !metadata.is_dir() {
+        return Ok(LibraryValidation {
+            valid: false,
+            path: requested.to_owned(),
+            status: "invalid".to_owned(),
+            detail: "The selected path is not a folder.".to_owned(),
+        });
+    }
+    let canonical = fs::canonicalize(&path)
+        .map_err(|error| format!("could not resolve the selected Library folder: {error}"))?;
+    let app_data = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("could not locate Jinx application data: {error}"))?;
+    let app_data = fs::canonicalize(&app_data).unwrap_or(app_data);
+    if same_or_child(&canonical, &app_data) {
+        return Ok(LibraryValidation {
+            valid: false,
+            path: canonical.to_string_lossy().into_owned(),
+            status: "invalid".to_owned(),
+            detail: "Keep the Jinx Library separate from managed application data.".to_owned(),
+        });
+    }
+    Ok(LibraryValidation {
+        valid: true,
+        path: canonical.to_string_lossy().into_owned(),
+        status: "ready".to_owned(),
+        detail: "This folder will own generated media and portable Library metadata.".to_owned(),
+    })
+}
+
+fn report_with_library_error(path: Option<String>, detail: String) -> PreflightReport {
+    PreflightReport {
+        overall: "attention".to_owned(),
+        selected_library: path,
+        platform: check("pending", "Choose a valid Jinx Library to continue.", None),
+        architecture: check("pending", "Choose a valid Jinx Library to continue.", None),
+        windows_build: check("pending", "Choose a valid Jinx Library to continue.", None),
+        nvidia_driver: check("pending", "Choose a valid Jinx Library to continue.", None),
+        disk: check("attention", &detail, None),
+        network: check(
+            "pending",
+            "Internet is required when the signed runtime and starter model are downloaded.",
+            None,
+        ),
+    }
+}
+
+fn build_preflight(app: &AppHandle, selected_library: Option<String>) -> PreflightReport {
+    let network = check(
+        "pending",
+        "Internet is required when the signed runtime and starter model are downloaded.",
+        None,
+    );
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        return PreflightReport {
+            overall: "unsupported".to_owned(),
+            selected_library,
+            platform: check(
+                "unavailable",
+                "The desktop beta currently targets Windows 11.",
+                Some("non-windows".to_owned()),
+            ),
+            architecture: check("unavailable", "Windows architecture will be checked on Windows.", None),
+            windows_build: check("unavailable", "Windows build will be checked on Windows.", None),
+            nvidia_driver: check(
+                "unavailable",
+                "NVIDIA driver detection is available on Windows only; Jinx never installs drivers.",
+                None,
+            ),
+            disk: check("unavailable", "Disk free-space detection is available on Windows only.", None),
+            network,
+        };
+    }
+    #[cfg(windows)]
+    {
+        let target = current_compatibility_target();
+        let (platform, architecture, windows_build) = match &target {
+            Ok(target) => (
+                check("ready", "Windows detected. Jinx keeps inference on this computer.", Some("windows".to_owned())),
+                check("ready", "Supported Windows architecture detected.", Some(target.arch.clone())),
+                check("ready", "Windows 11 build meets the desktop target.", Some(target.windows_build.to_string())),
+            ),
+            Err(error) => (
+                check("attention", &format!("Could not verify Windows compatibility: {error}"), None),
+                check("attention", "Architecture could not be verified.", None),
+                check("attention", "Windows build could not be verified.", None),
+            ),
+        };
+        let driver = match detect_nvidia_driver() {
+            Some(version) => check(
+                "ready",
+                "NVIDIA driver detected. Jinx never installs or changes drivers.",
+                Some(version),
+            ),
+            None => check(
+                "attention",
+                "Install or update an NVIDIA driver outside Jinx before downloading the runtime.",
+                None,
+            ),
+        };
+        let disk_path = selected_library
+            .as_deref()
+            .map(PathBuf::from)
+            .or_else(|| app.path().app_data_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let disk_path = if disk_path.exists() {
+            disk_path
+        } else {
+            disk_path.parent().unwrap_or(&disk_path).to_path_buf()
+        };
+        let disk = match disk_free_bytes(&disk_path) {
+            Ok(bytes) => check(
+                "ready",
+                "Free space detected. The exact runtime/model total appears before download.",
+                Some(format_bytes(bytes)),
+            ),
+            Err(error) => check("attention", &format!("Could not check free space: {error}"), None),
+        };
+        let required_ready = [&platform, &architecture, &windows_build, &driver, &disk]
+            .iter()
+            .all(|item| item.status == "ready");
+        PreflightReport {
+            overall: if required_ready { "ready" } else { "attention" }.to_owned(),
+            selected_library,
+            platform,
+            architecture,
+            windows_build,
+            nvidia_driver: driver,
+            disk,
+            network,
+        }
+    }
+}
+
+fn check(status: &str, detail: &str, value: Option<String>) -> PreflightCheck {
+    PreflightCheck {
+        status: status.to_owned(),
+        detail: detail.to_owned(),
+        value,
+    }
+}
+
+fn same_or_child(path: &Path, parent: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let normalize = |candidate: &Path| {
+            candidate
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_ascii_lowercase()
+        };
+        let path = normalize(path);
+        let parent = normalize(parent);
+        path == parent || path.starts_with(&(parent + "/"))
+    }
+    #[cfg(not(windows))]
+    {
+        path == parent || path.starts_with(parent)
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{} {} available", bytes, UNITS[unit])
+    } else {
+        format!("{value:.1} {} available", UNITS[unit])
+    }
+}
+
+fn ensure_directory(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err("onboarding state directory cannot be a symbolic link".to_owned())
+        }
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(_) => Err("onboarding state path must be a directory".to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(path).map_err(|error| format!("could not create onboarding state directory: {error}"))?;
+            ensure_directory(path)
+        }
+        Err(error) => Err(format!("could not inspect onboarding state directory: {error}")),
+    }
+}
+
+fn reject_path(path: &Path, allow_directory: bool) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err("onboarding state path cannot be a symbolic link".to_owned())
+        }
+        Ok(metadata) if metadata.is_file() || (allow_directory && metadata.is_dir()) => Ok(()),
+        Ok(_) => Err("onboarding state path has an unsupported file type".to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("could not inspect onboarding state path: {error}")),
+    }
+}
+
+fn remove_file(path: &Path) -> Result<(), String> {
+    reject_path(path, false)?;
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("could not remove stale onboarding state: {error}")),
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_file(from: &Path, to: &Path) -> Result<(), String> {
+    fs::rename(from, to).map_err(|error| format!("could not promote onboarding state: {error}"))
+}
+
+#[cfg(windows)]
+fn replace_file(from: &Path, to: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let from: Vec<u16> = from
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to: Vec<u16> = to
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let result = unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        return Err(format!(
+            "could not promote onboarding state: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+fn to_string(error: String) -> String {
+    error
+}
+
+#[cfg(windows)]
+fn detect_nvidia_driver() -> Option<String> {
+    let executable = [
+        Path::new(r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe"),
+        Path::new(r"C:\Windows\System32\nvidia-smi.exe"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())?;
+    let output = std::process::Command::new(executable)
+        .args(["--query-gpu=driver_version", "--format=csv,noheader,nounits"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let version = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|version| !version.is_empty())?;
+    Some(version.to_owned())
+}
+
+#[cfg(windows)]
+fn disk_free_bytes(path: &Path) -> Result<u64, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut available = 0_u64;
+    let mut total = 0_u64;
+    let mut free = 0_u64;
+    let result = unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut available,
+            &mut total,
+            &mut free,
+        )
+    };
+    if result == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(available)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stages_are_ordered_and_unknown_values_reject() {
+        assert_eq!(stage_index("welcome"), Some(0));
+        assert_eq!(stage_index("workspace"), Some(5));
+        assert!(validate_stage("not-a-stage").is_err());
+    }
+
+    #[test]
+    fn starter_model_never_claims_installation_without_catalog() {
+        let status = starter_model_status();
+        assert_eq!(status.status, "pending");
+        assert!(!status.installed);
+        assert!(status.model_id.is_none());
+    }
+
+    #[test]
+    fn byte_format_is_human_readable() {
+        assert_eq!(format_bytes(512), "512 B available");
+        assert!(format_bytes(1024 * 1024 * 1024).contains("GB available"));
+    }
+}

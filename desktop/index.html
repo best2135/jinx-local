@@ -1,71 +1,14 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#f4f2ec" />
     <title>Jinx — private AI on your PC</title>
-    <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <main class="shell" id="app">
-      <header class="brand-row">
-        <div class="brand-mark" aria-hidden="true">J</div>
-        <div>
-          <p class="eyebrow">Jinx desktop</p>
-          <p class="brand-name">Private AI on your PC</p>
-        </div>
-      </header>
-
-      <section class="hero" aria-labelledby="page-title">
-        <p class="eyebrow">Local-first workspace</p>
-        <h1 id="page-title">Your machine is the model server.</h1>
-        <p class="lede">
-          Jinx keeps chat, creation, and your history on hardware you control.
-          We are preparing the local runtime now.
-        </p>
-
-        <div class="status-panel" aria-live="polite" aria-atomic="true">
-          <div class="status-icon" id="status-icon" aria-hidden="true">…</div>
-          <div class="status-copy">
-            <p class="status-label" id="status-label">Starting local AI</p>
-            <p class="status-detail" id="status-detail">
-              Checking the managed runtime. This usually takes a few seconds.
-            </p>
-          </div>
-          <button class="button secondary hidden" id="retry" type="button">
-            Retry startup
-          </button>
-        </div>
-
-        <details class="logs hidden" id="logs">
-          <summary>Runtime details</summary>
-          <pre id="log-output" aria-label="Managed runtime log output"></pre>
-        </details>
-
-        <section class="compatibility hidden" id="compatibility" aria-labelledby="compatibility-title">
-          <div class="compatibility-heading">
-            <p class="eyebrow" id="compatibility-title">Local compatibility</p>
-            <p class="compatibility-summary" id="compatibility-summary"></p>
-          </div>
-          <div class="compatibility-grid">
-            <div>
-              <p class="mini-label">Components</p>
-              <ul class="status-list" id="component-list"></ul>
-            </div>
-            <div>
-              <p class="mini-label">Capabilities</p>
-              <ul class="status-list" id="capability-list"></ul>
-            </div>
-          </div>
-        </section>
-      </section>
-
-      <footer class="footer-row">
-        <span>Windows 11 · NVIDIA first</span>
-        <span>Inference stays local</span>
-      </footer>
-    </main>
-    <script src="./app.js"></script>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

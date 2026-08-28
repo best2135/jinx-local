@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "The default Jinx desktop capability set.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:default"]
 }

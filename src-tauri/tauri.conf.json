@@ -4,7 +4,10 @@
   "version": "0.1.0",
   "identifier": "app.jinx.local",
   "build": {
-    "frontendDist": "../desktop"
+    "beforeDevCommand": "npm run desktop:web:dev",
+    "beforeBuildCommand": "npm run desktop:web:build",
+    "devUrl": "http://127.0.0.1:5173",
+    "frontendDist": "../desktop/dist"
   },
   "app": {
     "withGlobalTauri": true,
@@ -21,7 +24,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:*"
+      "csp": "default-src 'self'; style-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:*",
+      "devCsp": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; connect-src ipc: http://ipc.localhost http://127.0.0.1:* ws://127.0.0.1:5173"
     }
   },
   "bundle": {
