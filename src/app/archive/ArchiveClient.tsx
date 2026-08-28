@@ -6,6 +6,7 @@ import { Download, Ellipsis, Images, Loader2, MessageSquareText, Pencil, RotateC
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useGeneration } from "@/components/GenerationProvider";
+import { useJinxClient } from "@/components/JinxClientProvider";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -18,17 +19,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { saveChatImageDraft } from "@/lib/chat-storage";
+import type { ArchiveOperationName } from "@/lib/jinx-client/port";
+import type { ArchiveGeneration } from "@/lib/jinx-client/types";
 
-interface GenerationInfo {
-  id: string;
-  kind: "image" | "video";
-  model: string;
-  prompt: string;
-  created_at: string;
-  job_id?: string | null;
-  parent_id?: string | null;
-  operation?: string | null;
-}
+type GenerationInfo = ArchiveGeneration;
 
 function formatDate(iso: string) {
   return new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -47,15 +41,6 @@ function operationLabel(g: GenerationInfo): string | null {
   return null;
 }
 
-type OperationName = "upscale_image" | "image_to_video";
-
-const OPERATION_STATUS_PATH: Record<OperationName, "image" | "video"> = {
-  upscale_image: "image",
-  image_to_video: "video",
-};
-
-const OPERATION_POLL_INTERVAL_MS = 2000;
-
 /** "Quick animate" is a one-click action with no model picker — pin it to the
  * fast Lightning I2V checkpoint rather than falling back to operations.py's
  * default (first installed image_to_video-capable model), which would
@@ -64,6 +49,7 @@ const QUICK_ANIMATE_MODEL = "wan22_i2v_lightning";
 
 export function ArchiveClient() {
   const router = useRouter();
+  const { archive } = useJinxClient();
   const video = useGeneration().video;
   const [generations, setGenerations] = useState<GenerationInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -78,49 +64,27 @@ export function ArchiveClient() {
 
   async function refreshGenerations() {
     try {
-      const res = await fetch("/api/archive");
-      const data = await res.json();
-      if (res.ok) setGenerations(data.generations ?? []);
+      setGenerations(await archive.list());
     } catch {
       // best-effort refresh — the operation itself already succeeded
     }
   }
 
   /**
-   * One-click cross-modal operation (see api/operations.py) — starts the
-   * job, then polls in place until it's done and refreshes the archive list
-   * so the new provenance-linked artifact appears. Unlike GenerationProvider's
-   * image/video polling, this doesn't survive navigation: if the user leaves
-   * the page mid-poll the job still finishes server-side, it just won't
-   * auto-refresh here — reloading /archive shows it once done.
+   * One-click cross-modal operation (see api/operations.py). The selected
+   * Jinx client owns transport and polling, while this workspace owns its
+   * pending state and refreshes when the operation completes.
    */
-  async function runOperation(name: OperationName, g: GenerationInfo) {
+  async function runOperation(name: ArchiveOperationName, g: GenerationInfo) {
     const key = `${g.id}:${name}`;
     setOperationPendingKey(key);
     setError(null);
     try {
-      const res = await fetch(`/api/operations/${name}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          inputArtifactId: g.id,
-          model: name === "image_to_video" ? QUICK_ANIMATE_MODEL : undefined,
-        }),
+      await archive.runOperation({
+        name,
+        inputArtifactId: g.id,
+        ...(name === "image_to_video" ? { model: QUICK_ANIMATE_MODEL } : {}),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "couldn't start that");
-
-      const statusPath = OPERATION_STATUS_PATH[name];
-      for (;;) {
-        await new Promise((resolve) => setTimeout(resolve, OPERATION_POLL_INTERVAL_MS));
-        const statusRes = await fetch(`/api/${statusPath}/status/${data.job_id}`);
-        const statusData = await statusRes.json();
-        if (!statusRes.ok) throw new Error(statusData.error ?? "couldn't check status");
-        if (statusData.status === "done") break;
-        if (statusData.status === "error" || statusData.status === "cancelled" || statusData.status === "interrupted") {
-          throw new Error(statusData.error ?? `${name} didn't finish (${statusData.status})`);
-        }
-      }
       await refreshGenerations();
     } catch (err) {
       setError(err instanceof Error ? err.message : "couldn't complete that operation");
@@ -133,9 +97,7 @@ export function ArchiveClient() {
     setAnimatingId(g.id);
     setError(null);
     try {
-      const res = await fetch(`/api/archive/${g.id}/file`);
-      if (!res.ok) throw new Error("couldn't load that image");
-      const blob = await res.blob();
+      const blob = await archive.readArtifact(g.id);
       const base64 = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onloadend = () => resolve(String(reader.result).split(",")[1] ?? "");
@@ -164,24 +126,19 @@ export function ArchiveClient() {
   useEffect(() => {
     (async () => {
       try {
-        const res = await fetch("/api/archive");
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error ?? "couldn't load your archive");
-        setGenerations(data.generations ?? []);
+        setGenerations(await archive.list());
       } catch (err) {
         setError(err instanceof Error ? err.message : "couldn't load your archive");
         setGenerations([]);
       }
     })();
-  }, []);
+  }, [archive]);
 
   async function deleteGeneration(id: string): Promise<boolean> {
     setDeletingId(id);
     setError(null);
     try {
-      const res = await fetch(`/api/archive/${id}`, { method: "DELETE" });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error ?? "couldn't delete that");
+      await archive.delete(id);
       setGenerations((prev) => (prev ? prev.filter((g) => g.id !== id) : prev));
       setActive((prev) => (prev?.id === id ? null : prev));
       return true;
@@ -203,9 +160,7 @@ export function ArchiveClient() {
     setDeletingAll(true);
     setError(null);
     try {
-      const res = await fetch("/api/archive", { method: "DELETE" });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error ?? "couldn't delete the archive");
+      await archive.clear();
       setGenerations([]);
       setActive(null);
       setDeleteAllOpen(false);

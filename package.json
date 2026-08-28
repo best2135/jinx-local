@@ -3,12 +3,16 @@
   "version": "0.1.0",
   "license": "Apache-2.0",
   "private": true,
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
   "scripts": {
     "dev": "next dev",
     "dev:all": "bash scripts/dev.sh",
     "build": "next build",
     "start": "next start",
     "lint": "eslint src --max-warnings=0",
+    "test:unit": "vitest run",
     "lint:python": "python -m ruff check api",
     "check:python": "python -m compileall -q api && npm run test:python",
     "test:python": "python -m unittest discover -s api/tests -v"
@@ -43,6 +47,7 @@
     "eslint": "^9",
     "eslint-config-next": "16.2.12",
     "tailwindcss": "^4",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "^4.1.11"
   }
 }

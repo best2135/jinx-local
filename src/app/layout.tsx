@@ -4,6 +4,7 @@ import { Geist, Geist_Mono, Instrument_Serif, Inter } from "next/font/google";
 import { AppChrome } from "@/components/AppChrome";
 import { ChatRailSlotProvider } from "@/components/ChatRailSlot";
 import { GenerationProvider } from "@/components/GenerationProvider";
+import { JinxClientProvider } from "@/components/JinxClientProvider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -84,11 +85,13 @@ export default function RootLayout({
           skip to content
         </a>
         <TooltipProvider>
-          <GenerationProvider>
-            <ChatRailSlotProvider>
-              <AppChrome>{children}</AppChrome>
-            </ChatRailSlotProvider>
-          </GenerationProvider>
+          <JinxClientProvider>
+            <GenerationProvider>
+              <ChatRailSlotProvider>
+                <AppChrome>{children}</AppChrome>
+              </ChatRailSlotProvider>
+            </GenerationProvider>
+          </JinxClientProvider>
         </TooltipProvider>
       </body>
     </html>
