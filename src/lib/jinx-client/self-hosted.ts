@@ -1,6 +1,14 @@
 import { JinxClientError } from "./errors";
 import type { ArchiveOperationName, JinxClient } from "./port";
-import type { ArchiveGeneration } from "./types";
+import {
+  DESKTOP_HANDSHAKE_CONTRACT_VERSION,
+  type ArchiveGeneration,
+  type DesktopCapabilityName,
+  type DesktopCapabilityStatus,
+  type DesktopComponentName,
+  type DesktopComponentStatus,
+  type DesktopHandshake,
+} from "./types";
 
 type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -21,6 +29,11 @@ interface JobStatusResponse {
   status: string;
   error?: string | null;
 }
+
+const DESKTOP_COMPONENTS: readonly DesktopComponentName[] = ["api", "ollama", "comfyui"];
+const DESKTOP_CAPABILITIES: readonly DesktopCapabilityName[] = ["chat", "image", "video"];
+const DESKTOP_COMPONENT_STATUSES: readonly DesktopComponentStatus[] = ["healthy", "degraded", "unavailable"];
+const DESKTOP_CAPABILITY_STATUSES: readonly DesktopCapabilityStatus[] = ["supported", "limited", "unavailable"];
 
 const OPERATION_STATUS_PATH: Record<ArchiveOperationName, "image" | "video"> = {
   upscale_image: "image",
@@ -55,11 +68,76 @@ export function createSelfHostedJinxClient({
 
   async function requestJson<T>(path: string, init?: RequestInit, fallback?: string): Promise<T> {
     const response = await request(path, init, fallback);
-    const payload = (await response.json()) as T;
-    return payload;
+    try {
+      return (await response.json()) as T;
+    } catch {
+      throw new JinxClientError(fallback ?? "local Jinx returned invalid JSON", response.status);
+    }
+  }
+
+  function parseDesktopHandshake(payload: unknown): DesktopHandshake {
+    if (!payload || typeof payload !== "object") {
+      throw new JinxClientError("invalid desktop handshake response", null);
+    }
+
+    const candidate = payload as Record<string, unknown>;
+    if (candidate.contract_version !== DESKTOP_HANDSHAKE_CONTRACT_VERSION) {
+      throw new JinxClientError(
+        `unsupported desktop handshake contract version: ${String(candidate.contract_version)}`,
+        null,
+      );
+    }
+    if (typeof candidate.api_version !== "string" || !candidate.api_version.trim()) {
+      throw new JinxClientError("invalid desktop handshake API version", null);
+    }
+    if (typeof candidate.runtime_manifest_version !== "string" || !candidate.runtime_manifest_version.trim()) {
+      throw new JinxClientError("invalid desktop handshake runtime manifest version", null);
+    }
+
+    const components = candidate.components;
+    if (!components || typeof components !== "object" || Array.isArray(components)) {
+      throw new JinxClientError("invalid desktop handshake component health", null);
+    }
+    for (const name of DESKTOP_COMPONENTS) {
+      const component = (components as Record<string, unknown>)[name];
+      if (
+        !component ||
+        typeof component !== "object" ||
+        Array.isArray(component) ||
+        !DESKTOP_COMPONENT_STATUSES.includes((component as { status?: unknown }).status as DesktopComponentStatus)
+      ) {
+        throw new JinxClientError(`invalid desktop handshake component status for ${name}`, null);
+      }
+    }
+
+    const capabilities = candidate.capabilities;
+    if (!capabilities || typeof capabilities !== "object" || Array.isArray(capabilities)) {
+      throw new JinxClientError("invalid desktop handshake capabilities", null);
+    }
+    for (const name of DESKTOP_CAPABILITIES) {
+      const capability = (capabilities as Record<string, unknown>)[name];
+      if (
+        !capability ||
+        typeof capability !== "object" ||
+        Array.isArray(capability) ||
+        !DESKTOP_CAPABILITY_STATUSES.includes((capability as { status?: unknown }).status as DesktopCapabilityStatus)
+      ) {
+        throw new JinxClientError(`invalid desktop handshake capability status for ${name}`, null);
+      }
+    }
+
+    return candidate as unknown as DesktopHandshake;
   }
 
   return {
+    async handshake() {
+      const payload = await requestJson<unknown>(
+        "/api/desktop/handshake",
+        undefined,
+        "couldn't read the local startup handshake",
+      );
+      return parseDesktopHandshake(payload);
+    },
     archive: {
       async clear() {
         await request("/api/archive", { method: "DELETE" }, "couldn't delete the archive");

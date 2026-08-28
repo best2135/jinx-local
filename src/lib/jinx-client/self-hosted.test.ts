@@ -3,6 +3,88 @@ import { describe, expect, it, vi } from "vitest";
 import { createSelfHostedJinxClient } from "./self-hosted";
 
 describe("self-hosted Jinx client", () => {
+  it("reads the versioned desktop startup handshake", async () => {
+    const handshake = {
+      contract_version: 1,
+      api_version: "0.1.0",
+      runtime_manifest_version: "self-hosted-v1",
+      components: {
+        api: { status: "healthy" },
+        ollama: { status: "healthy" },
+        comfyui: { status: "healthy" },
+      },
+      capabilities: {
+        chat: { status: "supported" },
+        image: { status: "supported" },
+        video: { status: "supported" },
+      },
+    };
+    const fetcher = vi.fn(async () => Response.json(handshake));
+    const client = createSelfHostedJinxClient({ fetcher });
+
+    await expect(client.handshake()).resolves.toEqual(handshake);
+    expect(fetcher).toHaveBeenCalledWith("/api/desktop/handshake", undefined);
+  });
+
+  it("normalizes a startup handshake transport failure", async () => {
+    const fetcher = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    const client = createSelfHostedJinxClient({ fetcher });
+
+    await expect(client.handshake()).rejects.toMatchObject({
+      name: "JinxClientError",
+      message: "Failed to fetch",
+      status: null,
+    });
+  });
+
+  it("fails closed when the startup handshake contract version is incompatible", async () => {
+    const fetcher = vi.fn(async () =>
+      Response.json({
+        contract_version: 2,
+        api_version: "0.1.0",
+        runtime_manifest_version: "self-hosted-v2",
+        components: {},
+        capabilities: {},
+      }),
+    );
+    const client = createSelfHostedJinxClient({ fetcher });
+
+    await expect(client.handshake()).rejects.toMatchObject({
+      name: "JinxClientError",
+      message: "unsupported desktop handshake contract version: 2",
+      status: null,
+    });
+  });
+
+  it("fails closed when a capability has an unknown status", async () => {
+    const fetcher = vi.fn(async () =>
+      Response.json({
+        contract_version: 1,
+        api_version: "0.1.0",
+        runtime_manifest_version: "self-hosted-v1",
+        components: {
+          api: { status: "healthy" },
+          ollama: { status: "healthy" },
+          comfyui: { status: "healthy" },
+        },
+        capabilities: {
+          chat: { status: "ready" },
+          image: { status: "supported" },
+          video: { status: "supported" },
+        },
+      }),
+    );
+    const client = createSelfHostedJinxClient({ fetcher });
+
+    await expect(client.handshake()).rejects.toMatchObject({
+      name: "JinxClientError",
+      message: "invalid desktop handshake capability status for chat",
+      status: null,
+    });
+  });
+
   it("lists archive generations through the owned Route Handler", async () => {
     const fetcher = vi.fn(async () =>
       Response.json({

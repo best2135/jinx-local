@@ -34,6 +34,7 @@ from api import (
     chat_store,
     code_assistant,
     db,
+    desktop_handshake,
     git_service,
     image_loras,
     image_models,
@@ -1566,6 +1567,13 @@ async def _handle_direct_video_chat(
 @app.get("/health")
 async def health():
     return {"ok": True, "models": list(MODEL_CHOICES)}
+
+
+@app.get("/desktop/handshake/v1", response_model=desktop_handshake.DesktopHandshakeResponse)
+async def desktop_handshake_route(x_internal_secret: str | None = Header(default=None)):
+    """Authenticated, versioned startup contract for desktop-capable clients."""
+    _require_internal_secret(x_internal_secret)
+    return await asyncio.to_thread(desktop_handshake.get_handshake)
 
 
 def _workspace_error(exc: workspace_fs.WorkspaceError) -> HTTPException:

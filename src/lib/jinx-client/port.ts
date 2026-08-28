@@ -1,4 +1,4 @@
-import type { ArchiveGeneration } from "./types";
+import type { ArchiveGeneration, DesktopHandshake } from "./types";
 
 export type ArchiveOperationName = "upscale_image" | "image_to_video";
 
@@ -17,5 +17,6 @@ export interface ArchivePort {
 }
 
 export interface JinxClient {
+  handshake(): Promise<DesktopHandshake>;
   archive: ArchivePort;
 }
