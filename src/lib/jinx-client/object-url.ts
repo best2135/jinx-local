@@ -1,8 +1,73 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import type { JinxClient } from "./port";
+
+export interface ObjectUrlRegistry {
+  create(blob: Blob): string;
+  revoke(url: string): void;
+  clear(): void;
+  readonly size: number;
+}
+
+/**
+ * Keep object URL ownership explicit. Every URL created by the registry is
+ * revoked at most once, which makes async blob reads safe when a workspace
+ * changes or unmounts before a response arrives.
+ */
+export function createObjectUrlRegistry(
+  createObjectUrl: (blob: Blob) => string = (blob) => URL.createObjectURL(blob),
+  revokeObjectUrl: (url: string) => void = (url) => URL.revokeObjectURL(url),
+): ObjectUrlRegistry {
+  const active = new Set<string>();
+  return {
+    create(blob) {
+      const url = createObjectUrl(blob);
+      active.add(url);
+      return url;
+    },
+    revoke(url) {
+      if (!active.delete(url)) return;
+      revokeObjectUrl(url);
+    },
+    clear() {
+      for (const url of active) revokeObjectUrl(url);
+      active.clear();
+    },
+    get size() {
+      return active.size;
+    },
+  };
+}
+
+export interface BlobDownloadDependencies {
+  createObjectUrl?: (blob: Blob) => string;
+  revokeObjectUrl?: (url: string) => void;
+  documentRef?: Pick<Document, "createElement">;
+  scheduleRevoke?: (callback: () => void) => void;
+}
+
+/** Trigger a browser download from a client-owned blob and promptly release its URL. */
+export function downloadBlob(blob: Blob, filename: string, dependencies: BlobDownloadDependencies = {}): void {
+  const documentRef = dependencies.documentRef ?? (typeof document === "undefined" ? null : document);
+  if (!documentRef) throw new Error("a document is required to download a blob");
+
+  const createObjectUrl = dependencies.createObjectUrl ?? ((value: Blob) => URL.createObjectURL(value));
+  const revokeObjectUrl = dependencies.revokeObjectUrl ?? ((url: string) => URL.revokeObjectURL(url));
+  const scheduleRevoke = dependencies.scheduleRevoke ?? ((callback: () => void) => window.setTimeout(callback, 0));
+  const objectUrl = createObjectUrl(blob);
+  try {
+    const link = documentRef.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    link.rel = "noopener";
+    link.click();
+    link.remove();
+  } finally {
+    scheduleRevoke(() => revokeObjectUrl(objectUrl));
+  }
+}
 
 /**
  * Resolve protected archive blobs into short-lived object URLs for media
@@ -26,7 +91,7 @@ export function useArchiveObjectUrls(
 
   useEffect(() => {
     let cancelled = false;
-    const created = new Map<string, string>();
+    const registry = createObjectUrlRegistry();
 
     if (!enabled || stableIds.length === 0) {
       return () => {
@@ -38,12 +103,11 @@ export function useArchiveObjectUrls(
       stableIds.map(async (id) => {
         try {
           const blob = await client.archive.readArtifact(id);
-          const objectUrl = URL.createObjectURL(blob);
+          const objectUrl = registry.create(blob);
           if (cancelled) {
-            URL.revokeObjectURL(objectUrl);
+            registry.revoke(objectUrl);
             return;
           }
-          created.set(id, objectUrl);
           setResolved((current) => ({
             key: requestKey,
             urls: current.key === requestKey ? { ...current.urls, [id]: objectUrl } : { [id]: objectUrl },
@@ -57,7 +121,7 @@ export function useArchiveObjectUrls(
 
     return () => {
       cancelled = true;
-      created.forEach((objectUrl) => URL.revokeObjectURL(objectUrl));
+      registry.clear();
     };
   }, [client, enabled, requestKey, stableIds]);
 
@@ -72,26 +136,23 @@ export function useCharacterAvatarObjectUrl(
 ): string | null {
   const requestKey = updatedAt ? `${characterId}\u0000${updatedAt}` : "";
   const [resolved, setResolved] = useState<{ key: string; url: string | null }>({ key: "", url: null });
-  const currentUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    const registry = createObjectUrlRegistry();
     if (!updatedAt) return () => {
       cancelled = true;
-      if (currentUrlRef.current) URL.revokeObjectURL(currentUrlRef.current);
-      currentUrlRef.current = null;
+      registry.clear();
     };
 
     void client.chat
       .readCharacterAvatar(characterId, updatedAt)
       .then((blob) => {
-        const objectUrl = URL.createObjectURL(blob);
+        const objectUrl = registry.create(blob);
         if (cancelled) {
-          URL.revokeObjectURL(objectUrl);
+          registry.revoke(objectUrl);
           return;
         }
-        if (currentUrlRef.current) URL.revokeObjectURL(currentUrlRef.current);
-        currentUrlRef.current = objectUrl;
         setResolved({ key: requestKey, url: objectUrl });
       })
       .catch(() => {
@@ -100,8 +161,7 @@ export function useCharacterAvatarObjectUrl(
 
     return () => {
       cancelled = true;
-      if (currentUrlRef.current) URL.revokeObjectURL(currentUrlRef.current);
-      currentUrlRef.current = null;
+      registry.clear();
     };
   }, [characterId, client, requestKey, updatedAt]);
 

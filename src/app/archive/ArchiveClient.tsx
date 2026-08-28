@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Download, Ellipsis, Images, Loader2, MessageSquareText, Pencil, RotateCcw, ScanLine, Trash2, Video, WandSparkles, X } from "lucide-react";
 
@@ -19,10 +18,20 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { saveChatImageDraft } from "@/lib/chat-storage";
+import { downloadBlob, useArchiveObjectUrls } from "@/lib/jinx-client/object-url";
 import type { ArchiveOperationName } from "@/lib/jinx-client/port";
 import type { ArchiveGeneration } from "@/lib/jinx-client/types";
 
 type GenerationInfo = ArchiveGeneration;
+
+export interface ArchiveClientProps {
+  /** Navigation is injected so the workspace can run outside Next.js. */
+  onNavigate?: (path: "/chat" | "/video") => void;
+}
+
+function defaultNavigate(path: "/chat" | "/video") {
+  if (typeof window !== "undefined") window.location.assign(path);
+}
 
 function formatDate(iso: string) {
   return new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -47,9 +56,9 @@ function operationLabel(g: GenerationInfo): string | null {
  * otherwise resolve to the slower plain wan22_i2v. */
 const QUICK_ANIMATE_MODEL = "wan22_i2v_lightning";
 
-export function ArchiveClient() {
-  const router = useRouter();
-  const { archive } = useJinxClient();
+export function ArchiveClient({ onNavigate = defaultNavigate }: ArchiveClientProps = {}) {
+  const client = useJinxClient();
+  const { archive } = client;
   const video = useGeneration().video;
   const [generations, setGenerations] = useState<GenerationInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -61,6 +70,12 @@ export function ArchiveClient() {
   const [deletingAll, setDeletingAll] = useState(false);
   const [animatingId, setAnimatingId] = useState<string | null>(null);
   const [operationPendingKey, setOperationPendingKey] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const archiveObjectUrls = useArchiveObjectUrls(
+    client,
+    generations?.map((generation) => generation.id) ?? [],
+    generations !== null,
+  );
 
   async function refreshGenerations() {
     try {
@@ -106,11 +121,24 @@ export function ArchiveClient() {
       });
       video.setSourceImage(base64);
       video.setPrompt(g.prompt);
-      router.push("/video");
+      onNavigate("/video");
     } catch (err) {
       setError(err instanceof Error ? err.message : "couldn't animate that image");
     } finally {
       setAnimatingId(null);
+    }
+  }
+
+  async function downloadGeneration(g: GenerationInfo) {
+    setDownloadingId(g.id);
+    setError(null);
+    try {
+      const blob = await archive.readArtifact(g.id);
+      downloadBlob(blob, downloadName(g));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "couldn't download that");
+    } finally {
+      setDownloadingId(null);
     }
   }
 
@@ -120,7 +148,7 @@ export function ArchiveClient() {
       mode,
       ...(mode === "image_edit" ? { generationId: g.id } : {}),
     });
-    router.push("/chat");
+    onNavigate("/chat");
   }
 
   useEffect(() => {
@@ -251,26 +279,32 @@ export function ArchiveClient() {
                 className="flex flex-1 flex-col overflow-hidden text-left"
               >
                 <div className="relative aspect-square w-full overflow-hidden bg-muted">
-                  {g.kind === "image" ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={`/api/archive/${g.id}/file`}
-                      alt={g.prompt}
-                      width={512}
-                      height={512}
-                      loading="lazy"
-                      decoding="async"
-                      className="h-full w-full object-cover"
-                    />
+                  {archiveObjectUrls[g.id] ? (
+                    g.kind === "image" ? (
+                      // eslint-disable-next-line @next/next/no-img-element -- client-owned archive object URL
+                      <img
+                        src={archiveObjectUrls[g.id]}
+                        alt={g.prompt}
+                        width={512}
+                        height={512}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <video
+                        src={archiveObjectUrls[g.id]}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        aria-label={`Video preview: ${g.prompt}`}
+                        className="h-full w-full object-cover"
+                      />
+                    )
                   ) : (
-                    <video
-                      src={`/api/archive/${g.id}/file`}
-                      muted
-                      playsInline
-                      preload="metadata"
-                      aria-label={`Video preview: ${g.prompt}`}
-                      className="h-full w-full object-cover"
-                    />
+                    <div className="grid h-full place-items-center" role="status" aria-label="Loading preview">
+                      <Loader2 className="size-5 animate-spin text-muted-foreground" />
+                    </div>
                   )}
                   {operationLabel(g) && (
                     <span className="absolute bottom-2 left-2 rounded-full bg-foreground/80 px-2 py-0.5 font-mono text-xs text-background">
@@ -285,15 +319,18 @@ export function ArchiveClient() {
                   </span>
                 </div>
               </button>
-              <a
-                href={`/api/archive/${g.id}/file`}
-                download={downloadName(g)}
-                onClick={(e) => e.stopPropagation()}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void downloadGeneration(g);
+                }}
+                disabled={downloadingId === g.id}
                 aria-label={`download ${g.prompt}`}
-                className="absolute top-2 left-2 grid h-9 w-9 place-items-center rounded-full bg-foreground/80 text-background opacity-90 transition-opacity hover:opacity-100"
+                className="absolute top-2 left-2 grid h-9 w-9 place-items-center rounded-full bg-foreground/80 text-background opacity-90 transition-opacity hover:opacity-100 disabled:opacity-50"
               >
-                <Download className="size-[15px]" />
-              </a>
+                {downloadingId === g.id ? <Loader2 className="size-[15px] animate-spin" /> : <Download className="size-[15px]" />}
+              </button>
               <button
                 type="button"
                 onClick={(e) => {
@@ -334,11 +371,15 @@ export function ArchiveClient() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 px-5 pt-3 pb-3.5">
-                  <Button asChild variant="outline" size="sm">
-                    <a href={`/api/archive/${active.id}/file`} download={downloadName(active)}>
-                      <Download />
-                      Download
-                    </a>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void downloadGeneration(active)}
+                    disabled={downloadingId === active.id}
+                  >
+                    {downloadingId === active.id ? <Loader2 className="animate-spin" /> : <Download />}
+                    {downloadingId === active.id ? "Downloading…" : "Download"}
                   </Button>
                   {active.kind === "image" ? (
                     <>
@@ -428,22 +469,28 @@ export function ArchiveClient() {
                 </div>
               </div>
               <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto overscroll-contain bg-muted p-4">
-                {active.kind === "image" ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={`/api/archive/${active.id}/file`}
-                    alt={active.prompt}
-                    width={1024}
-                    height={1024}
-                    className="max-h-[60vh] w-full rounded-md object-contain"
-                  />
+                {archiveObjectUrls[active.id] ? (
+                  active.kind === "image" ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- client-owned archive object URL
+                    <img
+                      src={archiveObjectUrls[active.id]}
+                      alt={active.prompt}
+                      width={1024}
+                      height={1024}
+                      className="max-h-[60vh] w-full rounded-md object-contain"
+                    />
+                  ) : (
+                    <video
+                      src={archiveObjectUrls[active.id]}
+                      controls
+                      aria-label={`Generated video: ${active.prompt}`}
+                      className="max-h-[60vh] w-full rounded-md"
+                    />
+                  )
                 ) : (
-                  <video
-                    src={`/api/archive/${active.id}/file`}
-                    controls
-                    aria-label={`Generated video: ${active.prompt}`}
-                    className="max-h-[60vh] w-full rounded-md"
-                  />
+                  <div className="grid min-h-40 place-items-center" role="status" aria-label="Loading preview">
+                    <Loader2 className="size-6 animate-spin text-muted-foreground" />
+                  </div>
                 )}
               </div>
               <div className="flex flex-col gap-1 px-5 py-3.5">

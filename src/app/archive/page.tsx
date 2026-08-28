@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
 
-import { ArchiveClient } from "./ArchiveClient";
+import { ArchiveRouteClient } from "./ArchiveRouteClient";
 
 export const metadata: Metadata = {
   title: "Archive - Jinx AI",
 };
 
 export default function ArchivePage() {
-  return <ArchiveClient />;
+  return <ArchiveRouteClient />;
 }
