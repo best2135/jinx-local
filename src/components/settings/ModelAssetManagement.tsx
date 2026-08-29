@@ -1,7 +1,7 @@
 "use client";
 
-import { FolderOpen, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { FolderOpen, RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useJinxClient } from "@/components/JinxClientProvider";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type {
   JinxModelAsset,
   JinxModelAssetKind,
+  JinxModelAssetMoveStatus,
   JinxModelAssetRemovalPreview,
 } from "@/lib/jinx-client/types";
 import { cn } from "@/lib/utils";
@@ -34,8 +35,8 @@ function formatSize(bytes: number) {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
-function kindLabel(kind: JinxModelAssetKind) {
-  return kind === "lora" ? "LoRA" : kind === "image" ? "Image" : "Video";
+function kindLabel(kind: JinxModelAssetKind | "chat") {
+  return kind === "chat" ? "Chat" : kind === "lora" ? "LoRA" : kind === "image" ? "Image" : "Video";
 }
 
 /**
@@ -53,6 +54,9 @@ export function ModelAssetManagement() {
   const [preview, setPreview] = useState<JinxModelAssetRemovalPreview | null>(null);
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [moveJobId, setMoveJobId] = useState<string | null>(null);
+  const [moveStatus, setMoveStatus] = useState<JinxModelAssetMoveStatus | null>(null);
+  const [moveAction, setMoveAction] = useState<"cancel" | "resume" | "rollback" | null>(null);
+  const movePollInFlight = useRef(false);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -80,23 +84,53 @@ export function ModelAssetManagement() {
   }, [reload]);
 
   useEffect(() => {
+    let cancelled = false;
+    // A move is represented by a durable queue job, so a restart can restore
+    // the controls from the queue even though React state was discarded.
+    void client.downloads.list().then((queue) => {
+      if (cancelled) return;
+      const moveJob = queue.jobs
+        .filter((job) => job.kind === "model_asset_move")
+        .sort((left, right) => right.updated_at.localeCompare(left.updated_at))[0];
+      if (moveJob) setMoveJobId(moveJob.id);
+    }).catch(() => {
+      // The asset inventory remains useful when the queue is temporarily
+      // unavailable; the next explicit move will establish a fresh job.
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
+
+  useEffect(() => {
     if (!moveJobId) return;
-    const timer = window.setInterval(() => {
-      void client.modelAssets.getMoveStatus(moveJobId).then((status) => {
+    let stopped = false;
+    const poll = async () => {
+      if (stopped || movePollInFlight.current) return;
+      movePollInFlight.current = true;
+      try {
+        const status = await client.modelAssets.getMoveStatus(moveJobId);
+        if (stopped) return;
+        setMoveStatus(status);
+        if (status.move.asset_id) setSelectedId(status.move.asset_id);
         if (status.status === "done") {
           setMessage("Model folder moved. The original files remain available for rollback.");
-          setMoveJobId(null);
           void reload();
-        } else if (["error", "cancelled", "interrupted"].includes(status.status)) {
-          setError(status.error ?? `Model move ${status.status}`);
-          setMoveJobId(null);
+        } else if (["error", "cancelled", "interrupted"].includes(status.status) && status.error) {
+          setError(status.error);
         }
-      }).catch((cause) => {
-        setError(cause instanceof Error ? cause.message : "couldn't check model move");
-        setMoveJobId(null);
-      });
-    }, 1000);
-    return () => window.clearInterval(timer);
+      } catch (cause) {
+        if (!stopped) setError(cause instanceof Error ? cause.message : "couldn't check model move");
+      } finally {
+        movePollInFlight.current = false;
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 1000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
   }, [client, moveJobId, reload]);
 
   async function importFolder() {
@@ -185,6 +219,7 @@ export function ModelAssetManagement() {
     try {
       const result = await client.modelAssets.move(selectedId, targetRoot.trim());
       setMoveJobId(result.job_id);
+      setMoveStatus(null);
       setMessage("Copying and verifying model files before switching the inventory…");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "couldn't move that model asset");
@@ -192,6 +227,61 @@ export function ModelAssetManagement() {
       setPending(false);
     }
   }
+
+  async function cancelMove() {
+    if (!moveJobId) return;
+    setMoveAction("cancel");
+    setError(null);
+    try {
+      await client.modelAssets.cancelMove(moveJobId);
+      setMessage("Move cancellation requested. Any verified partial files will be cleaned up.");
+      await client.modelAssets.getMoveStatus(moveJobId).then(setMoveStatus);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't cancel model move");
+    } finally {
+      setMoveAction(null);
+    }
+  }
+
+  async function resumeMove() {
+    if (!moveJobId) return;
+    setMoveAction("resume");
+    setError(null);
+    try {
+      await client.modelAssets.resumeMove(moveJobId);
+      setMessage("Model move resumed. Jinx will verify each file before switching folders.");
+      await client.modelAssets.getMoveStatus(moveJobId).then(setMoveStatus);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't resume model move");
+    } finally {
+      setMoveAction(null);
+    }
+  }
+
+  async function rollbackMove() {
+    setMoveAction("rollback");
+    setError(null);
+    try {
+      await client.modelAssets.rollbackMove();
+      setMoveJobId(null);
+      setMoveStatus(null);
+      setMessage("Model move rolled back. The original folder remains the active location.");
+      await reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't roll back model move");
+    } finally {
+      setMoveAction(null);
+    }
+  }
+
+  const moveIsActive = moveStatus !== null && ["queued", "running"].includes(moveStatus.status);
+  const moveCanResume = moveStatus !== null && ["paused", "interrupted", "error", "cancelled"].includes(moveStatus.status);
+  const moveCanRollback = moveStatus !== null && ["done", "paused", "interrupted", "error", "cancelled"].includes(moveStatus.status);
+  const moveProgress = moveStatus?.progress == null
+    ? moveStatus && moveStatus.bytes_total && moveStatus.bytes_total > 0
+      ? moveStatus.bytes_done / moveStatus.bytes_total
+      : 0
+    : Math.max(0, Math.min(1, moveStatus.progress));
 
   return (
     <section aria-labelledby="model-asset-management-heading" className="flex flex-col gap-4">
@@ -240,7 +330,7 @@ export function ModelAssetManagement() {
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-semibold">{asset.label}</span>
-                    <Badge variant="outline" className="font-mono text-[10px]">{kindLabel(asset.kind === "chat" ? "image" : asset.kind)}</Badge>
+                    <Badge variant="outline" className="font-mono text-[10px]">{kindLabel(asset.kind)}</Badge>
                     <Badge variant={asset.verified ? "secondary" : "outline"} className="font-mono text-[10px]">{asset.verified ? "verified" : asset.missing_files.length ? "missing files" : "imported"}</Badge>
                   </div>
                   <p className="mt-1 break-all font-mono text-[11px] text-muted-foreground">{asset.key} · {formatSize(asset.size_bytes)} · {asset.ownership}</p>
@@ -260,6 +350,34 @@ export function ModelAssetManagement() {
                       <Button type="button" variant="outline" onClick={() => void move()} disabled={pending || Boolean(moveJobId) || !targetRoot.trim()}>{moveJobId ? "Moving…" : "Move"}</Button>
                     </div>
                     <p className="text-xs text-muted-foreground">The journal supports restart recovery and rollback. Original files stay untouched.</p>
+                    {moveStatus && moveJobId && (
+                      <div className="space-y-2 rounded-lg border bg-muted/30 p-3" role="status" aria-live="polite">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-medium">Move {moveStatus.status}</span>
+                          <span className="font-mono text-muted-foreground">
+                            {Math.round(moveProgress * 100)}% · {moveStatus.move.files_done}/{moveStatus.move.files_total || "?"} files
+                          </span>
+                        </div>
+                        <div
+                          className="h-1.5 overflow-hidden rounded-full bg-muted"
+                          role="progressbar"
+                          aria-label={`Moving ${asset.label}`}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(moveProgress * 100)}
+                        >
+                          <span className="block h-full rounded-full bg-primary transition-[width]" style={{ width: `${moveProgress * 100}%` }} />
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {moveStatus.status_text ?? (moveIsActive ? "Verifying model files…" : moveStatus.status === "done" ? "Original files retained for rollback." : "This move can be resumed or rolled back.")}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {moveCanResume && <Button type="button" variant="outline" size="sm" onClick={() => void resumeMove()} disabled={moveAction !== null}><RefreshCw className="size-3.5" aria-hidden="true" /> {moveAction === "resume" ? "Resuming…" : "Resume"}</Button>}
+                          {moveIsActive && <Button type="button" variant="ghost" size="sm" onClick={() => void cancelMove()} disabled={moveAction !== null}><X className="size-3.5" aria-hidden="true" /> Cancel</Button>}
+                          {moveCanRollback && <Button type="button" variant="ghost" size="sm" onClick={() => void rollbackMove()} disabled={moveAction !== null}><RotateCcw className="size-3.5" aria-hidden="true" /> {moveAction === "rollback" ? "Rolling back…" : "Rollback"}</Button>}
+                        </div>
+                      </div>
+                    )}
                   </div>
                   {preview && preview.asset.id === asset.id && (
                     <div className="space-y-3 rounded-lg border bg-background p-3">

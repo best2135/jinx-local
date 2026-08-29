@@ -661,6 +661,10 @@ export function SettingsClient({
       onNavigate("/diagnostics");
       return;
     }
+    if (section === "models" && embedded) {
+      onNavigate("/models");
+      return;
+    }
     setActiveSection(section);
     const url = new URL(window.location.href);
     url.searchParams.set("section", section);

@@ -2,7 +2,7 @@ import type { ModelCatalogEntry } from "../../src/lib/jinx-client/types";
 import type { JinxModelInfo } from "../../src/lib/jinx-client/types";
 
 export type DesktopSettingsSection = "general" | "characters" | "internet" | "models" | "devices" | "system";
-export type DesktopWorkspace = "chat" | "studio" | "archive" | "backup" | "downloads" | "settings" | "diagnostics";
+export type DesktopWorkspace = "chat" | "studio" | "archive" | "models" | "backup" | "downloads" | "settings" | "diagnostics";
 
 export function catalogEntryToModel(entry: ModelCatalogEntry): JinxModelInfo {
   const catalogLicense = entry.license?.identifier ?? null;
@@ -32,11 +32,13 @@ export function parseNavigation(path: string): { view: DesktopWorkspace; section
   const url = new URL(path, "http://jinx.desktop");
   if (url.pathname === "/image" || url.pathname === "/studio") return { view: "studio" };
   if (url.pathname === "/archive") return { view: "archive" };
+  if (url.pathname === "/models" || url.pathname === "/model-library") return { view: "models" };
   if (url.pathname === "/backup") return { view: "backup" };
   if (url.pathname === "/downloads") return { view: "downloads" };
   if (url.pathname === "/diagnostics") return { view: "diagnostics" };
   if (url.pathname === "/settings") {
     const raw = url.searchParams.get("section");
+    if (raw === "models") return { view: "models" };
     const allowed: DesktopSettingsSection[] = ["general", "characters", "internet", "models", "devices", "system"];
     return { view: "settings", section: allowed.includes(raw as DesktopSettingsSection) ? (raw as DesktopSettingsSection) : "general" };
   }

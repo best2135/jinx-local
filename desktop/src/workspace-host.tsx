@@ -20,6 +20,7 @@ import { ChatWorkspace } from "@/components/workspaces/ChatWorkspace";
 import { DownloadsProvider, DownloadsWorkspace, useDownloadsQueue, type DownloadsActivity } from "@/components/workspaces/DownloadsWorkspace";
 import { ImageWorkspace } from "@/components/workspaces/ImageWorkspace";
 import { SettingsWorkspace } from "@/components/workspaces/SettingsWorkspace";
+import { ModelLibraryWorkspace } from "@/components/settings/ModelLibrary";
 import { Button } from "@/components/ui/button";
 import { Logomark } from "@/components/Logomark";
 import { UpdateSurface } from "./update";
@@ -55,6 +56,8 @@ interface WorkspaceBootstrap {
   imageModels: JinxModelInfo[];
   imageModelsAvailable: boolean;
   imageLoras: JinxImageLoraInfo[];
+  catalogImageModels: JinxModelInfo[];
+  catalogVideoModels: JinxModelInfo[];
   characters: JinxCharacterInfo[];
   charactersAvailable: boolean;
   catalog: ModelCatalogSnapshot | null;
@@ -78,9 +81,10 @@ const NAV_ITEMS: Array<{ id: DesktopWorkspace; label: string; description: strin
   { id: "chat", label: "Chat", description: "Talk to your local model", Icon: MessageSquare },
   { id: "studio", label: "Image Studio", description: "Create a new image", Icon: ImageIcon },
   { id: "archive", label: "Archive", description: "Browse generated work", Icon: Archive },
+  { id: "models", label: "Model Library", description: "Install and organize models", Icon: Library },
   { id: "backup", label: "Data & Backups", description: "Export or import authored state", Icon: ArchiveRestore },
   { id: "downloads", label: "Downloads", description: "Runtime and model transfers", Icon: Download },
-  { id: "settings", label: "Settings", description: "Preferences and local destinations", Icon: Library },
+  { id: "settings", label: "Settings", description: "Durable preferences", Icon: Settings },
   { id: "diagnostics", label: "Diagnostics", description: "Runtime health and repair", Icon: Activity },
 ];
 
@@ -119,9 +123,15 @@ async function loadWorkspaceBootstrap(client: JinxClient): Promise<WorkspaceBoot
   const charactersAvailable = charactersResult.status === "fulfilled";
   const characters = charactersAvailable ? charactersResult.value.characters : [];
   const catalog = catalogResult.status === "fulfilled" ? catalogResult.value : null;
-  const catalogModels = catalog?.entries
-    .filter((entry) => entry.kind === "chat" || entry.kind === "image")
-    .map(catalogEntryToModel) ?? [];
+  const catalogModels = catalog?.status === "verified"
+    ? catalog.entries.filter((entry) => entry.kind === "chat" || entry.kind === "image").map(catalogEntryToModel)
+    : [];
+  const catalogImageModels = catalog?.status === "verified"
+    ? catalog.entries.filter((entry) => entry.kind === "image").map(catalogEntryToModel)
+    : [];
+  const catalogVideoModels = catalog?.status === "verified"
+    ? catalog.entries.filter((entry) => entry.kind === "video").map(catalogEntryToModel)
+    : [];
   const catalogChatModels = catalogModels.filter((model) => model.capabilities.includes("chat") || model.type === "chat");
   const chatModels = catalogChatModels.length
     ? catalogChatModels
@@ -136,6 +146,8 @@ async function loadWorkspaceBootstrap(client: JinxClient): Promise<WorkspaceBoot
     imageModels,
     imageModelsAvailable,
     imageLoras,
+    catalogImageModels,
+    catalogVideoModels,
     characters,
     charactersAvailable,
     catalog,
@@ -272,6 +284,20 @@ function DesktopWorkspaceContent({
     return <><DiagnosticsWorkspace /><div className="mx-auto w-full max-w-[1080px] px-4 pb-8 sm:px-6 lg:px-8"><UpdateSurface /></div></>;
   }
   if (view === "downloads") return <DownloadsWorkspace />;
+  if (view === "models") {
+    const signedCatalog = bootstrap.catalog?.status === "verified";
+    return <ModelLibraryWorkspace
+      initialSettings={bootstrap.settings}
+      settingsAvailable={bootstrap.settingsAvailable}
+      installedChatModels={signedCatalog ? bootstrap.chatModels.filter((model) => model.installed) : []}
+      imageModels={signedCatalog ? bootstrap.catalogImageModels.filter((model) => model.installed) : []}
+      imageModelsAvailable={signedCatalog}
+      imageLoras={bootstrap.imageLoras}
+      videoModels={signedCatalog && handshake.capabilities.video.status === "supported" ? bootstrap.catalogVideoModels.filter((model) => model.installed) : []}
+      videoModelsAvailable={signedCatalog && handshake.capabilities.video.status === "supported"}
+      onNavigate={onNavigate}
+    />;
+  }
   if (view === "backup") return <BackupWorkspace onDownload={nativeDialogs?.saveBackup} onPickFile={nativeDialogs?.pickBackup} />;
   if (view === "archive") return <ArchiveWorkspace onNavigate={(path) => onNavigate(path)} supportsVideo={false} />;
   if (view === "studio") {
@@ -303,8 +329,12 @@ export function DesktopWorkspaceHost({ client, handshake, runtimeState, runtimeD
 
   useEffect(() => {
     let cancelled = false;
-    setBootstrap(null);
-    setBootstrapError(null);
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setBootstrap(null);
+        setBootstrapError(null);
+      }
+    });
     void loadWorkspaceBootstrap(client).then((next) => {
       if (!cancelled) setBootstrap(next);
     }).catch((cause) => {

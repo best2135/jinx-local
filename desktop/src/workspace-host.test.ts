@@ -43,7 +43,8 @@ describe("desktop workspace host", () => {
     expect(parseNavigation("/chat")).toEqual({ view: "chat" });
     expect(parseNavigation("/image")).toEqual({ view: "studio" });
     expect(parseNavigation("/backup")).toEqual({ view: "backup" });
-    expect(parseNavigation("/settings?section=models")).toEqual({ view: "settings", section: "models" });
+    expect(parseNavigation("/models")).toEqual({ view: "models" });
+    expect(parseNavigation("/settings?section=models")).toEqual({ view: "models" });
     expect(parseNavigation("/code")).toEqual({ view: "chat" });
   });
 });

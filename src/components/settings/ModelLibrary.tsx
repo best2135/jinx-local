@@ -22,6 +22,7 @@ import { useJinxClient } from "@/components/JinxClientProvider";
 import { useGeneration } from "@/components/GenerationProvider";
 import { InstalledModelPicker } from "@/components/InstalledModelPicker";
 import { ModelAssetManagement } from "@/components/settings/ModelAssetManagement";
+import { LoraLibrarySettings } from "@/app/settings/LoraLibrarySettings";
 import { ProgressBar } from "@/components/ProgressBar";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
@@ -30,7 +31,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { ModelInfo, ModelKind } from "@/lib/api";
-import type { JinxCredentialMetadata, ModelCatalogEntry, ModelCatalogEntryAction, ModelCatalogSnapshot } from "@/lib/jinx-client/types";
+import type { JinxCredentialMetadata, JinxImageLoraInfo, JinxSettings, JinxSettingsUpdate, ModelCatalogEntry, ModelCatalogEntryAction, ModelCatalogSnapshot } from "@/lib/jinx-client/types";
 import { cn } from "@/lib/utils";
 
 const CHAT_MODEL_SUGGESTIONS = [
@@ -70,6 +71,8 @@ interface ModelLibraryProps {
   downloadKey: string | null;
   /** Host-owned navigation for the desktop static build. */
   onNavigate?: (path: string) => void;
+  /** Desktop installs are gated by the signed catalog; legacy registry pulls stay self-hosted-only. */
+  isDesktop?: boolean;
 }
 
 interface LibraryItem {
@@ -445,6 +448,7 @@ function ModelCatalogSection({ hfTokenSaved }: { hfTokenSaved: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [acceptingKey, setAcceptingKey] = useState<string | null>(null);
   const [download, setDownload] = useState<CatalogDownloadState | null>(null);
+  const pollInFlight = useRef(false);
 
   const loadCatalog = useCallback(async (refresh = false) => {
     if (refresh) setRefreshing(true);
@@ -467,15 +471,20 @@ function ModelCatalogSection({ hfTokenSaved }: { hfTokenSaved: boolean }) {
 
   useEffect(() => {
     if (!download || ["done", "error", "cancelled", "interrupted"].includes(download.status)) return;
+    const jobId = download.jobId;
     let stopped = false;
     async function poll() {
+      if (stopped || pollInFlight.current || !jobId) return;
+      pollInFlight.current = true;
       try {
-        const status = await client.modelCatalog.getDownloadStatus(download!.jobId);
+        const status = await client.modelCatalog.getDownloadStatus(jobId);
         if (stopped) return;
         setDownload((current) => current ? { ...current, ...status } : current);
         if (status.status === "done") await loadCatalog(true);
       } catch (cause) {
         if (!stopped) setDownload((current) => current ? { ...current, status: "error", error: cause instanceof Error ? cause.message : "couldn't check download status" } : current);
+      } finally {
+        pollInFlight.current = false;
       }
     }
     const id = window.setInterval(() => void poll(), 2000);
@@ -593,6 +602,7 @@ function SettingsModelSelector({
   available,
   disabled,
   onNavigate,
+  isDesktop,
 }: {
   kind: "image" | "video";
   models: ModelInfo[];
@@ -601,7 +611,43 @@ function SettingsModelSelector({
   available: boolean;
   disabled: boolean;
   onNavigate?: (path: string) => void;
+  isDesktop?: boolean;
 }) {
+  if (isDesktop && models.length === 0) {
+    return (
+      <div className="min-w-0 rounded-lg border border-dashed px-4 py-3">
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-sm font-medium">Default {kind} model</p>
+          <Badge variant="outline" className="font-mono text-[10px]">{available ? "Not installed" : "Unavailable"}</Badge>
+        </div>
+        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+          {available
+            ? `No signed ${kind} models are installed yet. Open Model Library to install one.`
+            : kind === "video"
+              ? "Video is not enabled for this desktop release or the current computer."
+              : `The local ${kind} model service is unavailable.`}
+        </p>
+        {onNavigate && available && (
+          <Button type="button" variant="link" size="sm" className="mt-2 h-auto px-0" onClick={() => onNavigate("/models")}>
+            Open Model Library
+          </Button>
+        )}
+      </div>
+    );
+  }
+  if (!available && models.length === 0) {
+    return (
+      <div className="min-w-0 rounded-lg border border-dashed px-4 py-3">
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-sm font-medium">Default {kind} model</p>
+          <Badge variant="outline" className="font-mono text-[10px]">Unavailable</Badge>
+        </div>
+        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+          {kind === "video" ? "Video is not enabled for this desktop release or the current computer." : `The local ${kind} model service is unavailable.`}
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="min-w-0">
       <div className="mb-2 flex items-center justify-between gap-3">
@@ -623,7 +669,7 @@ function SettingsModelSelector({
         emptyMessage={`No ${kind} models are installed yet. Download one below.`}
         disabled={disabled}
         menuPlacement="below"
-        onManage={onNavigate ? () => onNavigate("/settings?section=models") : undefined}
+        onManage={onNavigate ? () => onNavigate(isDesktop ? "/models" : "/settings?section=models") : undefined}
       />
     </div>
   );
@@ -959,6 +1005,7 @@ export function ModelLibrary({
   downloadKind,
   downloadKey,
   onNavigate,
+  isDesktop = false,
 }: ModelLibraryProps) {
   const { models } = useGeneration();
   const client = useJinxClient();
@@ -1013,7 +1060,7 @@ export function ModelLibrary({
       <ModelCatalogSection hfTokenSaved={hfTokenSaved} />
       <ModelAssetManagement />
 
-      <section aria-labelledby="model-library-heading" className="flex flex-col gap-5">
+      {!isDesktop && <section aria-labelledby="model-library-heading" className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -1131,7 +1178,7 @@ export function ModelLibrary({
             </div>
           </div>
         </div>
-      </section>
+      </section>}
 
       <section aria-labelledby="model-defaults-heading" className="flex flex-col gap-4">
         <div>
@@ -1153,10 +1200,10 @@ export function ModelLibrary({
                   onSelectionChange={onChatModelChange}
                   helperText="This model is used when you start a new conversation."
                   loadError={null}
-                  emptyMessage="No chat models are installed yet. Add one below."
+                  emptyMessage={isDesktop ? "No signed chat models are installed yet. Open Model Library to install one." : "No chat models are installed yet. Add one below."}
                   disabled={!settingsAvailable}
                   menuPlacement="below"
-                  onManage={onNavigate ? () => onNavigate("/settings?section=models") : undefined}
+                  onManage={onNavigate ? () => onNavigate(isDesktop ? "/models" : "/settings?section=models") : undefined}
                 />
                 <Badge variant="secondary" className="font-mono text-xs">
                   {installedChatModels.some((model) => model.key === chatModel) || (models.kind === "chat" && models.status === "done")
@@ -1171,7 +1218,7 @@ export function ModelLibrary({
                   Default after save: <span className="font-medium text-foreground" title={chatModel}>{shortChatModelLabel(chatModel) || "none"}</span>
                 </p>
               )}
-              <ChatModelInstall chatModel={chatModel} onChatModelChange={onChatModelChange} disabled={!settingsAvailable} />
+              {!isDesktop && <ChatModelInstall chatModel={chatModel} onChatModelChange={onChatModelChange} disabled={!settingsAvailable} />}
             </div>
           </div>
           <div className="grid gap-5 px-5 py-5 sm:grid-cols-2">
@@ -1183,6 +1230,7 @@ export function ModelLibrary({
               available={imageModelsAvailable}
               disabled={!settingsAvailable}
               onNavigate={onNavigate}
+              isDesktop={isDesktop}
             />
             <SettingsModelSelector
               kind="video"
@@ -1192,6 +1240,7 @@ export function ModelLibrary({
               available={videoModelsAvailable}
               disabled={!settingsAvailable}
               onNavigate={onNavigate}
+              isDesktop={isDesktop}
             />
           </div>
         </div>
@@ -1235,6 +1284,135 @@ export function ModelLibrary({
         </div>}
       </section>
 
+    </div>
+  );
+}
+
+export interface ModelLibraryWorkspaceProps {
+  initialSettings: JinxSettings;
+  settingsAvailable: boolean;
+  installedChatModels: ModelInfo[];
+  imageModels: ModelInfo[];
+  imageModelsAvailable: boolean;
+  imageLoras: JinxImageLoraInfo[];
+  videoModels: ModelInfo[];
+  videoModelsAvailable: boolean;
+  onNavigate: (path: string) => void;
+}
+
+function settingsUpdateInput(settings: JinxSettings): JinxSettingsUpdate {
+  return {
+    name: settings.name,
+    tagline: settings.tagline,
+    systemPrompt: settings.systemPrompt,
+    hfToken: settings.hfToken,
+    chatModel: settings.chatModel,
+    imageModel: settings.imageModel,
+    videoModel: settings.videoModel,
+    internetEnabled: settings.internetEnabled,
+    mcpServers: settings.mcpServers,
+    toolRouterModel: settings.toolRouterModel,
+  };
+}
+
+/**
+ * The desktop shell gives Model Library its own destination. Default changes
+ * are still durable settings, but they save at the point of action because
+ * this workspace is not wrapped by SettingsClient's form boundary.
+ */
+export function ModelLibraryWorkspace({
+  initialSettings,
+  settingsAvailable,
+  installedChatModels,
+  imageModels,
+  imageModelsAvailable,
+  imageLoras,
+  videoModels,
+  videoModelsAvailable,
+  onNavigate,
+}: ModelLibraryWorkspaceProps) {
+  const client = useJinxClient();
+  const [settings, setSettings] = useState(initialSettings);
+  const [persistedSettings, setPersistedSettings] = useState(initialSettings);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const settingsRef = useRef(initialSettings);
+  const saveQueue = useRef(Promise.resolve());
+
+  useEffect(() => {
+    if (!settingsAvailable) return;
+    let cancelled = false;
+    void client.settings.get().then((next) => {
+      if (cancelled) return;
+      settingsRef.current = next;
+      setSettings(next);
+      setPersistedSettings(next);
+    }).catch(() => {
+      // The host bootstrap remains the best available snapshot when a
+      // transient settings read fails.
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, settingsAvailable]);
+
+  const updateSetting = useCallback(<K extends keyof JinxSettingsUpdate>(key: K, value: JinxSettingsUpdate[K]) => {
+    if (!settingsAvailable) return;
+    const next = { ...settingsRef.current, [key]: value };
+    settingsRef.current = next;
+    setSettings(next);
+    setSaveStatus("saving");
+    setSaveError(null);
+    saveQueue.current = saveQueue.current.catch(() => undefined).then(async () => {
+      try {
+        const saved = await client.settings.update(settingsUpdateInput(next));
+        settingsRef.current = saved;
+        setSettings(saved);
+        setPersistedSettings(saved);
+        setSaveStatus("saved");
+      } catch (cause) {
+        setSaveStatus("error");
+        setSaveError(cause instanceof Error ? cause.message : "couldn't save the model default");
+      }
+    });
+  }, [client, settingsAvailable]);
+
+  return (
+    <div className="mx-auto w-full max-w-[1200px] px-4 py-8 sm:px-6 lg:px-8">
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-3 border-b pb-5">
+        <div>
+          <p className="font-mono text-[11px] uppercase tracking-[0.15em] text-muted-foreground">Local model operations</p>
+          <h1 className="mt-2 text-2xl font-semibold tracking-[-0.03em]">Model Library</h1>
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted-foreground">Install verified models, connect files you already own, and keep model storage independent from the managed runtime.</p>
+        </div>
+        <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status" aria-live="polite">
+          {saveStatus === "saving" ? "Saving defaults…" : saveStatus === "saved" ? "Defaults saved" : saveStatus === "error" ? "Defaults need attention" : "Catalog and storage are local"}
+        </div>
+      </div>
+      {saveError && <p role="alert" className="mb-5 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-sm text-destructive">{saveError}</p>}
+      <ModelLibrary
+        chatModel={settings.chatModel}
+        savedChatModel={persistedSettings.chatModel}
+        onChatModelChange={(value) => updateSetting("chatModel", value)}
+        initialChatModelInstalled={installedChatModels.some((model) => model.key === settings.chatModel)}
+        installedChatModels={installedChatModels}
+        imageModel={settings.imageModel}
+        onImageModelChange={(value) => updateSetting("imageModel", value)}
+        imageModels={imageModels}
+        imageModelsAvailable={imageModelsAvailable}
+        videoModel={settings.videoModel}
+        onVideoModelChange={(value) => updateSetting("videoModel", value)}
+        videoModels={videoModels}
+        videoModelsAvailable={videoModelsAvailable}
+        hfToken={settings.hfToken}
+        onHfTokenChange={(value) => updateSetting("hfToken", value)}
+        settingsAvailable
+        downloadKind={null}
+        downloadKey={null}
+        onNavigate={onNavigate}
+        isDesktop
+      />
+      <LoraLibrarySettings initialLoras={imageLoras} />
     </div>
   );
 }
