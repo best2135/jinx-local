@@ -1,0 +1,772 @@
+{
+  "schema": "jinx.release-runtime-evidence",
+  "schema_version": 1,
+  "retrieved_date": "2026-08-29",
+  "purpose": "Primary-source licensing and redistribution evidence for the accepted Windows desktop runtime direction. This is reference evidence, not a legal clearance or a release inventory.",
+  "release_ready_policy": {
+    "requires_exact_artifact": true,
+    "requires_verified_hash_and_size": true,
+    "requires_immutable_source_revision": true,
+    "requires_included_notice_evidence": true,
+    "requires_resolved_redistribution_evidence": true,
+    "requires_audited_binary": true,
+    "unknown_or_dynamic_evidence_blocks": true
+  },
+  "records": [
+    {
+      "id": "backend-python-wheels",
+      "component": "Jinx FastAPI production wheelhouse",
+      "version": "api/requirements.txt (resolved transitive set unknown)",
+      "version_basis": "Repository requirements input; backend-bundle production lock is not present",
+      "source_url": "https://github.com/best2135/jinx-local",
+      "source_revision": "unknown (no release commit or wheel lock)",
+      "source_revision_immutable": false,
+      "license_id": "mixed",
+      "license_url": "https://github.com/best2135/jinx-local/blob/master/LICENSE",
+      "retrieved_date": "2026-08-29",
+      "redistribution_classification": "notice-required",
+      "redistribution_evidence": {
+        "status": "missing",
+        "url": "https://github.com/best2135/jinx-local/blob/master/api/requirements.txt",
+        "notes": "Direct pins are mostly MIT, BSD, Apache, or MIT-CMU, but the complete resolved Windows wheel graph and native-wheel notices are not frozen or reviewed."
+      },
+      "required_notices": {
+        "status": "missing",
+        "items": [
+          "Per-wheel LICENSE/NOTICE files for every production dependency",
+          "Native-wheel and transitive dependency license texts",
+          "Jinx Apache-2.0 license"
+        ]
+      },
+      "source_offer": {
+        "required": true,
+        "status": "missing",
+        "url": "https://github.com/best2135/jinx-local",
+        "notes": "The release builder must bind each wheel to an immutable source URL/revision; the current repository requirements file is not a source offer for an exact wheelhouse."
+      },
+      "buildconf": {
+        "required": false,
+        "status": "not-applicable",
+        "value": null,
+        "notes": "No FFmpeg build configuration belongs to the backend wheelhouse record; PyAV/FFmpeg is audited separately."
+      },
+      "artifact": {
+        "present": false,
+        "exact_version": false,
+        "sha256": null,
+        "size_bytes": null,
+        "hash_verified": false,
+        "size_verified": false,
+        "exact_binary_audited": false
+      },
+      "audit_status": "blocked",
+      "blockers": [
+        "backend-wheel-lock-missing",
+        "backend-transitive-license-inventory-missing",
+        "backend-wheel-artifact-missing"
+      ],
+      "claims": [
+        "The backend bundle contract requires a complete production wheelhouse and immutable lock before packaging.",
+        "Ruff is development-only and must not enter the production bundle."
+      ],
+      "primary_sources": [
+        {
+          "kind": "repository-requirements",
+          "url": "https://github.com/best2135/jinx-local/blob/master/api/requirements.txt"
+        },
+        {
+          "kind": "bundle-contract",
+          "url": "https://github.com/best2135/jinx-local/blob/master/backend-bundle/README.md"
+        }
+      ],
+      "notes": "This aggregate record intentionally does not assert a single license for the wheelhouse. Exact package records and release artifacts remain required."
+    },
+    {
+      "id": "comfyui-runtime",
+      "component": "ComfyUI runtime",
+      "version": "0.29.0",
+      "version_basis": "Repository Dockerfile comment associated with the pinned source commit",
+      "source_url": "https://github.com/Comfy-Org/ComfyUI/tree/9cf91339b708a245762fa38ffeec9702b381e0db",
+      "source_revision": "9cf91339b708a245762fa38ffeec9702b381e0db",
+      "source_revision_immutable": true,
+      "license_id": "GPL-3.0-only",
+      "license_url": "https://raw.githubusercontent.com/Comfy-Org/ComfyUI/9cf91339b708a245762fa38ffeec9702b381e0db/LICENSE",
+      "retrieved_date": "2026-08-29",
+      "redistribution_classification": "conditional",
+      "redistribution_evidence": {
+        "status": "conditional",
+        "url": "https://github.com/Comfy-Org/ComfyUI",
+        "notes": "GPL distribution permits copying under its conditions, but the exact combined-work/aggregate treatment with the proprietary Jinx application requires counsel."
+      },
+      "required_notices": {
+        "status": "missing",
+        "items": [
+          "GPL-3.0-only license text",
+          "ComfyUI copyright and modification notices",
+          "Corresponding source/build materials for the distributed ComfyUI revision",
+          "All bundled Python, PyTorch, CUDA/cuDNN, PyAV, and FFmpeg notices"
+        ]
+      },
+      "source_offer": {
+        "required": true,
+        "status": "missing",
+        "url": "https://github.com/Comfy-Org/ComfyUI/tree/9cf91339b708a245762fa38ffeec9702b381e0db",
+        "notes": "The upstream source URL is immutable, but a release-specific corresponding-source bundle and build recipe for the staged runtime have not been produced."
+      },
+      "buildconf": {
+        "required": true,
+        "status": "missing",
+        "value": null,
+        "notes": "The repository pins a Docker base image and ComfyUI commit, not the exact portable Windows artifact, wheel set, or FFmpeg build configuration."
+      },
+      "artifact": {
+        "present": false,
+        "exact_version": false,
+        "sha256": null,
+        "size_bytes": null,
+        "hash_verified": false,
+        "size_verified": false,
+        "exact_binary_audited": false
+      },
+      "audit_status": "blocked",
+      "blockers": [
+        "comfyui-source-bundle-missing",
+        "comfyui-exact-runtime-missing",
+        "comfyui-native-dependency-audit-missing"
+      ],
+      "claims": [
+        "The pinned ComfyUI LICENSE is GPL version 3.",
+        "The desktop direction keeps ComfyUI in a separate managed process and does not put it in the signed application installer."
+      ],
+      "primary_sources": [
+        {
+          "kind": "pinned-license",
+          "url": "https://raw.githubusercontent.com/Comfy-Org/ComfyUI/9cf91339b708a245762fa38ffeec9702b381e0db/LICENSE"
+        },
+        {
+          "kind": "upstream-repository",
+          "url": "https://github.com/Comfy-Org/ComfyUI"
+        }
+      ],
+      "notes": "Do not treat the current upstream portable bundle as the exact release artifact; its embedded Python/PyTorch/CUDA versions can move independently."
+    },
+    {
+      "id": "cuda-runtime",
+      "component": "NVIDIA CUDA runtime DLL set",
+      "version": "12.4",
+      "version_basis": "pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime Docker base image tag",
+      "source_url": "https://docs.nvidia.com/cuda/archive/12.4.0/",
+      "source_revision": "12.4.0 (exact DLL set not identified)",
+      "source_revision_immutable": false,
+      "license_id": "LicenseRef-NVIDIA-CUDA-EULA",
+      "license_url": "https://docs.nvidia.com/cuda/pdf/EULA.pdf",
+      "retrieved_date": "2026-08-29",
+      "redistribution_classification": "conditional",
+      "redistribution_evidence": {
+        "status": "missing",
+        "url": "https://docs.nvidia.com/cuda/pdf/EULA.pdf",
+        "notes": "CUDA EULA Attachment A identifies redistributable components, subject to incorporation, additional-functionality, notice, and other conditions; this record does not clear any DLL."
+      },
+      "required_notices": {
+        "status": "missing",
+        "items": [
+          "NVIDIA CUDA proprietary notices and applicable EULA terms",
+          "Third-party notices for each shipped runtime DLL"
+        ]
+      },
+      "source_offer": {
+        "required": false,
+        "status": "not-required",
+        "url": "https://docs.nvidia.com/cuda/pdf/EULA.pdf",
+        "notes": "The EULA does not create an open-source corresponding-source offer for proprietary runtime DLLs; exact redistribution eligibility still needs release review."
+      },
+      "buildconf": {
+        "required": false,
+        "status": "not-applicable",
+        "value": null,
+        "notes": "CUDA runtime redistribution is controlled by the exact DLL allowlist and EULA, not an FFmpeg build configuration."
+      },
+      "artifact": {
+        "present": false,
+        "exact_version": false,
+        "sha256": null,
+        "size_bytes": null,
+        "hash_verified": false,
+        "size_verified": false,
+        "exact_binary_audited": false
+      },
+      "audit_status": "blocked",
+      "blockers": [
+        "cuda-dll-allowlist-missing",
+        "cuda-exact-binary-missing",
+        "cuda-notice-evidence-missing"
+      ],
+      "claims": [
+        "The NVIDIA driver and complete CUDA Toolkit are host prerequisites and are not part of the planned desktop bundle.",
+        "Only an audited, permitted runtime-DLL allowlist may be shipped."
+      ],
+      "primary_sources": [
+        {
+          "kind": "CUDA-EULA",
+          "url": "https://docs.nvidia.com/cuda/pdf/EULA.pdf"
+        },
+        {
+          "kind": "CUDA-archive",
+          "url": "https://docs.nvidia.com/cuda/archive/12.4.0/"
+        }
+      ],
+      "notes": "No driver or full toolkit may be copied into the installer based on this record."
+    },
+    {
+      "id": "cpython-embeddable",
+      "component": "CPython Windows embeddable distribution",
+      "version": "3.12.8",
+      "version_basis": "backend-bundle lock shape fixture; production lock is not present",
+      "source_url": "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip",
+      "source_revision": "v3.12.8",
+      "source_revision_immutable": true,
+      "license_id": "PSF-2.0",
+      "license_url": "https://github.com/python/cpython/blob/main/Doc/license.rst",
+      "retrieved_date": "2026-08-29",
+      "redistribution_classification": "notice-required",
+      "redistribution_evidence": {
+        "status": "conditional",
+        "url": "https://github.com/python/cpython/blob/main/Doc/using/windows.rst",
+        "notes": "Python documents the embeddable ZIP as suitable for inclusion in another application; incorporated components can carry separate licenses."
+      },
+      "required_notices": {
+        "status": "missing",
+        "items": [
+          "CPython LICENSE.txt / PSF License 2.0",
+          "Licenses for incorporated CPython components",
+          "License and notice files for every vendored production wheel"
+        ]
+      },
+      "source_offer": {
+        "required": false,
+        "status": "not-required",
+        "url": "https://github.com/python/cpython/tree/v3.12.8",
+        "notes": "The PSF license is permissive; the release still records the immutable CPython source and archive URL for provenance."
+      },
+      "buildconf": {
+        "required": false,
+        "status": "not-applicable",
+        "value": null,
+        "notes": "The embeddable distribution is consumed as an upstream archive; wheel build details are recorded by the backend bundle lock."
+      },
+      "artifact": {
+        "present": false,
+        "exact_version": false,
+        "sha256": null,
+        "size_bytes": null,
+        "hash_verified": false,
+        "size_verified": false,
+        "exact_binary_audited": false
+      },
+      "audit_status": "blocked",
+      "blockers": [
+        "cpython-production-lock-missing",
+        "cpython-archive-missing",
+        "cpython-notice-evidence-missing"
+      ],
+      "claims": [
+        "Python's Windows documentation describes the embeddable ZIP as intended to be part of another application.",
+        "The installer should place frozen third-party packages beside the embeddable runtime rather than use system Python or pip at runtime."
+      ],
+      "primary_sources": [
+        {
+          "kind": "CPython-license",
+          "url": "https://github.com/python/cpython/blob/main/Doc/license.rst"
+        },
+        {
+          "kind": "Windows-embeddable-documentation",
+          "url": "https://github.com/python/cpython/blob/main/Doc/using/windows.rst"
+        }
+      ],
+      "notes": "The version and archive URL are observed from the development lock shape, not proof that this exact archive is the final release input."
+    },
+    {
+      "id": "ffmpeg-bundled-by-pyav",
+      "component": "FFmpeg libraries bundled inside the PyAV Windows wheel",
+      "version": "unknown",
+      "version_basis": "ComfyUI requires av>=16.0.0; exact resolved wheel and embedded FFmpeg are not present",
+      "source_url": "https://ffmpeg.org/legal.html",
+      "source_revision": "unknown (exact FFmpeg source revision not captured)",
+      "source_revision_immutable": false,
+      "license_id": "LGPL-2.1-or-later OR GPL-2.0-or-later",
+      "license_url": "https://ffmpeg.org/legal.html",
+      "retrieved_date": "2026-08-29",
+      "redistribution_classification": "conditional",
+      "redistribution_evidence": {
+        "status": "missing",
+        "url": "https://ffmpeg.org/legal.html",
+        "notes": "FFmpeg's license mode depends on configure flags and linked components; --enable-nonfree makes the resulting binary unredistributable, while GPL features require GPL/source handling."
+      },
+      "required_notices": {
+        "status": "missing",
+        "items": [
+          "Exact FFmpeg license and third-party notices",
+          "Codec/library notices for the embedded build",
+          "About/download-page attribution where required by the selected license mode"
+        ]
+      },
+      "source_offer": {
+        "required": true,
+        "status": "missing",
+        "url": "https://ffmpeg.org/legal.html",
+        "notes": "An exact corresponding-source archive, changes.diff, and configure/build recipe are required for an audited redistributed binary when LGPL/GPL obligations apply."
+      },
+      "buildconf": {
+        "required": true,
+        "status": "missing",
+        "value": null,
+        "notes": "The exact ffmpeg -buildconf output from the PyAV wheel used by the release has not been captured."
+      },
+      "artifact": {
+        "present": false,
+        "exact_version": false,
+        "sha256": null,
+        "size_bytes": null,
+        "hash_verified": false,
+        "size_verified": false,
+        "exact_binary_audited": false
+      },
+      "audit_status": "blocked",
+      "blockers": [
+        "ffmpeg-wheel-missing",
+        "ffmpeg-buildconf-missing",
+        "ffmpeg-source-offer-missing",
+        "ffmpeg-license-mode-unknown"
+      ],
+      "claims": [
+        "PyAV's Windows wheels bundle FFmpeg, so the PyAV BSD license alone is not sufficient evidence for the embedded media libraries.",
+        "The repository has no direct imageio-ffmpeg dependency; ComfyUI's PyAV path is the relevant media runtime."
+      ],
+      "primary_sources": [
+        {
+          "kind": "FFmpeg-legal",
+          "url": "https://ffmpeg.org/legal.html"
+        },
+        {
+          "kind": "PyAV-upstream",
+          "url": "https://github.com/PyAV-Org/PyAV"
+        },
+        {
+          "kind": "PyAV-build-script",
+          "url": "https://github.com/PyAV-Org/pyav-ffmpeg/blob/main/scripts/build-ffmpeg.py"
+        }
+      ],
+      "notes": "Video must remain unavailable until the exact PyAV wheel, embedded FFmpeg build configuration, and corresponding notices/source are reviewed."
+    },
+    {
+      "id": "nvidia-cudnn-runtime",
+      "component": "NVIDIA cuDNN runtime DLL set",
+      "version": "9",
+      "version_basis": "pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime Docker base image tag",
+      "source_url": "https://developer.nvidia.com/cudnn",
+      "source_revision": "9 (exact patch and DLL set not identified)",
+      "source_revision_immutable": false,
+      "license_id": "LicenseRef-NVIDIA-cuDNN-EULA",
+      "license_url": "https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html",
+      "retrieved_date": "2026-08-29",
+      "redistribution_classification": "conditional",
+      "redistribution_evidence": {
+        "status": "missing",
+        "url": "https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html",
+        "notes": "cuDNN runtime redistribution is conditional and requires preserving NVIDIA/proprietary and third-party notices; no exact DLL has been approved here."
+      },
+      "required_notices": {
+        "status": "missing",
+        "items": [
+          "NVIDIA cuDNN EULA/proprietary notices",
+          "cuDNN third-party notices and acknowledgements"
+        ]
+      },
+      "source_offer": {
+        "required": false,
+        "status": "not-required",
+        "url": "https://docs.nvidia.com/deeplearning/cudnn/latest/reference/notices.html",
+        "notes": "This proprietary runtime does not create an open-source corresponding-source offer; release evidence must instead bind exact DLLs to the applicable EULA and notices."
+      },
+      "buildconf": {
+        "required": false,
+        "status": "not-applicable",
+        "value": null,
+        "notes": "cuDNN uses an exact runtime-DLL inventory rather than FFmpeg configure flags."
+      },
+      "artifact": {
+        "present": false,
+        "exact_version": false,
+        "sha256": null,
+        "size_bytes": null,
+        "hash_verified": false,
+        "size_verified": false,
+        "exact_binary_audited": false
+      },
+      "audit_status": "blocked",
+      "blockers": [
+        "cudnn-dll-allowlist-missing",
+        "cudnn-exact-binary-missing",
+        "cudnn-notice-evidence-missing"
+      ],
+      "claims": [
+        "cuDNN and CUDA are not a license basis for installing an NVIDIA driver.",
+        "Only exact runtime components permitted by the applicable NVIDIA terms may be staged."
+      ],
+      "primary_sources": [
+        {
+          "kind": "cuDNN-EULA",
+          "url": "https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html"
+        },
+        {
+          "kind": "cuDNN-notices",
+          "url": "https://docs.nvidia.com/deeplearning/cudnn/latest/reference/notices.html"
+        }
+      ],
+      "notes": "The Docker tag supplies only a major cuDNN label; the final Windows runtime must record exact DLL versions and hashes."
+    },
+    {
+      "id": "ollama-standalone",
+      "component": "Ollama standalone Windows archive",
+      "version": "unknown",
+      "version_basis": "compose.yaml uses ollama/ollama:latest; no desktop release pin exists",
+      "source_url": "https://github.com/ollama/ollama",
+      "source_revision": "unknown (latest tag is dynamic)",
+      "source_revision_immutable": false,
+      "license_id": "MIT",
+      "license_url": "https://github.com/ollama/ollama/blob/main/LICENSE",
+      "retrieved_date": "2026-08-29",
+      "redistribution_classification": "conditional",
+      "redistribution_evidence": {
+        "status": "missing",
+        "url": "https://docs.ollama.com/windows",
+        "notes": "Ollama documents a standalone ZIP that can be embedded, but the exact release archive's bundled GPU libraries and notices require binary-level review."
+      },
+      "required_notices": {
+        "status": "missing",
+        "items": [
+          "Ollama MIT license notice",
+          "Notices/licenses for bundled GPU backends and third-party libraries"
+        ]
+      },
+      "source_offer": {
+        "required": true,
+        "status": "missing",
+        "url": "https://github.com/ollama/ollama",
+        "notes": "The source repository is public, but the release must bind a specific standalone ZIP and its bundled binary dependencies to an immutable release and notice set."
+      },
+      "buildconf": {
+        "required": false,
+        "status": "not-applicable",
+        "value": null,
+        "notes": "Ollama is consumed as an upstream standalone archive; its release-specific binary provenance replaces an FFmpeg buildconf."
+      },
+      "artifact": {
+        "present": false,
+        "exact_version": false,
+        "sha256": null,
+        "size_bytes": null,
+        "hash_verified": false,
+        "size_verified": false,
+        "exact_binary_audited": false
+      },
+      "audit_status": "blocked",
+      "blockers": [
+        "ollama-version-unpinned",
+        "ollama-archive-missing",
+        "ollama-notice-evidence-missing"
+      ],
+      "claims": [
+        "Ollama's Windows documentation explicitly describes the standalone ollama-windows-amd64.zip as embeddable and runnable with ollama serve.",
+        "Ollama's MIT source license does not by itself relicense every bundled release dependency or any pulled model."
+      ],
+      "primary_sources": [
+        {
+          "kind": "Ollama-license",
+          "url": "https://github.com/ollama/ollama/blob/main/LICENSE"
+        },
+        {
+          "kind": "Windows-standalone-documentation",
+          "url": "https://docs.ollama.com/windows"
+        }
+      ],
+      "notes": "Use the official standalone ZIP rather than redistributing OllamaSetup.exe wholesale; pin/hash the release before staging."
+    },
+    {
+      "id": "pytorch-wheel",
+      "component": "PyTorch runtime used by the ComfyUI base image",
+      "version": "2.5.1",
+      "version_basis": "pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime Docker base image tag",
+      "source_url": "https://github.com/pytorch/pytorch/tree/v2.5.1",
+      "source_revision": "v2.5.1",
+      "source_revision_immutable": true,
+      "license_id": "BSD-3-Clause",
+      "license_url": "https://raw.githubusercontent.com/pytorch/pytorch/v2.5.1/LICENSE",
+      "retrieved_date": "2026-08-29",
+      "redistribution_classification": "notice-required",
+      "redistribution_evidence": {
+        "status": "missing",
+        "url": "https://github.com/pytorch/pytorch/blob/main/pyproject.toml",
+        "notes": "The exact wheel may contain additional third-party licenses beyond the source baseline; inspect wheel metadata and bundled third_party license files."
+      },
+      "required_notices": {
+        "status": "missing",
+        "items": [
+          "PyTorch BSD-style license and disclaimer",
+          "All license files included by the exact wheel's third_party tree",
+          "CUDA/cuDNN notices for native libraries shipped beside the wheel"
+        ]
+      },
+      "source_offer": {
+        "required": true,
+        "status": "missing",
+        "url": "https://github.com/pytorch/pytorch/tree/v2.5.1",
+        "notes": "The source tag is immutable, but the exact Windows wheel and its third-party source/license mapping have not been captured."
+      },
+      "buildconf": {
+        "required": false,
+        "status": "not-applicable",
+        "value": null,
+        "notes": "PyTorch's native build provenance belongs in the exact wheel/container evidence; FFmpeg buildconf is recorded separately."
+      },
+      "artifact": {
+        "present": false,
+        "exact_version": false,
+        "sha256": null,
+        "size_bytes": null,
+        "hash_verified": false,
+        "size_verified": false,
+        "exact_binary_audited": false
+      },
+      "audit_status": "blocked",
+      "blockers": [
+        "pytorch-wheel-missing",
+        "pytorch-wheel-notice-evidence-missing",
+        "pytorch-native-provenance-missing"
+      ],
+      "claims": [
+        "The pinned PyTorch source license is BSD-style and requires retaining copyright, license, and disclaimer text.",
+        "The exact wheel's multi-license and third-party inventory must be checked rather than inferred from the source LICENSE alone."
+      ],
+      "primary_sources": [
+        {
+          "kind": "pinned-PyTorch-license",
+          "url": "https://raw.githubusercontent.com/pytorch/pytorch/v2.5.1/LICENSE"
+        },
+        {
+          "kind": "PyTorch-package-metadata",
+          "url": "https://github.com/pytorch/pytorch/blob/main/pyproject.toml"
+        }
+      ],
+      "notes": "Do not call this record a clearance for a wheel until the exact Windows wheel/container bytes and notices are inventoried."
+    },
+    {
+      "id": "pyav",
+      "component": "PyAV Python binding used by ComfyUI",
+      "version": ">=16.0.0",
+      "version_basis": "Pinned ComfyUI requirements range; exact Windows wheel is not present",
+      "source_url": "https://github.com/PyAV-Org/PyAV",
+      "source_revision": "unknown (ComfyUI range is not an immutable PyAV revision)",
+      "source_revision_immutable": false,
+      "license_id": "BSD-3-Clause",
+      "license_url": "https://github.com/PyAV-Org/PyAV/blob/main/LICENSE.txt",
+      "retrieved_date": "2026-08-29",
+      "redistribution_classification": "notice-required",
+      "redistribution_evidence": {
+        "status": "missing",
+        "url": "https://github.com/PyAV-Org/PyAV",
+        "notes": "PyAV's binding is BSD-3-Clause, but its Windows wheels bundle FFmpeg, which requires a separate exact binary/license audit."
+      },
+      "required_notices": {
+        "status": "missing",
+        "items": [
+          "PyAV BSD-3-Clause notice",
+          "Notices/licenses for FFmpeg bundled in the exact wheel",
+          "Native dependency notices from the exact wheel"
+        ]
+      },
+      "source_offer": {
+        "required": true,
+        "status": "missing",
+        "url": "https://github.com/PyAV-Org/PyAV",
+        "notes": "The PyAV source is public, but the release must identify the exact wheel and bind it to the embedded FFmpeg source/build."
+      },
+      "buildconf": {
+        "required": true,
+        "status": "missing",
+        "value": null,
+        "notes": "The PyAV wheel's exact embedded FFmpeg buildconf has not been captured."
+      },
+      "artifact": {
+        "present": false,
+        "exact_version": false,
+        "sha256": null,
+        "size_bytes": null,
+        "hash_verified": false,
+        "size_verified": false,
+        "exact_binary_audited": false
+      },
+      "audit_status": "blocked",
+      "blockers": [
+        "pyav-version-unpinned",
+        "pyav-wheel-missing",
+        "pyav-ffmpeg-audit-missing"
+      ],
+      "claims": [
+        "PyAV publishes Windows binary wheels with FFmpeg bundled.",
+        "The binding's BSD-3-Clause license does not determine the license of the embedded FFmpeg binary."
+      ],
+      "primary_sources": [
+        {
+          "kind": "PyAV-upstream",
+          "url": "https://github.com/PyAV-Org/PyAV"
+        },
+        {
+          "kind": "PyAV-license",
+          "url": "https://github.com/PyAV-Org/PyAV/blob/main/LICENSE.txt"
+        }
+      ],
+      "notes": "Keep this record separate from FFmpeg so the binding and bundled media library cannot be mistaken for one license surface."
+    },
+    {
+      "id": "tauri-shell",
+      "component": "Tauri 2 desktop shell and Tauri-owned crates",
+      "version": "2.x",
+      "version_basis": "src-tauri/Cargo.toml declares version ranges and no Cargo.lock is checked in",
+      "source_url": "https://github.com/tauri-apps/tauri",
+      "source_revision": "dev (dynamic upstream reference)",
+      "source_revision_immutable": false,
+      "license_id": "Apache-2.0 OR MIT",
+      "license_url": "https://github.com/tauri-apps/tauri/blob/dev/LICENSE.spdx",
+      "retrieved_date": "2026-08-29",
+      "redistribution_classification": "notice-required",
+      "redistribution_evidence": {
+        "status": "conditional",
+        "url": "https://github.com/tauri-apps/tauri/blob/dev/LICENSE.spdx",
+        "notes": "Tauri's SPDX file declares Apache-2.0 and MIT; plugin crates, Rust dependencies, and any bundled Tauri branding require their own lock-level records."
+      },
+      "required_notices": {
+        "status": "missing",
+        "items": [
+          "Tauri Apache-2.0/MIT notices",
+          "License texts for every locked Rust crate and frontend package",
+          "Separate review for any Tauri logo/branding asset"
+        ]
+      },
+      "source_offer": {
+        "required": false,
+        "status": "not-required",
+        "url": "https://github.com/tauri-apps/tauri",
+        "notes": "The source is public and the declared licenses are permissive; the release still needs an immutable Cargo lock and dependency notice set."
+      },
+      "buildconf": {
+        "required": false,
+        "status": "not-applicable",
+        "value": null,
+        "notes": "Rust/Tauri build provenance is captured through Cargo.lock and the signed installer build record, not FFmpeg buildconf."
+      },
+      "artifact": {
+        "present": false,
+        "exact_version": false,
+        "sha256": null,
+        "size_bytes": null,
+        "hash_verified": false,
+        "size_verified": false,
+        "exact_binary_audited": false
+      },
+      "audit_status": "blocked",
+      "blockers": [
+        "tauri-lock-missing",
+        "tauri-binary-missing",
+        "tauri-rust-dependency-notices-missing"
+      ],
+      "claims": [
+        "Tauri's official SPDX declaration lists Apache-2.0 and MIT for the package.",
+        "Jinx-owned code remains Apache-2.0; Tauri and its dependencies keep their own licenses."
+      ],
+      "primary_sources": [
+        {
+          "kind": "Tauri-SPDX",
+          "url": "https://github.com/tauri-apps/tauri/blob/dev/LICENSE.spdx"
+        },
+        {
+          "kind": "Tauri-repository",
+          "url": "https://github.com/tauri-apps/tauri"
+        }
+      ],
+      "notes": "Use Jinx branding rather than assuming upstream logo assets are covered by the core source license."
+    },
+    {
+      "id": "webview2-runtime",
+      "component": "Microsoft WebView2 Evergreen Runtime",
+      "version": "unknown",
+      "version_basis": "Evergreen distribution is dynamic; no bootstrapper or runtime artifact is pinned",
+      "source_url": "https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution",
+      "source_revision": "evergreen (dynamic Microsoft-serviced runtime)",
+      "source_revision_immutable": false,
+      "license_id": "LicenseRef-Microsoft-WebView2-Runtime-Terms",
+      "license_url": "https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution",
+      "retrieved_date": "2026-08-29",
+      "redistribution_classification": "conditional",
+      "redistribution_evidence": {
+        "status": "missing",
+        "url": "https://developer.microsoft.com/en-us/microsoft-edge/webview2/",
+        "notes": "Microsoft documents online bootstrapper, packaged standalone installer, and fixed-version strategies; the Runtime's EULA/terms are not an open-source license and must be confirmed for the selected strategy."
+      },
+      "required_notices": {
+        "status": "missing",
+        "items": [
+          "Microsoft WebView2 Runtime terms/EULA for the selected distribution mode",
+          "SDK/loader and other redistributable component notices",
+          "Runtime privacy/diagnostic disclosure appropriate to the selected install flow"
+        ]
+      },
+      "source_offer": {
+        "required": false,
+        "status": "not-required",
+        "url": "https://developer.microsoft.com/en-us/microsoft-edge/webview2/",
+        "notes": "WebView2 Runtime is a Microsoft-serviced proprietary runtime; no open-source corresponding-source offer is asserted."
+      },
+      "buildconf": {
+        "required": false,
+        "status": "not-applicable",
+        "value": null,
+        "notes": "The distribution strategy and Microsoft runtime version/installer provenance replace a source build configuration."
+      },
+      "artifact": {
+        "present": false,
+        "exact_version": false,
+        "sha256": null,
+        "size_bytes": null,
+        "hash_verified": false,
+        "size_verified": false,
+        "exact_binary_audited": false
+      },
+      "audit_status": "blocked",
+      "blockers": [
+        "webview2-strategy-evidence-missing",
+        "webview2-runtime-version-dynamic",
+        "webview2-terms-evidence-missing"
+      ],
+      "claims": [
+        "Production WebView2 apps use the WebView2 Runtime rather than the Edge browser.",
+        "Microsoft documents a bootstrapper for online installs and a standalone installer for offline installs; Evergreen updates are dynamic."
+      ],
+      "primary_sources": [
+        {
+          "kind": "WebView2-distribution",
+          "url": "https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution"
+        },
+        {
+          "kind": "WebView2-evergreen-fixed",
+          "url": "https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/evergreen-vs-fixed-version"
+        },
+        {
+          "kind": "WebView2-download",
+          "url": "https://developer.microsoft.com/en-us/microsoft-edge/webview2/"
+        }
+      ],
+      "notes": "Safest default is an online Evergreen bootstrapper; offline standalone or fixed-version packaging needs release-specific Microsoft terms review."
+    }
+  ]
+}

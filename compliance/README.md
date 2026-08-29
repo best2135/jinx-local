@@ -53,6 +53,27 @@ Development fixtures use `.invalid` URLs and `placeholder` audit/evidence
 states. `--development` permits parsing those fixtures; it does not make
 them pass the release gate.
 
+## Upstream evidence pack
+
+`compliance/evidence/runtime-evidence.json` records the primary-source license
+and redistribution facts for the accepted Windows runtime direction. It covers
+the Tauri shell, WebView2, CPython, Ollama, ComfyUI, PyTorch, NVIDIA CUDA and
+cuDNN, PyAV, FFmpeg, and the backend wheelhouse. A record is reference evidence,
+not legal clearance: `audit_status: "blocked"`, a dynamic or unknown upstream
+pin, a missing exact artifact, or an unresolved notice/source/build record must
+remain a release blocker. No artifact digest is invented in this pack.
+
+Run the dependency-free checker before preparing a release:
+
+```bash
+python compliance/evidence/check.py
+```
+
+It prints a deterministic JSON report and exits `1` while any evidence is
+incomplete. `test_check.py` proves that the checked-in evidence remains blocked
+and that even a record with otherwise complete metadata cannot pass without a
+real artifact digest. The checker never downloads upstream URLs.
+
 ## Release commands
 
 Validate only the inventory shape:
