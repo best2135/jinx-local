@@ -349,6 +349,16 @@ def _validate_entry(raw_entry: object, index: int, *, allow_example: bool) -> di
     _expect_version(entry["version"], f"{path}.version", nullable=True)
     _validate_source(entry["source"], f"{path}.source", allow_example=allow_example)
     _validate_files(entry["files"], f"{path}.files", allow_example=allow_example)
+    if entry["kind"] == "chat":
+        source = entry["source"]
+        if not isinstance(source, Mapping) or source.get("provider") != "ollama":
+            raise CatalogError(f"{path}: chat entries must use the Ollama provider")
+        if entry["files"]:
+            raise CatalogError(f"{path}: Ollama chat entries cannot declare filesystem files")
+        if "chat" not in entry["capabilities"]:
+            raise CatalogError(f"{path}: chat entries must declare the chat capability")
+    elif entry["source"] is not None and entry["source"].get("provider") == "ollama":
+        raise CatalogError(f"{path}: Ollama is reserved for chat entries")
     _validate_license(entry["license"], f"{path}.license", allow_example=allow_example)
     _validate_rights(entry["rights"], f"{path}.rights", allow_example=allow_example)
     _expect_nullable_string(entry["attribution"], f"{path}.attribution")
@@ -458,7 +468,11 @@ def _entry_blocked_reasons(entry: Mapping[str, object]) -> list[str]:
     acquisition = entry["acquisition"]
     mode = acquisition["mode"]
     files = entry["files"]
-    if mode in {"direct", "gated-user-authorized", "blocked"}:
+    # Ollama owns a shared content-addressed store; chat entries are verified
+    # after pull through /api/tags and /api/show rather than by catalog file
+    # hashes. Every other direct/gated entry must still carry exact files.
+    is_ollama_chat = entry["kind"] == "chat" and source is not None and source.get("provider") == "ollama"
+    if mode in {"direct", "gated-user-authorized", "blocked"} and not is_ollama_chat:
         if not files:
             reasons.add("missing_files")
         for model_file in files:

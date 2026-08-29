@@ -176,6 +176,40 @@ class OllamaProviderTests(unittest.TestCase):
         with self.assertRaises(ProviderUnavailableError):
             list(self.provider.pull("llama3.2:1b"))
 
+    @patch("api.providers.ollama.requests.get")
+    def test_tags_reads_supported_model_registry(self, mock_get):
+        mock_get.return_value = _ok_response({"models": [{"name": "qwen3.5:9b", "digest": "a" * 64}]})
+
+        models = self.provider.tags()
+
+        self.assertEqual(models[0]["name"], "qwen3.5:9b")
+        mock_get.assert_called_once_with("http://localhost:11434/api/tags", timeout=5)
+
+    @patch("api.providers.ollama.requests.post")
+    def test_show_reads_supported_model_metadata(self, mock_post):
+        mock_post.return_value = _ok_response({"details": {"family": "qwen"}, "capabilities": ["completion"]})
+
+        metadata = self.provider.show("qwen3.5:9b")
+
+        self.assertEqual(metadata["details"]["family"], "qwen")
+        mock_post.assert_called_once_with(
+            "http://localhost:11434/api/show",
+            json={"model": "qwen3.5:9b", "verbose": False},
+            timeout=10,
+        )
+
+    @patch("api.providers.ollama.requests.delete")
+    def test_delete_uses_supported_model_delete_endpoint(self, mock_delete):
+        mock_delete.return_value = _ok_response()
+
+        self.provider.delete("qwen3.5:9b")
+
+        mock_delete.assert_called_once_with(
+            "http://localhost:11434/api/delete",
+            json={"model": "qwen3.5:9b"},
+            timeout=30,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

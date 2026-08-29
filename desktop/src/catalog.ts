@@ -157,6 +157,7 @@ function parseEntry(value: unknown): ModelCatalogEntry {
     "import-only": "import-manually",
     unavailable: "unavailable",
   };
+  const providerOwnedChat = item.kind === "chat" && source?.provider === "ollama" && files.length === 0;
   if (
     typeof item.key !== "string" || !item.key.trim() ||
     typeof item.label !== "string" || !item.label.trim() ||
@@ -183,8 +184,12 @@ function parseEntry(value: unknown): ModelCatalogEntry {
     item.action === "review-terms" && !["direct", "gated-user-authorized"].includes(String(acquisition.mode)) ||
     item.action === "import-manually" && acquisition.mode !== "browser-manual" ||
     item.action === "download" && (
-      !source || typeof source.url !== "string" || files.length === 0 ||
-      files.some((file) => file.url === null || file.sha256 === null || file.size_bytes === null)
+      !source || typeof source.url !== "string" ||
+      providerOwnedChat && (source.url === null || source.revision === null) ||
+      !providerOwnedChat && (
+        files.length === 0 ||
+        files.some((file) => file.url === null || file.sha256 === null || file.size_bytes === null)
+      )
     )
   ) throw new Error("invalid model catalog entry");
 

@@ -33,7 +33,9 @@ HASH_CHUNK_BYTES = 8 * 1024 * 1024
 MOVE_JOURNAL_NAME = "model-asset-move.json"
 _MOVE_START_LOCK = threading.Lock()
 
-ASSET_KINDS = frozenset({"image", "video", "lora"})
+FOLDER_ASSET_KINDS = frozenset({"image", "video", "lora"})
+ASSET_KINDS = FOLDER_ASSET_KINDS | {"chat"}
+OLLAMA_ROOT_PATH = "ollama://local"
 MODEL_FILE_SUFFIXES = frozenset(
     {
         ".bin",
@@ -296,6 +298,7 @@ def _profile_asset(
         "ownership": "managed" if _is_managed_root(root) else "connected",
         "root_path": str(root),
         "files": records,
+        "content_identity": {},
         "capabilities": list(profile.get("capabilities") or []),
         "hardware": {
             key: profile[key]
@@ -335,6 +338,7 @@ def _imported_asset(
         "ownership": "managed" if _is_managed_root(root) else "connected",
         "root_path": str(root),
         "files": [record],
+        "content_identity": {},
         "capabilities": [],
         "hardware": {},
         "metadata_status": "imported",
@@ -406,7 +410,7 @@ def reconcile_managed_asset(
 
     owner = str(user_id or "").strip() or "local"
     normalized_kind = str(kind or "").strip().casefold()
-    if normalized_kind not in ASSET_KINDS:
+    if normalized_kind not in FOLDER_ASSET_KINDS:
         raise ModelAssetError("managed model downloads support image, video, and LoRA assets")
     normalized_key = str(key or "").strip()
     if not normalized_key:
@@ -578,6 +582,7 @@ def reconcile_managed_asset(
         "ownership": "managed",
         "root_path": root_string,
         "files": records,
+        "content_identity": {},
         "capabilities": clean_capabilities,
         "hardware": clean_hardware,
         "metadata_status": clean_status,
@@ -610,6 +615,180 @@ def reconcile_managed_asset(
     return _asset_health(reconciled)
 
 
+_OLLAMA_DIGEST_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def _ollama_identity(value: object) -> dict[str, object]:
+    """Validate the provider identity stored for an Ollama model.
+
+    The digest is supplied by Ollama's supported API; it is not a Jinx hash of
+    the provider's private blob store.  Keep only bounded, display-safe model
+    metadata so a verbose ``/api/show`` response cannot become an unbounded
+    SQLite payload or a user-content archive.
+    """
+
+    if not isinstance(value, Mapping):
+        raise ModelAssetError("Ollama model identity is missing")
+    provider = value.get("provider")
+    model = value.get("model")
+    digest = value.get("digest")
+    size_bytes = value.get("size_bytes")
+    if provider != "ollama":
+        raise ModelAssetError("model identity belongs to an unsupported provider")
+    if (
+        not isinstance(model, str)
+        or not model.strip()
+        or len(model) > 512
+        or any(ord(char) < 0x20 for char in model)
+    ):
+        raise ModelAssetError("Ollama model identity has an invalid model name")
+    if not isinstance(digest, str) or _OLLAMA_DIGEST_RE.fullmatch(digest) is None:
+        raise ModelAssetError("Ollama did not report an exact model digest")
+    if isinstance(size_bytes, bool) or not isinstance(size_bytes, int) or size_bytes < 0:
+        raise ModelAssetError("Ollama did not report an exact model size")
+
+    modified_at = value.get("modified_at")
+    if modified_at is not None and (
+        not isinstance(modified_at, str)
+        or len(modified_at) > 128
+        or any(ord(char) < 0x20 for char in modified_at)
+    ):
+        raise ModelAssetError("Ollama model metadata has an invalid modified time")
+    details = value.get("details", {})
+    if not isinstance(details, Mapping):
+        raise ModelAssetError("Ollama model details are invalid")
+    safe_details: dict[str, str] = {}
+    for key, detail in details.items():
+        if not isinstance(key, str) or len(key) > 64 or not isinstance(detail, str | int | float | bool):
+            raise ModelAssetError("Ollama model details are invalid")
+        text = str(detail)
+        if len(text) > 256 or any(ord(char) < 0x20 for char in text):
+            raise ModelAssetError("Ollama model details are invalid")
+        safe_details[key] = text
+    capabilities = value.get("capabilities", [])
+    if not isinstance(capabilities, list) or any(
+        not isinstance(item, str) or not item.strip() or len(item) > 64 or any(ord(char) < 0x20 for char in item)
+        for item in capabilities
+    ):
+        raise ModelAssetError("Ollama model capabilities are invalid")
+    metadata_fingerprint = value.get("metadata_sha256")
+    if metadata_fingerprint is not None and (
+        not isinstance(metadata_fingerprint, str)
+        or _OLLAMA_DIGEST_RE.fullmatch(metadata_fingerprint) is None
+    ):
+        raise ModelAssetError("Ollama model metadata fingerprint is invalid")
+    identity = {
+        "provider": "ollama",
+        "model": model.strip(),
+        "digest": digest.casefold(),
+        "size_bytes": size_bytes,
+        "modified_at": modified_at,
+        "details": {key: safe_details[key] for key in sorted(safe_details)},
+        "capabilities": sorted(set(item.strip() for item in capabilities)),
+    }
+    if metadata_fingerprint is not None:
+        identity["metadata_sha256"] = metadata_fingerprint.casefold()
+    return identity
+
+
+def _ollama_asset_id(user_id: str, key: str) -> str:
+    material = json.dumps(
+        [user_id, "chat", key, OLLAMA_ROOT_PATH],
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"asset_{hashlib.sha256(material).hexdigest()[:24]}"
+
+
+def reconcile_ollama_asset(
+    key: object,
+    content_identity: object,
+    *,
+    user_id: str = "local",
+    label: object = None,
+    version: object = None,
+    source_url: object = None,
+    source_revision: object = None,
+    license_identifier: object = None,
+    license_url: object = None,
+    attribution: object = None,
+    capabilities: object = None,
+    hardware: object = None,
+    metadata_status: object = "supported",
+) -> dict:
+    """Upsert one Ollama model as a provider-owned managed asset.
+
+    Ollama's model files are shared content-addressed blobs.  Consequently
+    this record deliberately has no filesystem manifest and cannot be moved by
+    the Model Library move operation.  The exact API digest and bounded model
+    metadata are retained in ``content_identity`` for later health checks and
+    safe deletion guards.
+    """
+
+    owner = str(user_id or "").strip() or "local"
+    normalized_key = str(key or "").strip()
+    if (
+        not normalized_key
+        or len(normalized_key) > 512
+        or any(ord(char) < 0x20 for char in normalized_key)
+    ):
+        raise ModelAssetError("Ollama model key is invalid")
+    identity = _ollama_identity(content_identity)
+    existing = db.find_model_asset_by_identity("chat", normalized_key, OLLAMA_ROOT_PATH, owner)
+    clean_status = str(metadata_status or "supported").strip().casefold()
+    if clean_status not in {"supported", "imported", "unavailable", "missing"}:
+        raise ModelAssetError("managed model metadata status is invalid")
+
+    def preserved(field: str, supplied: object) -> object:
+        if supplied is not None:
+            return supplied
+        return existing.get(field) if existing else None
+
+    if capabilities is None:
+        clean_capabilities = [
+            value for value in (existing.get("capabilities", []) if existing else identity["capabilities"])
+            if isinstance(value, str)
+        ]
+    elif not isinstance(capabilities, list) or any(not isinstance(value, str) for value in capabilities):
+        raise ModelAssetError("managed model capabilities metadata is invalid")
+    else:
+        clean_capabilities = [value.strip() for value in capabilities if value.strip()]
+    if hardware is None:
+        clean_hardware = dict(existing.get("hardware", {})) if existing else {}
+    elif not isinstance(hardware, Mapping):
+        raise ModelAssetError("managed model hardware metadata is invalid")
+    else:
+        clean_hardware = dict(hardware)
+
+    asset = {
+        "id": existing.get("id") if existing else _ollama_asset_id(owner, normalized_key),
+        "user_id": owner,
+        "kind": "chat",
+        "key": normalized_key,
+        "label": _optional_metadata_string(label) or (str(existing.get("label")) if existing else normalized_key),
+        "version": preserved("version", version),
+        "source_url": preserved("source_url", source_url),
+        "source_revision": preserved("source_revision", source_revision),
+        "license_identifier": preserved("license_identifier", license_identifier),
+        "license_url": preserved("license_url", license_url),
+        "attribution": preserved("attribution", attribution),
+        "ownership": "managed",
+        "root_path": OLLAMA_ROOT_PATH,
+        "files": [],
+        "content_identity": identity,
+        "capabilities": clean_capabilities,
+        "hardware": clean_hardware,
+        "metadata_status": clean_status,
+        "lora_family": None,
+        "base_model_key": None,
+        "trigger_words": [],
+        "default_strength": None,
+    }
+    reconciled = db.upsert_model_asset(asset)
+    if not reconciled:
+        raise ModelAssetError("Ollama model asset could not be recorded")
+    return _asset_health(reconciled)
+
+
 def _asset_file_path(asset: Mapping[str, object], file: Mapping[str, object]) -> Path:
     root = _canonical_folder(asset.get("root_path"))
     relative = _safe_relative(file.get("relative_path"))
@@ -623,6 +802,8 @@ def _asset_file_path(asset: Mapping[str, object], file: Mapping[str, object]) ->
 
 
 def _asset_health(asset: dict) -> dict:
+    if asset.get("kind") == "chat":
+        return _ollama_asset_health(asset)
     files = [item for item in asset.get("files", []) if isinstance(item, dict)]
     missing: list[str] = []
     mismatched: list[str] = []
@@ -653,6 +834,47 @@ def _asset_health(asset: dict) -> dict:
     return asset
 
 
+def _ollama_asset_health(asset: dict) -> dict:
+    """Refresh a chat asset from Ollama without touching its blob store."""
+
+    identity = asset.get("content_identity")
+    asset["missing_files"] = []
+    asset["mismatched_files"] = []
+    try:
+        expected = _ollama_identity(identity)
+    except ModelAssetError:
+        expected = None
+    if expected is None:
+        asset["verified"] = False
+        asset["missing_files"] = [f"ollama:{asset.get('key') or 'model'}"]
+        asset["size_bytes"] = 0
+        asset["verified_bytes"] = 0
+        return asset
+
+    try:
+        from api import models_download
+
+        current = _ollama_identity(models_download.get_chat_model_metadata(str(asset.get("key") or "")))
+    except Exception:
+        # A missing/unreachable Ollama registry is a health failure, not proof
+        # that an asset's provider identity still exists.
+        asset["verified"] = False
+        asset["missing_files"] = [f"ollama:{asset.get('key') or expected['model']}"]
+        asset["size_bytes"] = expected["size_bytes"]
+        asset["verified_bytes"] = 0
+        return asset
+    if current["digest"] != expected["digest"] or current["model"] != expected["model"]:
+        asset["verified"] = False
+        asset["mismatched_files"] = [f"ollama:{expected['model']}"]
+        asset["size_bytes"] = expected["size_bytes"]
+        asset["verified_bytes"] = 0
+        return asset
+    asset["verified"] = True
+    asset["size_bytes"] = expected["size_bytes"]
+    asset["verified_bytes"] = expected["size_bytes"]
+    return asset
+
+
 def list_assets(user_id: str = "local", kind: str | None = None) -> list[dict]:
     owner = user_id.strip() or "local"
     if kind is not None and kind not in ASSET_KINDS:
@@ -666,7 +888,7 @@ def list_assets(user_id: str = "local", kind: str | None = None) -> list[dict]:
 def import_folder(path: object, kind: str, user_id: str = "local") -> dict:
     owner = user_id.strip() or "local"
     normalized_kind = str(kind or "").strip().casefold()
-    if normalized_kind not in ASSET_KINDS:
+    if normalized_kind not in FOLDER_ASSET_KINDS:
         raise ModelAssetError("model asset imports support image, video, and LoRA folders")
     root = _canonical_folder(path)
     records, skipped = _scan_files(root)
@@ -750,12 +972,20 @@ def removal_preview(asset_id: str, user_id: str = "local") -> dict:
     references = db.model_asset_references(asset, owner)
     blocking_references = db.blocking_model_asset_references(asset, owner)
     connected = asset.get("ownership") == "connected"
+    is_ollama = asset.get("kind") == "chat"
     return {
         "asset": asset,
         "references": references,
         "can_remove": not blocking_references,
-        "can_delete_files": asset.get("ownership") == "managed" and not blocking_references,
+        "can_delete_files": (
+            asset.get("ownership") == "managed"
+            and not blocking_references
+            and (not is_ollama or bool(asset.get("verified")))
+        ),
         "file_removal_note": (
+            "Ollama owns this model's shared content-addressed storage. Jinx will use Ollama's supported delete API; it will never unlink shared blobs."
+            if is_ollama
+            else
             "This connected folder belongs to you; removing it from Jinx only forgets the inventory."
             if connected
             else "Only the exact verified files listed here may be removed."
@@ -784,6 +1014,25 @@ def remove_asset(
         raise ModelAssetError("explicit confirmation is required before removing a model asset")
     if delete_files and asset.get("ownership") != "managed":
         raise ModelAssetError("connected model files are not owned by Jinx and cannot be deleted")
+    if asset.get("kind") == "chat":
+        if delete_files:
+            if not asset.get("verified"):
+                raise ModelAssetConflict("Ollama model identity could not be verified; refusing to delete it")
+            identity = _ollama_identity(asset.get("content_identity"))
+            try:
+                from api import models_download
+
+                models_download.delete_chat_model(
+                    str(identity["model"]),
+                    expected_digest=str(identity["digest"]),
+                )
+            except ModelAssetError:
+                raise
+            except Exception as exc:
+                raise ModelAssetError(f"could not remove the Ollama model: {exc}") from exc
+        if not db.delete_model_asset(asset_id, owner):
+            raise ModelAssetError("model asset was removed by another operation")
+        return {"ok": True, "asset_id": asset_id, "files_deleted": bool(delete_files)}
     if delete_files:
         root = _canonical_folder(asset.get("root_path"))
         if not _is_managed_root(root):
@@ -1013,6 +1262,8 @@ def start_move(asset_id: str, target_root: object, user_id: str = "local") -> st
     asset = db.get_model_asset(asset_id, owner)
     if asset is None:
         raise ModelAssetError("unknown model asset")
+    if asset.get("kind") == "chat":
+        raise ModelAssetError("Ollama chat assets use provider-owned storage and cannot be moved here")
     references = db.blocking_model_asset_references(asset, owner)
     if references:
         raise ModelAssetConflict("model asset is in use; finish active work before moving it", references=references)
@@ -1127,6 +1378,7 @@ def rollback_move(user_id: str = "local") -> dict:
 
 __all__ = [
     "ASSET_KINDS",
+    "FOLDER_ASSET_KINDS",
     "ModelAssetConflict",
     "ModelAssetError",
     "cancel_move",
@@ -1134,6 +1386,7 @@ __all__ = [
     "list_assets",
     "move_status",
     "reconcile_managed_asset",
+    "reconcile_ollama_asset",
     "remove_asset",
     "removal_preview",
     "resume_move_job",

@@ -9,6 +9,9 @@ except the checkpoint's own host (Hugging Face) and the local Ollama server
 "no cloud fallback, no cloud APIs used at runtime" posture as the rest of
 the app.
 """
+import hashlib
+import json
+import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
@@ -23,6 +26,7 @@ from api.providers.ollama import OllamaProvider
 _CHUNK_SIZE = 8 * 1024 * 1024
 
 _ollama = OllamaProvider()
+_CHAT_PULL_START_LOCK = threading.Lock()
 
 # Maps a registry entry's `type` to which of its own fields point at a model
 # file, and which ComfyUI models/ subfolder that file lives in. This is how
@@ -67,6 +71,14 @@ _FIELD_SUBFOLDERS = {
 
 class OllamaUnavailableError(RuntimeError):
     """The local Ollama model registry could not be queried."""
+
+
+class OllamaModelVerificationError(RuntimeError):
+    """Ollama responded, but did not provide a safe model identity."""
+
+
+class OllamaModelNotFoundError(OllamaModelVerificationError):
+    """Ollama does not currently list the requested model tag."""
 
 
 def _registry_for(kind: str) -> dict:
@@ -169,6 +181,127 @@ def _chat_model_hint(entry: dict) -> str | None:
         and str(part).strip().casefold() not in {"unknown", "n/a", "none"}
     ]
     return " · ".join(dict.fromkeys(useful)) or None
+
+
+def _safe_ollama_details(value: object) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        raise OllamaModelVerificationError("Ollama did not return model details")
+    details: dict[str, str] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not key or len(key) > 64:
+            raise OllamaModelVerificationError("Ollama returned invalid model details")
+        if isinstance(item, dict | list | tuple | set) or item is None:
+            raise OllamaModelVerificationError("Ollama returned invalid model details")
+        text = str(item)
+        if len(text) > 256 or any(ord(char) < 0x20 for char in text):
+            raise OllamaModelVerificationError("Ollama returned invalid model details")
+        details[key] = text
+    return {key: details[key] for key in sorted(details)}
+
+
+def get_chat_model_metadata(tag: str) -> dict[str, object]:
+    """Verify one installed Ollama model through its supported local APIs.
+
+    ``/api/tags`` is the only supported source of the model content digest and
+    byte size. ``/api/show`` is required as a second provider check and gives
+    us bounded model details/capabilities. Jinx never hashes Ollama's private
+    shared blob store and never treats it as a regular file manifest.
+    """
+
+    candidate = str(tag or "").strip()
+    if not candidate or len(candidate) > 512 or any(ord(char) < 0x20 for char in candidate):
+        raise OllamaModelVerificationError("Ollama model tag is invalid")
+    try:
+        entries = _ollama.tags()
+    except Exception as exc:
+        if isinstance(exc, OllamaModelVerificationError):
+            raise
+        raise OllamaUnavailableError("could not reach Ollama's model registry") from exc
+    matched: dict | None = None
+    canonical: str | None = None
+    for entry in entries:
+        name = _canonical_chat_tag(entry)
+        aliases = {name}
+        alias = entry.get("name")
+        if isinstance(alias, str) and alias.strip():
+            aliases.add(alias.strip())
+        if name and candidate in aliases:
+            matched = entry
+            canonical = name
+            break
+    if matched is None or canonical is None:
+        raise OllamaModelNotFoundError(f"Ollama model {candidate!r} is not installed")
+    digest = matched.get("digest")
+    if not isinstance(digest, str) or len(digest) != 64 or any(char not in "0123456789abcdefABCDEF" for char in digest):
+        raise OllamaModelVerificationError("Ollama did not report an exact model digest from /api/tags")
+    size = matched.get("size")
+    if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        raise OllamaModelVerificationError("Ollama did not report an exact model size from /api/tags")
+    shown = _ollama.show(canonical)
+    details = _safe_ollama_details(shown.get("details"))
+    capabilities = shown.get("capabilities")
+    if not isinstance(capabilities, list) or any(
+        not isinstance(item, str) or not item.strip() or len(item) > 64 or any(ord(char) < 0x20 for char in item)
+        for item in capabilities
+    ):
+        raise OllamaModelVerificationError("Ollama did not return valid model capabilities from /api/show")
+    normalized_capabilities = sorted(set(item.strip() for item in capabilities))
+    modified_at = matched.get("modified_at")
+    if modified_at is not None and (
+        not isinstance(modified_at, str)
+        or len(modified_at) > 128
+        or any(ord(char) < 0x20 for char in modified_at)
+    ):
+        raise OllamaModelVerificationError("Ollama returned invalid model modification metadata")
+    fingerprint_material = {
+        "model": canonical,
+        "details": details,
+        "capabilities": normalized_capabilities,
+        "modified_at": modified_at,
+    }
+    metadata_sha256 = hashlib.sha256(
+        json.dumps(fingerprint_material, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return {
+        "provider": "ollama",
+        "model": canonical,
+        "digest": digest.casefold(),
+        "size_bytes": size,
+        "modified_at": modified_at,
+        "details": details,
+        "capabilities": normalized_capabilities,
+        "metadata_sha256": metadata_sha256,
+    }
+
+
+def delete_chat_model(tag: str, *, expected_digest: str | None = None) -> None:
+    """Delete one model only through Ollama, after identity verification."""
+
+    metadata = get_chat_model_metadata(tag)
+    actual_digest = str(metadata["digest"])
+    if expected_digest is not None and actual_digest != expected_digest.casefold():
+        raise OllamaModelVerificationError("Ollama model digest changed; refusing to delete a different model")
+    _ollama.delete(str(metadata["model"]))
+    try:
+        get_chat_model_metadata(str(metadata["model"]))
+    except OllamaModelNotFoundError:
+        return
+    raise OllamaModelVerificationError("Ollama still reports the model after deletion")
+
+
+def active_chat_download_job(key: str, user_id: str = "local") -> dict | None:
+    """Return an existing queued/running pull for this logical model tag."""
+
+    candidate = str(key or "").strip()
+    owner = str(user_id or "").strip() or "local"
+    for job in db.list_jobs(
+        owner,
+        kinds={"model_download", "model_catalog_download"},
+        statuses=job_states.ACTIVE_STATUSES,
+    ):
+        if job.get("model") in {f"chat:{candidate}", f"catalog:{candidate}"}:
+            return job
+    return None
 
 
 def list_chat_models() -> list[dict]:
@@ -444,7 +577,12 @@ def _run_image_video_download(
     return {"progress": 1.0}
 
 
-def _run_chat_pull(job_id: str, tag: str) -> dict | None:
+def _run_chat_pull(
+    job_id: str,
+    tag: str,
+    *,
+    asset_metadata: Mapping[str, object] | None = None,
+) -> dict | None:
     started_at = time.monotonic()
     for data in _ollama.pull(tag):
         if db.job_cancel_requested(job_id):
@@ -469,7 +607,74 @@ def _run_chat_pull(job_id: str, tag: str) -> dict | None:
             speed_bps=speed,
             eta_seconds=eta,
         )
-    return {"progress": 1.0}
+    # A pull stream ending successfully is not enough evidence to register a
+    # model. Ollama's provider APIs must expose an exact digest and metadata
+    # before the durable asset is marked ready.
+    metadata = get_chat_model_metadata(tag)
+    if asset_metadata is None:
+        asset_metadata = {
+            "key": tag,
+            "label": tag,
+            "metadata_status": "missing",
+        }
+    try:
+        reconciled = model_assets.reconcile_ollama_asset(
+            asset_metadata.get("key") or tag,
+            metadata,
+            user_id=str(asset_metadata.get("user_id") or "local"),
+            label=asset_metadata.get("label") or tag,
+            version=asset_metadata.get("version"),
+            source_url=asset_metadata.get("source_url"),
+            source_revision=asset_metadata.get("source_revision"),
+            license_identifier=asset_metadata.get("license_identifier"),
+            license_url=asset_metadata.get("license_url"),
+            attribution=asset_metadata.get("attribution"),
+            capabilities=asset_metadata.get("capabilities"),
+            hardware=asset_metadata.get("hardware"),
+            metadata_status=asset_metadata.get("metadata_status") or "missing",
+        )
+    except model_assets.ModelAssetError as exc:
+        raise RuntimeError(f"Ollama pull completed but could not be recorded: {exc}") from exc
+    _set_job(
+        job_id,
+        status_text=f"Verified {reconciled['label']} through Ollama",
+        progress=1.0,
+        bytes_done=int(metadata["size_bytes"]),
+        bytes_total=int(metadata["size_bytes"]),
+        speed_bps=None,
+        eta_seconds=None,
+    )
+    return {
+        "progress": 1.0,
+        "bytes_done": int(metadata["size_bytes"]),
+        "bytes_total": int(metadata["size_bytes"]),
+        "status_text": f"Verified {reconciled['label']} through Ollama",
+    }
+
+
+def run_catalog_chat_pull(job_id: str, entry: Mapping[str, object], user_id: str = "local") -> dict | None:
+    """Pull a signed-catalog Ollama entry and persist its verified identity."""
+
+    source = entry.get("source") if isinstance(entry.get("source"), Mapping) else {}
+    license_info = entry.get("license") if isinstance(entry.get("license"), Mapping) else {}
+    return _run_chat_pull(
+        job_id,
+        str(entry.get("key") or ""),
+        asset_metadata={
+            "key": entry.get("key"),
+            "user_id": user_id,
+            "label": entry.get("label"),
+            "version": entry.get("version"),
+            "source_url": source.get("url"),
+            "source_revision": source.get("revision"),
+            "license_identifier": license_info.get("identifier"),
+            "license_url": license_info.get("url"),
+            "attribution": entry.get("attribution"),
+            "capabilities": entry.get("capabilities"),
+            "hardware": entry.get("hardware"),
+            "metadata_status": "supported",
+        },
+    )
 
 
 def _download_metadata(kind: str, key: str) -> dict[str, object]:
@@ -494,6 +699,11 @@ def _download_metadata(kind: str, key: str) -> dict[str, object]:
 
 
 def start_download_job(kind: str, key: str, user_id: str = "local") -> str:
+    if kind == "chat":
+        with _CHAT_PULL_START_LOCK:
+            existing = active_chat_download_job(key, user_id)
+            if existing is not None:
+                return str(existing["id"])
     metadata = _download_metadata(kind, key)
     owner = str(user_id or "").strip() or "local"
     job_id = db.create_job(

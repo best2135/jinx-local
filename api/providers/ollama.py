@@ -8,10 +8,11 @@ shouldn't need to know whether the failure came from `requests` (ComfyUI) or
 `requests.post(f"{LOCAL_LLM_URL}/api/pull", ...)` streaming call that used to
 live directly in models_download.py.
 
-Ollama tag discovery (`GET /api/tags`) deliberately stays in
-models_download.py: chat-model discovery is a different concern
-(installed-model listing) from the chat/pull operations this class wraps.
-See ARCHITECTURE.md, "Models and LoRAs".
+The model lifecycle methods use only Ollama's supported local API endpoints:
+``/api/tags`` for the content digest, ``/api/show`` for model metadata, and
+``/api/delete`` for provider-owned removal. Jinx never walks or unlinks
+Ollama's shared content-addressed store. See ARCHITECTURE.md, "Models and
+LoRAs".
 """
 import json
 import urllib.error
@@ -21,7 +22,7 @@ import requests
 
 from api import llm
 from api.config import LOCAL_LLM_URL
-from api.providers import ProviderUnavailableError
+from api.providers import ProviderConfigurationError, ProviderUnavailableError
 
 
 class OllamaProvider:
@@ -55,3 +56,50 @@ class OllamaProvider:
                 if data.get("error"):
                     raise RuntimeError(data["error"])
                 yield data
+
+    def tags(self) -> list[dict]:
+        """Return Ollama's installed model records from ``/api/tags``."""
+
+        try:
+            response = requests.get(f"{LOCAL_LLM_URL.rstrip('/')}/api/tags", timeout=5)
+            response.raise_for_status()
+            payload = response.json()
+        except requests.RequestException as exc:
+            raise ProviderUnavailableError("could not reach Ollama's model registry") from exc
+        except ValueError as exc:
+            raise ProviderConfigurationError("Ollama returned invalid model registry JSON") from exc
+        if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+            raise ProviderConfigurationError("Ollama returned an invalid model registry response")
+        return [item for item in payload["models"] if isinstance(item, dict)]
+
+    def show(self, tag: str) -> dict:
+        """Return supported model metadata from Ollama's ``/api/show``."""
+
+        try:
+            response = requests.post(
+                f"{LOCAL_LLM_URL.rstrip('/')}/api/show",
+                json={"model": tag, "verbose": False},
+                timeout=10,
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except requests.RequestException as exc:
+            raise ProviderUnavailableError("could not read Ollama model metadata") from exc
+        except ValueError as exc:
+            raise ProviderConfigurationError("Ollama returned invalid model metadata JSON") from exc
+        if not isinstance(payload, dict):
+            raise ProviderConfigurationError("Ollama returned an invalid model metadata response")
+        return payload
+
+    def delete(self, tag: str) -> None:
+        """Request provider-owned model deletion through ``/api/delete``."""
+
+        try:
+            response = requests.delete(
+                f"{LOCAL_LLM_URL.rstrip('/')}/api/delete",
+                json={"model": tag},
+                timeout=30,
+            )
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            raise ProviderUnavailableError("could not remove the Ollama model") from exc

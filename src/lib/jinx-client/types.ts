@@ -331,6 +331,7 @@ export interface JinxModelAsset {
   ownership: JinxModelAssetOwnership;
   root_path: string;
   files: JinxModelAssetFile[];
+  content_identity: Record<string, unknown>;
   capabilities: string[];
   hardware: Record<string, unknown>;
   metadata_status: JinxModelAssetMetadataStatus;

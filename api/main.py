@@ -324,6 +324,7 @@ class ModelAssetInfo(BaseModel):
     ownership: Literal["managed", "connected"]
     root_path: str
     files: list[ModelAssetFileResponse] = Field(default_factory=list)
+    content_identity: dict[str, object] = Field(default_factory=dict)
     capabilities: list[str] = Field(default_factory=list)
     hardware: dict[str, object] = Field(default_factory=dict)
     metadata_status: Literal["supported", "imported", "unavailable", "missing"] = "imported"
@@ -1986,7 +1987,7 @@ def _model_asset_error(exc: model_assets.ModelAssetError) -> HTTPException:
 
 @app.get("/desktop/model-assets", response_model=ModelAssetListResponse)
 async def desktop_model_assets_route(
-    kind: Literal["image", "video", "lora"] | None = None,
+    kind: Literal["chat", "image", "video", "lora"] | None = None,
     x_internal_secret: str | None = Header(default=None),
 ):
     """List the explicit Model Library inventory and current file health."""

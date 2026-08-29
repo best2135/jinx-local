@@ -548,6 +548,9 @@ def _run_catalog_download(
     # source/license update while this job waited in the bounded queue cannot
     # turn an old authorization into a new download.
     _, current = _catalog_entry_for_download(entry["key"])
+    if current["kind"] == "chat":
+        return models_download.run_catalog_chat_pull(job_id, current, user_id)
+
     token = _token_for_entry(current)
     files = current["files"]
     if not isinstance(files, list) or not files:
@@ -633,6 +636,10 @@ def _run_catalog_download(
 
 def start_catalog_download(key: str, user_id: str = "local") -> str:
     verified, entry = _catalog_entry_for_download(key)
+    if entry["kind"] == "chat":
+        existing = models_download.active_chat_download_job(str(entry["key"]), user_id)
+        if existing is not None:
+            return str(existing["id"])
     # Credential checks happen before creating a durable job so the UI gets a
     # useful authorization error instead of a fake queued state.
     _token_for_entry(entry)

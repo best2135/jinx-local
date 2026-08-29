@@ -466,6 +466,7 @@ def _migration_model_assets(conn: sqlite3.Connection) -> None:
           ownership TEXT NOT NULL CHECK(ownership IN ('managed', 'connected')),
           root_path TEXT NOT NULL,
           files_json TEXT NOT NULL DEFAULT '[]',
+          content_identity_json TEXT NOT NULL DEFAULT '{}',
           capabilities_json TEXT NOT NULL DEFAULT '[]',
           hardware_json TEXT NOT NULL DEFAULT '{}',
           metadata_status TEXT NOT NULL DEFAULT 'imported',
@@ -489,6 +490,19 @@ def _migration_model_assets(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_model_asset_content_identity(conn: sqlite3.Connection) -> None:
+    """Add provider-owned identity separate from filesystem manifests.
+
+    Ollama owns a shared content-addressed store, so a chat model cannot be
+    represented as a list of paths that Jinx may hash, move, or unlink. The
+    identity is instead the provider's verified metadata (the digest returned
+    by ``/api/tags`` plus bounded ``/api/show`` facts). Keep this additive for
+    databases created before chat assets were tracked.
+    """
+
+    _add_column_if_missing(conn, "model_assets", "content_identity_json", "TEXT NOT NULL DEFAULT '{}'")
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
@@ -507,6 +521,7 @@ _MIGRATIONS = (
     (15, _migration_image_lora_library),
     (16, _migration_download_queue),
     (17, _migration_model_assets),
+    (18, _migration_model_asset_content_identity),
 )
 
 
@@ -784,7 +799,7 @@ def delete_job(job_id: str, user_id: str | None = None) -> bool:
 # --- Model Library assets --------------------------------------------------
 
 _MODEL_ASSET_JSON_FIELDS = frozenset(
-    {"files", "capabilities", "hardware", "trigger_words"}
+    {"files", "content_identity", "capabilities", "hardware", "trigger_words"}
 )
 
 
@@ -794,6 +809,7 @@ def _decode_model_asset(row: sqlite3.Row | dict) -> dict:
     item = dict(row)
     for field, column, fallback in (
         ("files", "files_json", []),
+        ("content_identity", "content_identity_json", {}),
         ("capabilities", "capabilities_json", []),
         ("hardware", "hardware_json", {}),
         ("trigger_words", "trigger_words_json", []),
@@ -804,6 +820,8 @@ def _decode_model_asset(row: sqlite3.Row | dict) -> dict:
             value = fallback
         if field == "files" and not isinstance(value, list):
             value = []
+        if field == "content_identity" and not isinstance(value, dict):
+            value = {}
         if field == "capabilities" and not isinstance(value, list):
             value = []
         if field == "hardware" and not isinstance(value, dict):
@@ -834,10 +852,17 @@ def _normalize_model_asset(asset: dict[str, object]) -> dict[str, object]:
     if metadata_status not in {"supported", "imported", "unavailable", "missing"}:
         raise ValueError("model asset metadata status is invalid")
     files = asset.get("files", [])
+    content_identity = asset.get("content_identity", {})
     capabilities = asset.get("capabilities", [])
     hardware = asset.get("hardware", {})
     trigger_words = asset.get("trigger_words", [])
-    if not isinstance(files, list) or not isinstance(capabilities, list) or not isinstance(hardware, dict) or not isinstance(trigger_words, list):
+    if (
+        not isinstance(files, list)
+        or not isinstance(content_identity, dict)
+        or not isinstance(capabilities, list)
+        or not isinstance(hardware, dict)
+        or not isinstance(trigger_words, list)
+    ):
         raise ValueError("model asset metadata has an invalid JSON field")
     normalized = dict(asset)
     normalized.update(
@@ -847,6 +872,7 @@ def _normalize_model_asset(asset: dict[str, object]) -> dict[str, object]:
             "ownership": ownership,
             "metadata_status": metadata_status,
             "files": files,
+            "content_identity": content_identity,
             "capabilities": capabilities,
             "hardware": hardware,
             "trigger_words": trigger_words,
@@ -873,6 +899,7 @@ def _model_asset_values(asset: dict[str, object], now: str, *, asset_id: str | N
         str(asset["ownership"]),
         str(asset["root_path"]),
         json.dumps(asset["files"], separators=(",", ":")),
+        json.dumps(asset["content_identity"], separators=(",", ":")),
         json.dumps(asset["capabilities"], separators=(",", ":")),
         json.dumps(asset["hardware"], separators=(",", ":")),
         str(asset["metadata_status"]),
@@ -895,9 +922,9 @@ def create_model_asset(asset: dict[str, object]) -> dict:
             "INSERT INTO model_assets ("
             "id, user_id, kind, key, label, version, source_url, source_revision, "
             "license_identifier, license_url, attribution, ownership, root_path, files_json, "
-            "capabilities_json, hardware_json, metadata_status, lora_family, base_model_key, "
+            "content_identity_json, capabilities_json, hardware_json, metadata_status, lora_family, base_model_key, "
             "trigger_words_json, default_strength, created_at, updated_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ") VALUES (" + ", ".join("?" for _ in range(24)) + ")",
             _model_asset_values(normalized, now),
         )
         row = conn.execute("SELECT * FROM model_assets WHERE id = ?", (str(normalized["id"]),)).fetchone()
@@ -939,14 +966,15 @@ def upsert_model_asset(asset: dict[str, object]) -> dict:
             "INSERT INTO model_assets ("
             "id, user_id, kind, key, label, version, source_url, source_revision, "
             "license_identifier, license_url, attribution, ownership, root_path, files_json, "
-            "capabilities_json, hardware_json, metadata_status, lora_family, base_model_key, "
+            "content_identity_json, capabilities_json, hardware_json, metadata_status, lora_family, base_model_key, "
             "trigger_words_json, default_strength, created_at, updated_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            ") VALUES (" + ", ".join("?" for _ in range(24)) + ") "
             "ON CONFLICT(user_id, kind, key, root_path) DO UPDATE SET "
             "label = excluded.label, version = excluded.version, source_url = excluded.source_url, "
             "source_revision = excluded.source_revision, license_identifier = excluded.license_identifier, "
             "license_url = excluded.license_url, attribution = excluded.attribution, "
             "ownership = excluded.ownership, files_json = excluded.files_json, "
+            "content_identity_json = excluded.content_identity_json, "
             "capabilities_json = excluded.capabilities_json, hardware_json = excluded.hardware_json, "
             "metadata_status = excluded.metadata_status, lora_family = excluded.lora_family, "
             "base_model_key = excluded.base_model_key, trigger_words_json = excluded.trigger_words_json, "
