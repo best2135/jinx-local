@@ -179,6 +179,37 @@ interface StartupProblem {
   message: string;
 }
 
+interface NativeDiagnosticsSnapshot {
+  contractVersion: number;
+  collectedAt: string;
+  appVersion: string;
+  runtimeManifestVersion: string | null;
+  runtime: {
+    phase: string;
+    restartAttempts: number;
+    error: string | null;
+    logTail: string[];
+  };
+  updater: {
+    phase: string;
+    currentRuntimeManifestVersion: string;
+    currentCatalogVersion: string;
+    action: string | null;
+    pendingApply: boolean;
+    canRollback: boolean;
+    productionTrustReady: boolean;
+    error: string | null;
+  };
+  repairActions: Array<{
+    id: string;
+    command: string;
+    label: string;
+    status: string;
+    description: string;
+    reason: string | null;
+  }>;
+}
+
 interface CatalogDownloadState extends ModelCatalogDownloadStatus {
   key: string;
   jobId: string;
@@ -353,6 +384,8 @@ function App() {
   const [shellState, setShellState] = useState<ShellState>("starting");
   const [shellDetail, setShellDetail] = useState("Checking the managed runtime.");
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
+  const [nativeDiagnostics, setNativeDiagnostics] = useState<NativeDiagnosticsSnapshot | null>(null);
+  const [nativeDiagnosticsError, setNativeDiagnosticsError] = useState<string | null>(null);
   const [handshake, setHandshake] = useState<HandshakeSnapshot | null>(null);
   const [desktopHandshake, setDesktopHandshake] = useState<DesktopHandshake | null>(null);
   const [desktopClient, setDesktopClient] = useState<JinxClient | null>(null);
@@ -363,6 +396,7 @@ function App() {
   const [starter, setStarter] = useState<StarterModelStatus | null>(null);
   const [manifestPlan, setManifestPlan] = useState<ManifestPlan | null>(null);
   const [manifestStatus, setManifestStatus] = useState<ManifestStatus | null>(null);
+  const [manifestRestartPending, setManifestRestartPending] = useState(false);
   const [manifestError, setManifestError] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<ModelCatalogSnapshot | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -377,6 +411,8 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const handshakeInFlight = useRef(false);
+  const manifestRestartPendingRef = useRef(false);
+  const manifestRestartInFlight = useRef(false);
   const mounted = useRef(true);
 
   const updateBackendActivity = useCallback((activity: DownloadsActivity) => {
@@ -481,6 +517,94 @@ function App() {
     applyRuntime(next);
   }, [applyRuntime]);
 
+  const restartRuntime = useCallback(async () => {
+    await perform("runtime:restart", async () => {
+      setDesktopClient(null);
+      setDesktopHandshake(null);
+      setHandshake(null);
+      setStartupProblem(null);
+      setShellState("starting");
+      setShellDetail("Restarting the managed runtime once, then checking its contract.");
+      await invoke("runtime_restart");
+      await refreshRuntime();
+    });
+  }, [perform, refreshRuntime]);
+
+  const refreshNativeDiagnostics = useCallback(async () => {
+    if (!window.__TAURI__?.core) return;
+    try {
+      const snapshot = await invoke<NativeDiagnosticsSnapshot>("native_diagnostics_snapshot");
+      if (mounted.current) {
+        setNativeDiagnostics(snapshot);
+        setNativeDiagnosticsError(null);
+      }
+    } catch (cause) {
+      if (mounted.current) setNativeDiagnosticsError(safeMessage(cause));
+    }
+  }, []);
+
+  const restartAfterManifest = useCallback(async () => {
+    if (manifestRestartInFlight.current) return;
+    manifestRestartInFlight.current = true;
+    manifestRestartPendingRef.current = false;
+    setManifestRestartPending(false);
+    try {
+      setDesktopClient(null);
+      setDesktopHandshake(null);
+      setHandshake(null);
+      setStartupProblem(null);
+      setShellState("starting");
+      setShellDetail("Runtime files are verified. Starting the managed runtime now.");
+      await invoke("runtime_restart");
+      await refreshRuntime();
+      if (mounted.current) setNotice("Verified runtime files are ready. The local runtime has restarted.");
+    } catch (cause) {
+      if (mounted.current) {
+        const message = safeMessage(cause);
+        setError(message);
+        setStartupProblem({ kind: "failed", message });
+      }
+    } finally {
+      manifestRestartInFlight.current = false;
+    }
+  }, [refreshRuntime]);
+
+  useEffect(() => {
+    if (!manifestRestartPending || manifestStatus?.phase !== "complete") return;
+    const timer = window.setTimeout(() => void restartAfterManifest(), 0);
+    return () => window.clearTimeout(timer);
+  }, [manifestRestartPending, manifestStatus?.phase, restartAfterManifest]);
+
+  // Event delivery is preferred, but polling keeps first-run setup working in
+  // WebViews that deny event subscriptions. The flag is set only after the
+  // user starts a new staging attempt, so an already-complete manifest never
+  // causes a surprise restart on launch.
+  useEffect(() => {
+    if (!manifestRestartPending) return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const status = await invoke<ManifestStatus>("runtime_manifest_status");
+        if (active && mounted.current) {
+          setManifestStatus(status);
+          if (status.phase === "error" || status.phase === "cancelled") {
+            manifestRestartPendingRef.current = false;
+            setManifestRestartPending(false);
+          }
+        }
+      } catch {
+        // The event listener or the next poll can recover from a transient
+        // command failure without changing the verified staging state.
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 750);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [manifestRestartPending]);
+
   useEffect(() => {
     mounted.current = true;
     const unlisteners: Array<() => void> = [];
@@ -541,6 +665,10 @@ function App() {
       if (mounted.current) {
         setManifestStatus(payload);
         if (payload.phase === "error") setManifestError(safeMessage(payload.error));
+        if (payload.phase === "error" || payload.phase === "cancelled") {
+          manifestRestartPendingRef.current = false;
+          setManifestRestartPending(false);
+        }
       }
     });
     return () => {
@@ -548,6 +676,16 @@ function App() {
       unlisteners.forEach((unlisten) => unlisten());
     };
   }, [applyRuntime, refreshRuntime]);
+
+  useEffect(() => {
+    if (view !== "diagnostics" || !window.__TAURI__?.core) return;
+    const initialRefresh = window.setTimeout(() => void refreshNativeDiagnostics(), 0);
+    const timer = window.setInterval(() => void refreshNativeDiagnostics(), 5000);
+    return () => {
+      window.clearTimeout(initialRefresh);
+      window.clearInterval(timer);
+    };
+  }, [refreshNativeDiagnostics, view]);
 
   useEffect(() => {
     if (view !== "runtime") return;
@@ -670,6 +808,8 @@ function App() {
       setManifestError(null);
       try {
         await invoke("runtime_manifest_start");
+        manifestRestartPendingRef.current = true;
+        setManifestRestartPending(true);
         const status = await invoke<ManifestStatus>("runtime_manifest_status");
         setManifestStatus(status);
       } catch (cause) {
@@ -690,6 +830,8 @@ function App() {
     await perform("runtime:repair", async () => {
       setManifestError(null);
       await invoke("runtime_manifest_repair");
+      manifestRestartPendingRef.current = true;
+      setManifestRestartPending(true);
       const [plan, status] = await Promise.all([
         invoke<ManifestPlan>("runtime_manifest_plan"),
         invoke<ManifestStatus>("runtime_manifest_status"),
@@ -699,6 +841,19 @@ function App() {
       setNotice("Verified runtime files were checked again. Resume when ready.");
     });
   }, [perform]);
+
+  const runNativeRepair = useCallback(async (action: NativeDiagnosticsSnapshot["repairActions"][number]) => {
+    if (action.status !== "supported") return;
+    if (action.command === "native_diagnostics_snapshot") {
+      await refreshNativeDiagnostics();
+    } else if (action.command === "runtime_restart") {
+      await restartRuntime();
+      await refreshNativeDiagnostics();
+    } else if (action.command === "runtime_manifest_repair") {
+      await repairManifest();
+      await refreshNativeDiagnostics();
+    }
+  }, [refreshNativeDiagnostics, repairManifest, restartRuntime]);
 
   const loadCatalog = useCallback(async (refresh = false) => {
     if (refresh) setCatalogRefreshing(true);
@@ -891,19 +1046,6 @@ function App() {
     };
   }, [activeModelJobId, activeModelJobStatus, loadCatalog, view]);
 
-  const restartRuntime = useCallback(async () => {
-    await perform("runtime:restart", async () => {
-      setDesktopClient(null);
-      setDesktopHandshake(null);
-      setHandshake(null);
-      setStartupProblem(null);
-      setShellState("starting");
-      setShellDetail("Restarting the managed runtime once, then checking its contract.");
-      await invoke("runtime_restart");
-      await refreshRuntime();
-    });
-  }, [perform, refreshRuntime]);
-
   const shellDiagnostics = useMemo(() => {
     const componentDetails = handshake
       ? COMPONENT_NAMES.map((name) => `${name}: ${handshake.components[name].status}`).join(" · ")
@@ -935,7 +1077,9 @@ function App() {
   useEffect(() => {
     if (view !== "starter" || catalog?.status !== "verified" || !recommendedStarterEntry) return;
     const selectedIsKnown = selectedStarterKey !== null && starterEntries.some((entry) => entry.key === selectedStarterKey);
-    if (!selectedIsKnown) setSelectedStarterKey(recommendedStarterEntry.key);
+    if (selectedIsKnown) return;
+    const timer = window.setTimeout(() => setSelectedStarterKey(recommendedStarterEntry.key), 0);
+    return () => window.clearTimeout(timer);
   }, [catalog?.status, recommendedStarterEntry, selectedStarterKey, starterEntries, view]);
 
   const renderWelcome = () => (
@@ -1082,6 +1226,8 @@ function App() {
       <p className="lede">Diagnostics only shows the managed process, the authenticated handshake, and checks from this setup. It never prints or stores the loopback access token.</p>
       <div className="diagnostic-summary"><span className={`status-mark ${shellState}`}>{statusIcon(shellState)}</span><div><strong>{SHELL_LABELS[shellState]}</strong><p>{shellDiagnostics}</p></div></div>
       <div className="diagnostic-grid"><div><span className="summary-label">Runtime phase</span><strong>{runtimeStatus?.phase ?? "unknown"}</strong><small>{runtimeStatus?.baseUrl ? `Loopback port ${runtimeStatus.port}` : "No endpoint exposed"}</small></div><div><span className="summary-label">Handshake</span><strong>{handshake ? handshake.state : "not checked"}</strong><small>{handshake?.apiVersion ?? "—"} · {handshake?.runtimeManifestVersion ?? "—"}</small></div></div>
+      {nativeDiagnostics ? <div className="diagnostic-native" aria-live="polite"><div className="diagnostic-grid"><div><span className="summary-label">Native snapshot</span><strong>{nativeDiagnostics.runtime.phase}</strong><small>Collected {nativeDiagnostics.collectedAt}</small></div><div><span className="summary-label">Updater</span><strong>{nativeDiagnostics.updater.phase}</strong><small>Catalog {nativeDiagnostics.updater.currentCatalogVersion}</small></div></div><div className="action-row"><div className="button-cluster">{nativeDiagnostics.repairActions.filter((action) => action.command !== "update_rollback").map((action) => <button className={action.id === "check-again" ? "quiet-button" : "secondary-button"} type="button" key={action.id} disabled={isBusy || action.status !== "supported"} title={action.reason ?? action.description} onClick={() => void runNativeRepair(action)}>{action.label}</button>)}</div></div></div> : null}
+      {nativeDiagnosticsError ? <Callout tone="warning" title="Native diagnostics unavailable" detail={nativeDiagnosticsError} /> : null}
       {handshake ? <div className="check-list compact">{COMPONENT_NAMES.map((name) => <div className="check-row" key={name}><span className={`status-mark ${handshake.components[name].status}`}>{statusIcon(handshake.components[name].status)}</span><span className="check-copy"><span className="check-label">{name}</span><span className="check-detail">{handshake.components[name].detail ?? "No detail reported."}</span></span></div>)}</div> : null}
       {runtimeStatus?.logTail.length ? <details className="log-details"><summary>Managed runtime log tail</summary><pre>{runtimeStatus.logTail.join("\n")}</pre></details> : null}
       {startupProblem ? <Callout tone={startupProblem.kind === "incompatible" ? "warning" : "danger"} title={startupProblem.kind === "incompatible" ? "Contract mismatch" : "Startup failed"} detail={startupProblem.message} /> : null}

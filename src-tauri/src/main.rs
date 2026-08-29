@@ -15,6 +15,7 @@ pub(crate) mod credentials;
 mod runtime;
 mod manifest;
 mod manifest_download;
+mod native_diagnostics;
 mod onboarding;
 mod update;
 
@@ -25,6 +26,7 @@ use onboarding::{
     StarterModelStatus,
 };
 use runtime::{RuntimeEndpoint, RuntimeStatus, RuntimeSupervisor};
+use native_diagnostics::{NativeDiagnosticsCollector, NativeDiagnosticsInput, NativeDiagnosticsSnapshot};
 use update::{
     UpdateActivityRequest, UpdateChannelRequest, UpdateManager, UpdatePlan, UpdatePlanRequest,
     UpdateRollbackRequest, UpdateStatus,
@@ -66,6 +68,26 @@ fn runtime_status(supervisor: State<'_, RuntimeSupervisor>) -> RuntimeStatus {
 #[tauri::command]
 fn components_status(supervisor: State<'_, ComponentSupervisor>) -> ComponentsStatus {
     supervisor.status()
+}
+
+#[tauri::command]
+fn native_diagnostics_snapshot(
+    app: tauri::AppHandle,
+    runtime: State<'_, RuntimeSupervisor>,
+    components: State<'_, ComponentSupervisor>,
+    updater: State<'_, UpdateManager>,
+) -> NativeDiagnosticsSnapshot {
+    let update_status = updater.status(&app);
+    let runtime_status = runtime.status();
+    let component_status = components.status();
+    NativeDiagnosticsCollector.collect(NativeDiagnosticsInput::from_statuses(
+        diagnostics_timestamp(),
+        env!("CARGO_PKG_VERSION"),
+        Some(update_status.current_runtime_manifest_version.clone()),
+        &runtime_status,
+        &component_status,
+        &update_status,
+    ))
 }
 
 /// The only desktop-owned way for the future handshake adapter to obtain the
@@ -311,6 +333,7 @@ fn start_lifecycle(app: tauri::AppHandle) {
     let components = app.state::<ComponentSupervisor>().inner().clone();
     let manifest = app.state::<ManifestManager>().inner().clone();
     let onboarding = app.state::<OnboardingManager>().inner().clone();
+    let updater = app.state::<UpdateManager>().inner().clone();
     let worker_app = app.clone();
     let thread_runtime = runtime.clone();
     let thread_gate = gate.clone();
@@ -344,11 +367,21 @@ fn start_lifecycle(app: tauri::AppHandle) {
                     return;
                 }
             };
+            let catalog = match updater.catalog_runtime_config(&worker_app) {
+                Ok(config) => config,
+                Err(error) => {
+                    if thread_gate.active(generation) {
+                        fail_lifecycle(&runtime, &components, &worker_app, error);
+                    }
+                    return;
+                }
+            };
             let (launch, staged) = match runtime::RuntimeLaunch::from_verified(
                 verified,
                 components.clone(),
                 library_path,
                 models_root,
+                catalog,
             ) {
                 Ok(value) => value,
                 Err(error) => {
@@ -396,6 +429,13 @@ fn start_lifecycle(app: tauri::AppHandle) {
     }
 }
 
+fn diagnostics_timestamp() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs().to_string())
+        .unwrap_or_else(|_| "0".to_owned())
+}
+
 /// Stop GPU-owning components before FastAPI and before the Tauri process
 /// exits. This ordering is shared by explicit restart and window shutdown.
 fn stop_lifecycle(app: &tauri::AppHandle) {
@@ -437,6 +477,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             runtime_status,
             components_status,
+            native_diagnostics_snapshot,
             desktop_runtime_endpoint,
             runtime_restart,
             runtime_manifest_plan,

@@ -27,6 +27,7 @@ use crate::{
     },
     credentials::{configured_hugging_face_reference, credential_read, CredentialSecret},
     manifest_download::VerifiedRuntimePaths,
+    update::CatalogRuntimeConfig,
 };
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -66,6 +67,7 @@ pub(crate) struct RuntimeLaunch {
     library_path: PathBuf,
     comfy_models_dir: PathBuf,
     manifest_version: String,
+    catalog: Option<CatalogRuntimeConfig>,
 }
 
 impl RuntimeLaunch {
@@ -74,6 +76,7 @@ impl RuntimeLaunch {
         components: ComponentSupervisor,
         library_path: PathBuf,
         models_root: PathBuf,
+        catalog: Option<CatalogRuntimeConfig>,
     ) -> Result<(Self, StagedRuntime), String> {
         if !library_path.is_absolute() {
             return Err("the selected Jinx Library path must be absolute".to_owned());
@@ -124,6 +127,7 @@ impl RuntimeLaunch {
                 library_path,
                 comfy_models_dir,
                 manifest_version: paths.runtime_version,
+                catalog,
             },
             staged,
         ))
@@ -411,6 +415,7 @@ impl RuntimeSupervisor {
             &launch.comfy_models_dir,
             &ollama_url,
             &comfyui_url,
+            launch.catalog.as_ref(),
         ) {
             command.env(key, value);
         }
@@ -652,8 +657,9 @@ fn compose_api_environment(
     comfy_models_dir: &Path,
     ollama_url: &str,
     comfyui_url: &str,
+    catalog: Option<&CatalogRuntimeConfig>,
 ) -> Vec<(String, String)> {
-    vec![
+    let mut environment = vec![
         ("API_SHARED_SECRET".to_owned(), token.to_owned()),
         ("JINX_DESKTOP_RUNTIME".to_owned(), "1".to_owned()),
         // The static Tauri document uses the canonical Tauri origin; the
@@ -680,7 +686,25 @@ fn compose_api_environment(
             comfy_models_dir.to_string_lossy().into_owned(),
         ),
         ("PYTHONUNBUFFERED".to_owned(), "1".to_owned()),
-    ]
+    ];
+    if let Some(catalog) = catalog {
+        environment.extend([
+            (
+                "JINX_MODEL_CATALOG_PATH".to_owned(),
+                catalog.path.to_string_lossy().into_owned(),
+            ),
+            (
+                "JINX_MODEL_CATALOG_PUBLIC_KEY".to_owned(),
+                catalog.public_key_path.to_string_lossy().into_owned(),
+            ),
+            ("JINX_MODEL_CATALOG_KEY_ID".to_owned(), catalog.key_id.clone()),
+            (
+                "JINX_MODEL_CATALOG_ALLOW_DEVELOPMENT".to_owned(),
+                if catalog.allow_development { "1" } else { "0" }.to_owned(),
+            ),
+        ]);
+    }
+    environment
 }
 
 fn owns_generation(child_generation: u64, expected_generation: Option<u64>) -> bool {
@@ -986,6 +1010,7 @@ mod tests {
             Path::new("C:\\Users\\demo\\AppData\\Local\\Jinx\\models\\comfyui"),
             "http://127.0.0.1:41001",
             "http://127.0.0.1:41002",
+            None,
         );
         assert_eq!(value(&environment, "API_SHARED_SECRET"), "fresh-token");
         assert_eq!(value(&environment, "JINX_LIBRARY_PATH"), "C:\\Users\\demo\\Jinx Library");
@@ -1004,9 +1029,33 @@ mod tests {
             Path::new("C:\\models"),
             UNAVAILABLE_ENDPOINT,
             UNAVAILABLE_ENDPOINT,
+            None,
         );
         assert_eq!(value(&environment, "LOCAL_LLM_URL"), UNAVAILABLE_ENDPOINT);
         assert_eq!(value(&environment, "COMFYUI_URL"), UNAVAILABLE_ENDPOINT);
+    }
+
+    #[test]
+    fn api_environment_injects_only_verified_catalog_configuration() {
+        let catalog = CatalogRuntimeConfig {
+            path: PathBuf::from("C:\\Users\\demo\\AppData\\Local\\Jinx\\updates\\staged\\release\\catalog.json"),
+            public_key_path: PathBuf::from("C:\\Users\\demo\\AppData\\Local\\Jinx\\updates\\catalog-public-key.bin"),
+            key_id: "catalog-2026".to_owned(),
+            allow_development: false,
+        };
+        let environment = compose_api_environment(
+            "token",
+            "2026.08.0",
+            Path::new("C:\\Library"),
+            Path::new("C:\\models"),
+            UNAVAILABLE_ENDPOINT,
+            UNAVAILABLE_ENDPOINT,
+            Some(&catalog),
+        );
+        assert_eq!(value(&environment, "JINX_MODEL_CATALOG_PATH"), catalog.path.to_string_lossy().to_string());
+        assert_eq!(value(&environment, "JINX_MODEL_CATALOG_PUBLIC_KEY"), catalog.public_key_path.to_string_lossy().to_string());
+        assert_eq!(value(&environment, "JINX_MODEL_CATALOG_KEY_ID"), "catalog-2026");
+        assert_eq!(value(&environment, "JINX_MODEL_CATALOG_ALLOW_DEVELOPMENT"), "0");
     }
 
     #[test]

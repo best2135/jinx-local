@@ -55,6 +55,12 @@ const COPY_BUFFER_SIZE: usize = 1024 * 1024;
 const STATE_VERSION: u64 = 1;
 const MAX_INTEGER: u64 = i64::MAX as u64;
 
+// Keep the native update planner tied to the schema that the managed API
+// actually applies.  This source is compiled into the desktop shell so a
+// missing or malformed migration table fails closed instead of silently
+// falling back to an older schema number.
+const AUTHORITATIVE_DB_SOURCE: &str = include_str!("../../api/db.py");
+
 // Release engineering must replace this placeholder before a production
 // build.  A zero key is intentionally rejected instead of silently trusting
 // an unreviewed key.  Development fixtures are debug-only and use the public
@@ -804,7 +810,11 @@ fn trusted_update_key(key_id: &str, allow_development: bool) -> Result<Verifying
         .map_err(|error| UpdateError::new(format!("embedded update signing key is invalid: {error}")))
 }
 
-fn trusted_nested_key(key_id: &str, catalog: bool, allow_development: bool) -> Result<VerifyingKey, UpdateError> {
+fn trusted_nested_key_bytes(
+    key_id: &str,
+    catalog: bool,
+    allow_development: bool,
+) -> Result<[u8; 32], UpdateError> {
     let release_id = if catalog { "catalog-2026" } else { "runtime-2026" };
     let release_key = if catalog {
         &RELEASE_CATALOG_PUBLIC_KEY
@@ -817,8 +827,7 @@ fn trusted_nested_key(key_id: &str, catalog: bool, allow_development: bool) -> R
                 "production component signing key is not configured; release is blocked",
             ));
         }
-        return VerifyingKey::from_bytes(release_key)
-            .map_err(|error| UpdateError::new(format!("embedded component signing key is invalid: {error}")));
+        return Ok(*release_key);
     }
     #[cfg(debug_assertions)]
     {
@@ -829,11 +838,16 @@ fn trusted_nested_key(key_id: &str, catalog: bool, allow_development: bool) -> R
         };
         let bytes = if catalog { DEVELOPMENT_CATALOG_PUBLIC_KEY } else { DEVELOPMENT_RUNTIME_PUBLIC_KEY };
         if allow_development && expected.contains(&key_id) && bytes.iter().any(|byte| *byte != 0) {
-            return VerifyingKey::from_bytes(&bytes)
-                .map_err(|error| UpdateError::new(format!("embedded component signing key is invalid: {error}")));
+            return Ok(bytes);
         }
     }
     Err(UpdateError::new("component signing key id is not trusted"))
+}
+
+fn trusted_nested_key(key_id: &str, catalog: bool, allow_development: bool) -> Result<VerifyingKey, UpdateError> {
+    let bytes = trusted_nested_key_bytes(key_id, catalog, allow_development)?;
+    VerifyingKey::from_bytes(&bytes)
+        .map_err(|error| UpdateError::new(format!("embedded component signing key is invalid: {error}")))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1032,6 +1046,18 @@ pub(crate) struct UpdateStatus {
     pub(crate) error: Option<String>,
 }
 
+/// A catalog is usable by the managed API only after the updater has verified
+/// the complete staged release set and selected the corresponding embedded
+/// trust key.  The runtime receives this narrow value; it never discovers a
+/// catalog from ambient environment variables or arbitrary filesystem paths.
+#[derive(Debug, Clone)]
+pub(crate) struct CatalogRuntimeConfig {
+    pub(crate) path: PathBuf,
+    pub(crate) public_key_path: PathBuf,
+    pub(crate) key_id: String,
+    pub(crate) allow_development: bool,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct UpdatePlanRequest {
@@ -1131,6 +1157,44 @@ struct PlanningState {
     previous_runtime_available: bool,
 }
 
+fn authoritative_database_schema_version() -> Option<u64> {
+    let mut in_migrations = false;
+    let mut highest = None;
+    for line in AUTHORITATIVE_DB_SOURCE.lines() {
+        let line = line.trim();
+        if !in_migrations {
+            if line == "_MIGRATIONS = (" {
+                in_migrations = true;
+            }
+            continue;
+        }
+        if line == ")" {
+            break;
+        }
+        let Some(version_text) = line.strip_prefix('(').and_then(|value| value.split(',').next()) else {
+            continue;
+        };
+        let Ok(version) = version_text.parse::<u64>() else {
+            continue;
+        };
+        highest = Some(highest.map_or(version, |current: u64| current.max(version)));
+    }
+    highest
+}
+
+fn current_database_schema_version() -> u64 {
+    let authoritative = authoritative_database_schema_version().unwrap_or(0);
+    // An environment value is accepted only when it agrees with the source
+    // migration table. This keeps test/deployment configuration useful while
+    // preventing an old fallback from advertising compatibility with a newer
+    // API database.
+    env::var("JINX_DB_SCHEMA_VERSION")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value == authoritative)
+        .unwrap_or(authoritative)
+}
+
 fn default_persisted_state() -> PersistedState {
     PersistedState {
         version: STATE_VERSION,
@@ -1141,10 +1205,7 @@ fn default_persisted_state() -> PersistedState {
         current_runtime_manifest_version: env::var("JINX_RUNTIME_MANIFEST_VERSION")
             .unwrap_or_else(|_| "2026.08.0".to_owned()),
         current_catalog_version: env::var("JINX_CATALOG_VERSION").unwrap_or_else(|_| "2026.08.0".to_owned()),
-        db_schema_version: env::var("JINX_DB_SCHEMA_VERSION")
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(15),
+        db_schema_version: current_database_schema_version(),
         index_id: None,
         last_checked: None,
         entry_id: None,
@@ -1361,6 +1422,82 @@ impl UpdateManager {
                 status
             }
         }
+    }
+
+    /// Return the one catalog artifact that belongs to a completed staged
+    /// release. The artifact and its signature are checked again at launch so
+    /// a changed update directory cannot become API configuration by merely
+    /// changing `state.json`. The embedded public key is written to the same
+    /// Jinx-owned update directory and is never accepted from user input.
+    pub(crate) fn catalog_runtime_config(
+        &self,
+        app: &AppHandle,
+    ) -> Result<Option<CatalogRuntimeConfig>, String> {
+        if self.inner.running.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let root = storage_root(app)?;
+        let Some(state) = load_state(&root).map_err(string_error)? else {
+            return Ok(None);
+        };
+        if state.phase != "staged" && state.phase != "applied" {
+            return Ok(None);
+        }
+        let Some(entry_id) = state.entry_id.as_deref() else {
+            return Ok(None);
+        };
+        let Some(catalog) = state
+            .staged_artifacts
+            .iter()
+            .find(|artifact| artifact.kind == "catalog")
+        else {
+            return Ok(None);
+        };
+        let verified = load_verified_index(&root).map_err(string_error)?;
+        let entry = find_entry(&verified.envelope.payload, Some(entry_id))?;
+        verify_staged_set(&root, &state, entry).map_err(string_error)?;
+
+        let catalog_path = Path::new(&catalog.path);
+        let staged_root = root.join("staged");
+        reject_directory(&staged_root).map_err(string_error)?;
+        let canonical_staged_root = fs::canonicalize(&staged_root)
+            .map_err(|_| "managed staged update directory is unavailable".to_owned())?;
+        let canonical_catalog_path = fs::canonicalize(catalog_path)
+            .map_err(|_| "staged model catalog is unavailable".to_owned())?;
+        if !catalog_path.starts_with(&staged_root)
+            || !canonical_catalog_path.starts_with(&canonical_staged_root)
+        {
+            return Err("staged model catalog is outside the managed update directory".to_owned());
+        }
+        let catalog_bytes = fs::read(catalog_path)
+            .map_err(|_| "could not read staged model catalog".to_owned())?;
+        let allow_development = verified.allow_development;
+        verify_signed_component(
+            &catalog_bytes,
+            "jinx.model-catalog",
+            &entry.catalog.artifact_id,
+            &entry.catalog.version,
+            &entry.catalog.key_id,
+            true,
+            allow_development,
+        )
+        .map_err(string_error)?;
+
+        let public_key = trusted_nested_key_bytes(&entry.catalog.key_id, true, allow_development)
+            .map_err(string_error)?;
+        let public_key_path = root.join("catalog-public-key.bin");
+        write_atomic(&public_key_path, &public_key).map_err(string_error)?;
+        verify_file(&public_key_path, public_key.len() as u64, &format!("{:x}", Sha256::digest(public_key)))
+            .map_err(string_error)?;
+        let public_key_path = fs::canonicalize(&public_key_path)
+            .map_err(|_| "managed catalog trust key is unavailable".to_owned())?;
+
+        Ok(Some(CatalogRuntimeConfig {
+            path: canonical_catalog_path,
+            public_key_path,
+            key_id: entry.catalog.key_id.clone(),
+            allow_development: cfg!(debug_assertions) && entry.catalog.key_id != "catalog-2026",
+        }))
     }
 
     pub(crate) fn check(&self, app: &AppHandle) -> Result<UpdateStatus, String> {
@@ -2868,6 +3005,12 @@ mod tests {
         assert!(expect_key_id("Release-2026", "key").is_ok());
         assert!(expect_utc_timestamp("2026-02-29T00:00:00Z", "timestamp").is_err());
         assert!(expect_utc_timestamp("2024-02-29T00:00:00Z", "timestamp").is_ok());
+    }
+
+    #[test]
+    fn database_schema_version_comes_from_the_api_migration_table() {
+        assert_eq!(authoritative_database_schema_version(), Some(17));
+        assert_eq!(current_database_schema_version(), 17);
     }
 
     #[cfg(debug_assertions)]
