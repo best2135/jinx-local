@@ -42,6 +42,7 @@ describe("desktop workspace host", () => {
   it("keeps navigation inside the beta workspace set", () => {
     expect(parseNavigation("/chat")).toEqual({ view: "chat" });
     expect(parseNavigation("/image")).toEqual({ view: "studio" });
+    expect(parseNavigation("/backup")).toEqual({ view: "backup" });
     expect(parseNavigation("/settings?section=models")).toEqual({ view: "settings", section: "models" });
     expect(parseNavigation("/code")).toEqual({ view: "chat" });
   });

@@ -1,6 +1,7 @@
 import {
   Activity,
   Archive,
+  ArchiveRestore,
   Download,
   Image as ImageIcon,
   Library,
@@ -14,6 +15,7 @@ import { GenerationProvider } from "@/components/GenerationProvider";
 import { JinxClientProvider } from "@/components/JinxClientProvider";
 import { DiagnosticsWorkspace } from "@/components/workspaces/DiagnosticsWorkspace";
 import { ArchiveWorkspace } from "@/components/workspaces/ArchiveWorkspace";
+import { BackupWorkspace } from "@/components/workspaces/BackupWorkspace";
 import { ChatWorkspace } from "@/components/workspaces/ChatWorkspace";
 import { DownloadsProvider, DownloadsWorkspace, useDownloadsQueue, type DownloadsActivity } from "@/components/workspaces/DownloadsWorkspace";
 import { ImageWorkspace } from "@/components/workspaces/ImageWorkspace";
@@ -74,6 +76,7 @@ const NAV_ITEMS: Array<{ id: DesktopWorkspace; label: string; description: strin
   { id: "chat", label: "Chat", description: "Talk to your local model", Icon: MessageSquare },
   { id: "studio", label: "Image Studio", description: "Create a new image", Icon: ImageIcon },
   { id: "archive", label: "Archive", description: "Browse generated work", Icon: Archive },
+  { id: "backup", label: "Data & Backups", description: "Export or import authored state", Icon: ArchiveRestore },
   { id: "downloads", label: "Downloads", description: "Runtime and model transfers", Icon: Download },
   { id: "settings", label: "Model Library & Settings", description: "Models and preferences", Icon: Library },
   { id: "diagnostics", label: "Diagnostics", description: "Runtime health and repair", Icon: Activity },
@@ -265,6 +268,7 @@ function DesktopWorkspaceContent({
     return <><DiagnosticsWorkspace /><div className="mx-auto w-full max-w-[1080px] px-4 pb-8 sm:px-6 lg:px-8"><UpdateSurface /></div></>;
   }
   if (view === "downloads") return <DownloadsWorkspace />;
+  if (view === "backup") return <BackupWorkspace />;
   if (view === "archive") return <ArchiveWorkspace onNavigate={(path) => onNavigate(path)} supportsVideo={false} />;
   if (view === "studio") {
     return <div className="app-page mx-auto flex w-full max-w-[1400px] flex-1 flex-col"><ImageWorkspace models={bootstrap.imageModels} modelLoadError={bootstrap.imageModelsAvailable ? null : "The local image model service could not be reached. Check Diagnostics and try again."} preferredModelKey={bootstrap.settings.imageModel} loraCatalog={bootstrap.imageLoras} maxLoraStackSize={4} onNavigate={() => onNavigate("/settings?section=models")} />{handshake.capabilities.video.status === "supported" ? <p className="mt-4 border-t pt-3 text-xs text-muted-foreground">Video is installed in this runtime but remains hidden from the beta navigation until its release audit is complete.</p> : null}</div>;
