@@ -6,6 +6,7 @@
 //! exact byte count and SHA-256 digest match the signed manifest.
 
 use std::{
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -14,7 +15,7 @@ use std::{
         Arc, Mutex, MutexGuard,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use reqwest::{
@@ -27,9 +28,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 use url::Url;
+use zip::ZipArchive;
 
 use super::{
-    current_compatibility_target, verify_artifact_bytes, verify_envelope, Artifact,
+    current_compatibility_target, verify_artifact_bytes, verify_envelope, Artifact, Manifest,
     ManifestError, VerifiedEnvelope,
 };
 
@@ -44,6 +46,9 @@ const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 const PROGRESS_BYTES: u64 = 1 << 20;
 const COPY_BUFFER_SIZE: usize = 1024 * 1024;
+const EXTRACTION_MARKER_VERSION: u64 = 1;
+const MAX_EXTRACTION_MARKER_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_EXTRACTED_BYTES: u64 = 512 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,6 +144,62 @@ struct PersistedArtifact {
     downloaded_bytes: u64,
     attempts: u8,
     error: Option<String>,
+}
+
+/// Paths returned only after the signed manifest, every staged archive, and
+/// every extracted file needed by the desktop runtime have been verified.
+///
+/// The runtime supervisor deliberately consumes this narrow value instead of
+/// discovering executables from PATH, environment variables, or a global
+/// installation.  Keeping the extraction seam here also means component
+/// launchers never need to understand archive layout or manifest state files.
+#[derive(Debug, Clone)]
+pub(crate) struct VerifiedRuntimePaths {
+    pub(crate) manifest_id: String,
+    pub(crate) runtime_version: String,
+    pub(crate) backend_root: PathBuf,
+    pub(crate) backend_python: PathBuf,
+    pub(crate) backend_working_dir: PathBuf,
+    pub(crate) backend_version: String,
+    pub(crate) ollama_root: PathBuf,
+    pub(crate) ollama_executable: PathBuf,
+    pub(crate) ollama_working_dir: PathBuf,
+    pub(crate) ollama_version: String,
+    pub(crate) ollama_audit_status: String,
+    pub(crate) comfyui_root: PathBuf,
+    pub(crate) comfyui_python: PathBuf,
+    pub(crate) comfyui_entrypoint: PathBuf,
+    pub(crate) comfyui_working_dir: PathBuf,
+    pub(crate) comfyui_version: String,
+    pub(crate) comfyui_audit_status: String,
+    pub(crate) video_artifact_available: bool,
+    pub(crate) video_audited: bool,
+    pub(crate) hardware_compatible: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExtractionMarker {
+    version: u64,
+    manifest_id: String,
+    component: String,
+    artifacts: Vec<ExtractionArtifact>,
+    files: Vec<ExtractedFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExtractionArtifact {
+    id: String,
+    sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExtractedFile {
+    path: String,
+    size_bytes: u64,
+    sha256: String,
 }
 
 struct ManifestInner {
@@ -260,6 +321,130 @@ impl ManifestManager {
         let state = prepare_state(&root, &verified, true).map_err(string_error)?;
         self.publish(app, status_from_state(&state));
         Ok(())
+    }
+
+    /// Resolve the executable paths for one complete, verified runtime.
+    ///
+    /// This is intentionally the only bridge from durable manifest staging to
+    /// native process launch.  A signed envelope and verified archive bytes
+    /// are not enough by themselves: the durable state must be complete, the
+    /// archive must still hash to the signed digest, and the archive must have
+    /// been extracted into a Jinx-owned directory with a matching integrity
+    /// marker.  Any mismatch fails closed so callers can expose a repair state
+    /// without accidentally falling back to a system installation.
+    pub(crate) fn runtime_paths(
+        &self,
+        app: &AppHandle,
+    ) -> Result<VerifiedRuntimePaths, String> {
+        if self.inner.running.load(Ordering::Acquire) {
+            return Err("runtime manifest staging is active; wait before starting Jinx".to_owned());
+        }
+        let verified = self.load_verified_manifest(app)?;
+        let root = storage_root(app)?;
+        let manifest = &verified.envelope.payload;
+        let state = load_state(&root)
+            .map_err(string_error)?
+            .ok_or_else(|| "runtime manifest has not been staged yet".to_owned())?;
+        let payload_sha256 = format!("{:x}", Sha256::digest(&verified.canonical_payload));
+        if state.phase != "complete"
+            || state.manifest_id != manifest.manifest_id
+            || state.payload_sha256 != payload_sha256
+            || state.artifacts.len() != manifest.artifacts.len()
+            || state.artifacts.iter().any(|artifact| artifact.status != "verified")
+        {
+            return Err(
+                "runtime manifest staging is incomplete; finish the download before starting Jinx"
+                    .to_owned(),
+            );
+        }
+
+        for artifact in &manifest.artifacts {
+            let persisted = state
+                .artifacts
+                .iter()
+                .find(|candidate| candidate.id == artifact.id)
+                .ok_or_else(|| format!("runtime staging is missing artifact {}", artifact.id))?;
+            if persisted.component != artifact.component
+                || persisted.download_name != artifact.download_name
+                || persisted.total_bytes != artifact.size_bytes
+            {
+                return Err(format!(
+                    "runtime staging metadata does not match artifact {}",
+                    artifact.id
+                ));
+            }
+            let paths = ArtifactPaths::new(&root, &manifest.manifest_id, artifact)
+                .map_err(string_error)?;
+            verify_existing_file(&paths.final_path, artifact).map_err(string_error)?;
+        }
+
+        let backend_artifacts = component_artifacts(manifest, "backend")?;
+        let ollama_artifacts = component_artifacts(manifest, "ollama")?;
+        let comfyui_artifacts = component_artifacts(manifest, "comfyui")?;
+        let backend_root = extract_component(
+            &root,
+            &manifest.manifest_id,
+            "backend",
+            &backend_artifacts,
+        )?;
+        let ollama_root = extract_component(
+            &root,
+            &manifest.manifest_id,
+            "ollama",
+            &ollama_artifacts,
+        )?;
+        let comfyui_root = extract_component(
+            &root,
+            &manifest.manifest_id,
+            "comfyui",
+            &comfyui_artifacts,
+        )?;
+
+        let backend_python =
+            required_file(&backend_root, "python/python.exe", "backend").map_err(string_error)?;
+        let backend_working_dir =
+            required_directory(&backend_root, "backend", "backend").map_err(string_error)?;
+        let ollama_executable =
+            required_file(&ollama_root, "ollama.exe", "ollama").map_err(string_error)?;
+        let comfyui_python =
+            required_file(&comfyui_root, "python/python.exe", "ComfyUI").map_err(string_error)?;
+        let comfyui_entrypoint =
+            required_file(&comfyui_root, "main.py", "ComfyUI").map_err(string_error)?;
+
+        let backend = &manifest.components.backend;
+        let ollama = &manifest.components.ollama;
+        let comfyui = &manifest.components.comfyui;
+        let video_audited = manifest.compatibility.capabilities.video.status == "supported"
+            && comfyui_artifacts
+                .iter()
+                .all(|artifact| artifact.provenance.audit_status == "audited");
+
+        Ok(VerifiedRuntimePaths {
+            manifest_id: manifest.manifest_id.clone(),
+            runtime_version: manifest.release.runtime_version.clone(),
+            backend_root,
+            backend_python,
+            backend_working_dir,
+            backend_version: backend.version.clone(),
+            ollama_working_dir: ollama_root.clone(),
+            ollama_root,
+            ollama_executable,
+            ollama_version: ollama.version.clone(),
+            ollama_audit_status: audit_status_for(&ollama_artifacts),
+            comfyui_root: comfyui_root.clone(),
+            comfyui_python,
+            comfyui_entrypoint,
+            comfyui_working_dir: comfyui_root,
+            comfyui_version: comfyui.version.clone(),
+            comfyui_audit_status: audit_status_for(&comfyui_artifacts),
+            video_artifact_available:
+                manifest.compatibility.capabilities.video.status == "supported",
+            video_audited,
+            // `load_verified_manifest` has already checked this machine's
+            // Windows target against the signed manifest.  The target helper
+            // is the native hardware gate; its result is not persisted.
+            hardware_compatible: true,
+        })
     }
 
     fn load_verified_manifest(&self, app: &AppHandle) -> Result<VerifiedEnvelope, String> {
@@ -673,6 +858,595 @@ impl ArtifactPaths {
             directory,
         })
     }
+}
+
+fn component_artifacts<'a>(
+    manifest: &'a Manifest,
+    component: &str,
+) -> Result<Vec<&'a Artifact>, String> {
+    let ids = match component {
+        "backend" => &manifest.components.backend.artifact_ids,
+        "ollama" => &manifest.components.ollama.artifact_ids,
+        "comfyui" => &manifest.components.comfyui.artifact_ids,
+        "webview2" => &manifest.components.webview2.artifact_ids,
+        _ => return Err(format!("unknown runtime component: {component}")),
+    };
+    ids.iter()
+        .map(|id| {
+            manifest
+                .artifacts
+                .iter()
+                .find(|artifact| artifact.id == *id)
+                .ok_or_else(|| format!("component {component} references missing artifact {id}"))
+        })
+        .collect()
+}
+
+fn audit_status_for(artifacts: &[&Artifact]) -> String {
+    if artifacts
+        .iter()
+        .all(|artifact| artifact.provenance.audit_status == "audited")
+    {
+        "audited".to_owned()
+    } else if artifacts
+        .iter()
+        .any(|artifact| artifact.provenance.audit_status == "example-only")
+    {
+        "example-only".to_owned()
+    } else {
+        "unavailable".to_owned()
+    }
+}
+
+fn extract_component(
+    root: &Path,
+    manifest_id: &str,
+    component: &str,
+    artifacts: &[&Artifact],
+) -> Result<PathBuf, String> {
+    if artifacts.is_empty() {
+        return Err(format!("component {component} has no staged artifacts"));
+    }
+    let extraction_parent = root.join("extracted").join(manifest_id);
+    ensure_directory(&extraction_parent).map_err(string_error)?;
+    let destination = extraction_parent.join(component);
+    if path_exists(&destination).map_err(string_error)? {
+        ensure_directory(&destination).map_err(string_error)?;
+        validate_extraction_marker(root, &destination, manifest_id, component, artifacts)
+            .map_err(string_error)?;
+        return Ok(destination);
+    }
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temporary = extraction_parent.join(format!(".{component}.tmp-{}-{stamp}", std::process::id()));
+    ensure_directory(&temporary).map_err(string_error)?;
+    let mut files = Vec::new();
+    for artifact in artifacts {
+        let paths = ArtifactPaths::new(root, manifest_id, artifact).map_err(string_error)?;
+        verify_existing_file(&paths.final_path, artifact).map_err(string_error)?;
+        extract_zip_archive(&paths.final_path, &temporary, &mut files).map_err(string_error)?;
+    }
+    ensure_component_layout(&temporary, component).map_err(string_error)?;
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    let marker = ExtractionMarker {
+        version: EXTRACTION_MARKER_VERSION,
+        manifest_id: manifest_id.to_owned(),
+        component: component.to_owned(),
+        artifacts: artifacts
+            .iter()
+            .map(|artifact| ExtractionArtifact {
+                id: artifact.id.clone(),
+                sha256: artifact.sha256.clone(),
+            })
+            .collect(),
+        files,
+    };
+    let marker_bytes = serde_json::to_vec(&marker)
+        .map_err(|_| ManifestError::new("could not serialize runtime extraction marker"))?;
+    if marker_bytes.len() as u64 > MAX_EXTRACTION_MARKER_BYTES {
+        return Err(ManifestError::new("runtime extraction marker is too large"));
+    }
+    atomic_replace(&temporary.join(".jinx-extracted.json"), &marker_bytes)
+        .map_err(string_error)?;
+    if path_exists(&destination).map_err(string_error)? {
+        return Err(ManifestError::new(
+            "runtime extraction destination appeared during staging",
+        ));
+    }
+    rename_atomically(&temporary, &destination, "runtime extraction").map_err(string_error)?;
+    Ok(destination)
+}
+
+fn validate_extraction_marker(
+    staging_root: &Path,
+    destination: &Path,
+    manifest_id: &str,
+    component: &str,
+    artifacts: &[&Artifact],
+) -> Result<(), ManifestError> {
+    let marker_path = destination.join(".jinx-extracted.json");
+    reject_non_regular(&marker_path)?;
+    let metadata = fs::metadata(&marker_path)
+        .map_err(|error| ManifestError::new(format!("could not inspect runtime extraction marker: {error}")))?;
+    if metadata.len() > MAX_EXTRACTION_MARKER_BYTES {
+        return Err(ManifestError::new("runtime extraction marker is too large"));
+    }
+    let marker: ExtractionMarker = serde_json::from_slice(&fs::read(&marker_path).map_err(|error| {
+        ManifestError::new(format!("could not read runtime extraction marker: {error}"))
+    })?)
+    .map_err(|_| ManifestError::new("runtime extraction marker is invalid"))?;
+    let expected_artifacts = artifacts
+        .iter()
+        .map(|artifact| ExtractionArtifact {
+            id: artifact.id.clone(),
+            sha256: artifact.sha256.clone(),
+        })
+        .collect::<Vec<_>>();
+    if marker.version != EXTRACTION_MARKER_VERSION
+        || marker.manifest_id != manifest_id
+        || marker.component != component
+        || marker.artifacts != expected_artifacts
+    {
+        return Err(ManifestError::new(
+            "runtime extraction marker does not match the verified manifest",
+        ));
+    }
+    let mut paths = BTreeSet::new();
+    for file in &marker.files {
+        let normalized = validate_zip_member_name(&file.path, false)?;
+        if normalized != file.path || !paths.insert(file.path.clone()) {
+            return Err(ManifestError::new(
+                "runtime extraction marker contains an unsafe or duplicate path",
+            ));
+        }
+        verify_extracted_file(destination, file)?;
+    }
+    verify_extracted_archives(staging_root, destination, artifacts)?;
+    ensure_component_layout(destination, component)
+}
+
+fn ensure_component_layout(
+    root: &Path,
+    component: &str,
+) -> Result<(), ManifestError> {
+    match component {
+        "backend" => {
+            required_file(root, "python/python.exe", component)?;
+            required_directory(root, "backend", component)?;
+        }
+        "ollama" => {
+            required_file(root, "ollama.exe", component)?;
+        }
+        "comfyui" => {
+            required_file(root, "python/python.exe", component)?;
+            required_file(root, "main.py", component)?;
+        }
+        _ => return Err(ManifestError::new("runtime component layout is unsupported")),
+    }
+    Ok(())
+}
+
+fn required_file(root: &Path, relative: &str, component: &str) -> Result<PathBuf, ManifestError> {
+    let path = root.join(relative);
+    let metadata = fs::symlink_metadata(&path)
+        .map_err(|error| {
+            ManifestError::new(format!("{component} runtime is missing {relative}: {error}"))
+        })?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(ManifestError::new(format!(
+            "{component} runtime path {relative} is not a regular file"
+        )));
+    }
+    Ok(path)
+}
+
+fn required_directory(root: &Path, relative: &str, component: &str) -> Result<PathBuf, ManifestError> {
+    let path = root.join(relative);
+    let metadata = fs::symlink_metadata(&path)
+        .map_err(|error| {
+            ManifestError::new(format!("{component} runtime is missing {relative}: {error}"))
+        })?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(ManifestError::new(format!(
+            "{component} runtime path {relative} is not a real directory"
+        )));
+    }
+    Ok(path)
+}
+
+fn path_exists(path: &Path) -> Result<bool, ManifestError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(ManifestError::new(
+            "runtime extraction path cannot be a symbolic link",
+        )),
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(ManifestError::new(format!(
+            "could not inspect runtime extraction path: {error}"
+        ))),
+    }
+}
+
+fn extract_zip_archive(
+    archive_path: &Path,
+    destination: &Path,
+    files: &mut Vec<ExtractedFile>,
+) -> Result<(), ManifestError> {
+    let file = File::open(archive_path)
+        .map_err(|error| ManifestError::new(format!("could not open staged runtime archive: {error}")))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|error| ManifestError::new(format!("staged runtime archive is not a valid ZIP: {error}")))?;
+    let mut names = BTreeSet::new();
+    let mut extracted_bytes = 0_u64;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|error| {
+            ManifestError::new(format!("could not read staged runtime archive entry: {error}"))
+        })?;
+        let is_directory = entry.is_dir();
+        let name = entry.name().to_owned();
+        let normalized = validate_zip_member_name(&name, is_directory)?;
+        if normalized == ".jinx-extracted.json" {
+            return Err(ManifestError::new(
+                "staged runtime archive uses a reserved extraction path",
+            ));
+        }
+        if !names.insert(normalized.clone()) {
+            return Err(ManifestError::new(
+                "staged runtime archive contains duplicate paths",
+            ));
+        }
+        if entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o0120000)
+        {
+            return Err(ManifestError::new(
+                "staged runtime archive cannot contain symbolic links",
+            ));
+        }
+        let output = destination.join(relative_path(&normalized));
+        if is_directory {
+            ensure_directory(&output)?;
+            continue;
+        }
+        let parent = output
+            .parent()
+            .ok_or_else(|| ManifestError::new("staged runtime archive entry has no parent"))?;
+        ensure_directory(parent)?;
+        if path_exists(&output)? {
+            return Err(ManifestError::new(
+                "staged runtime archive contains a path collision",
+            ));
+        }
+        let mut output_file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&output)
+            .map_err(|error| ManifestError::new(format!("could not extract staged runtime file: {error}")))?;
+        let mut hasher = Sha256::new();
+        let mut written = 0_u64;
+        let mut buffer = vec![0_u8; COPY_BUFFER_SIZE];
+        loop {
+            let read = entry.read(&mut buffer).map_err(|error| {
+                ManifestError::new(format!("could not read staged runtime archive file: {error}"))
+            })?;
+            if read == 0 {
+                break;
+            }
+            written = written
+                .checked_add(read as u64)
+                .ok_or_else(|| ManifestError::new("staged runtime extraction size overflow"))?;
+            extracted_bytes = extracted_bytes
+                .checked_add(read as u64)
+                .ok_or_else(|| ManifestError::new("staged runtime extraction size overflow"))?;
+            if extracted_bytes > MAX_EXTRACTED_BYTES {
+                return Err(ManifestError::new("staged runtime extraction is too large"));
+            }
+            output_file.write_all(&buffer[..read]).map_err(|error| {
+                ManifestError::new(format!("could not write staged runtime file: {error}"))
+            })?;
+            hasher.update(&buffer[..read]);
+        }
+        if written != entry.size() {
+            return Err(ManifestError::new(
+                "staged runtime archive entry size changed while extracting",
+            ));
+        }
+        output_file
+            .sync_all()
+            .map_err(|error| ManifestError::new(format!("could not sync staged runtime file: {error}")))?;
+        let digest = format!("{:x}", hasher.finalize());
+        files.push(ExtractedFile {
+            path: normalized,
+            size_bytes: written,
+            sha256: digest,
+        });
+    }
+    Ok(())
+}
+
+fn validate_zip_member_name(name: &str, is_directory: bool) -> Result<String, ManifestError> {
+    if name.is_empty()
+        || !name.is_ascii()
+        || name.starts_with('/')
+        || name.starts_with('\\')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.chars().any(|character| character.is_ascii_control())
+    {
+        return Err(ManifestError::new(
+            "staged runtime archive contains an unsafe path",
+        ));
+    }
+    let trimmed = name.trim_end_matches('/');
+    if trimmed.is_empty() || (!is_directory && name.ends_with('/')) {
+        return Err(ManifestError::new(
+            "staged runtime archive contains an invalid path",
+        ));
+    }
+    let mut normalized = Vec::new();
+    for part in trimmed.split('/') {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.ends_with('.')
+            || part.ends_with(' ')
+            || is_windows_reserved_name(part)
+            || part.chars().any(|character| {
+                matches!(character, '<' | '>' | '"' | '|' | '?' | '*')
+            })
+        {
+            return Err(ManifestError::new(
+                "staged runtime archive contains an unsafe path",
+            ));
+        }
+        normalized.push(part);
+    }
+    Ok(normalized.join("/"))
+}
+
+fn is_windows_reserved_name(part: &str) -> bool {
+    let stem = part
+        .split_once('.')
+        .map_or(part, |(stem, _)| stem)
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn verify_extracted_file(root: &Path, expected: &ExtractedFile) -> Result<(), ManifestError> {
+    let normalized = validate_zip_member_name(&expected.path, false)?;
+    if normalized != expected.path {
+        return Err(ManifestError::new(
+            "runtime extraction marker path is not normalized",
+        ));
+    }
+    let path = root.join(relative_path(&normalized));
+    if !path_exists(&path)? {
+        return Err(ManifestError::new(format!(
+            "extracted runtime file {} is missing",
+            expected.path
+        )));
+    }
+    let (size, hasher) = partial_hash(&path)?;
+    if size != expected.size_bytes {
+        return Err(ManifestError::new(format!(
+            "extracted runtime file {} has a different size",
+            expected.path
+        )));
+    }
+    let actual = format!("{:x}", hasher.finalize());
+    if actual != expected.sha256 {
+        return Err(ManifestError::new(format!(
+            "extracted runtime file {} has a different SHA-256 digest",
+            expected.path
+        )));
+    }
+    Ok(())
+}
+
+/// Re-read the verified archives when an extraction is reused.  The marker is
+/// useful for diagnostics and fast shape checks, but it is not a trust anchor:
+/// app-data files are user-writable.  Comparing the archive entries on every
+/// launch prevents a forged marker plus modified runtime file from becoming
+/// executable.
+fn verify_extracted_archives(
+    staging_root: &Path,
+    destination: &Path,
+    artifacts: &[&Artifact],
+) -> Result<(), ManifestError> {
+    let manifest_id = destination
+        .parent()
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| ManifestError::new("runtime extraction parent is invalid"))?;
+    let mut expected = BTreeSet::new();
+    for artifact in artifacts {
+        let paths = ArtifactPaths::new(staging_root, manifest_id, artifact)?;
+        verify_zip_archive(&paths.final_path, destination, &mut expected)?;
+    }
+    let mut actual = BTreeSet::new();
+    collect_extracted_files(destination, destination, &mut actual)?;
+    if actual != expected {
+        return Err(ManifestError::new(
+            "runtime extraction contains files not present in the verified archives",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_zip_archive(
+    archive_path: &Path,
+    destination: &Path,
+    expected: &mut BTreeSet<String>,
+) -> Result<(), ManifestError> {
+    let file = File::open(archive_path)
+        .map_err(|error| ManifestError::new(format!("could not open staged runtime archive: {error}")))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|error| ManifestError::new(format!("staged runtime archive is not a valid ZIP: {error}")))?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|error| {
+            ManifestError::new(format!("could not read staged runtime archive entry: {error}"))
+        })?;
+        let is_directory = entry.is_dir();
+        let normalized = validate_zip_member_name(&entry.name().to_owned(), is_directory)?;
+        if normalized == ".jinx-extracted.json" {
+            return Err(ManifestError::new(
+                "staged runtime archive uses a reserved extraction path",
+            ));
+        }
+        if entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o0120000)
+        {
+            return Err(ManifestError::new(
+                "staged runtime archive cannot contain symbolic links",
+            ));
+        }
+        let output = destination.join(relative_path(&normalized));
+        if is_directory {
+            let metadata = fs::symlink_metadata(&output).map_err(|error| {
+                ManifestError::new(format!("extracted runtime directory {normalized} is missing: {error}"))
+            })?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(ManifestError::new(format!(
+                    "extracted runtime path {normalized} is not a real directory"
+                )));
+            }
+            continue;
+        }
+        if !expected.insert(normalized.clone()) {
+            return Err(ManifestError::new(
+                "staged runtime archives contain duplicate paths",
+            ));
+        }
+        if !path_exists(&output)? {
+            return Err(ManifestError::new(format!(
+                "extracted runtime file {} is missing",
+                normalized
+            )));
+        }
+        let (size, hasher) = hash_zip_entry(&mut entry)?;
+        let (actual_size, actual_hasher) = partial_hash(&output)?;
+        if size != actual_size || size != entry.size() {
+            return Err(ManifestError::new(format!(
+                "extracted runtime file {} has a different size",
+                normalized
+            )));
+        }
+        let expected_digest = format!("{:x}", hasher.finalize());
+        let actual_digest = format!("{:x}", actual_hasher.finalize());
+        if expected_digest != actual_digest {
+            return Err(ManifestError::new(format!(
+                "extracted runtime file {} differs from the verified archive",
+                normalized
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn hash_zip_entry<R: Read>(entry: &mut R) -> Result<(u64, Sha256), ManifestError> {
+    let mut hasher = Sha256::new();
+    let mut size = 0_u64;
+    let mut buffer = vec![0_u8; COPY_BUFFER_SIZE];
+    loop {
+        let read = entry
+            .read(&mut buffer)
+            .map_err(|error| ManifestError::new(format!("could not read staged runtime archive file: {error}")))?;
+        if read == 0 {
+            break;
+        }
+        size = size
+            .checked_add(read as u64)
+            .ok_or_else(|| ManifestError::new("staged runtime archive entry size overflow"))?;
+        hasher.update(&buffer[..read]);
+    }
+    Ok((size, hasher))
+}
+
+fn collect_extracted_files(
+    root: &Path,
+    current: &Path,
+    files: &mut BTreeSet<String>,
+) -> Result<(), ManifestError> {
+    let entries = fs::read_dir(current)
+        .map_err(|error| ManifestError::new(format!("could not inspect runtime extraction: {error}")))?;
+    for entry in entries {
+        let entry = entry
+            .map_err(|error| ManifestError::new(format!("could not inspect runtime extraction: {error}")))?;
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|error| ManifestError::new(format!("could not inspect runtime extraction: {error}")))?;
+        if metadata.file_type().is_symlink() {
+            return Err(ManifestError::new(
+                "runtime extraction cannot contain symbolic links",
+            ));
+        }
+        if metadata.is_dir() {
+            collect_extracted_files(root, &path, files)?;
+            continue;
+        }
+        if !metadata.is_file() {
+            return Err(ManifestError::new(
+                "runtime extraction contains an unsupported file type",
+            ));
+        }
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| ManifestError::new("runtime extraction path is outside its root"))?;
+        let mut parts = Vec::new();
+        for component in relative.components() {
+            let value = component
+                .as_os_str()
+                .to_str()
+                .ok_or_else(|| ManifestError::new("runtime extraction path is not valid text"))?;
+            parts.push(value);
+        }
+        let normalized = parts.join("/");
+        if normalized == ".jinx-extracted.json" {
+            continue;
+        }
+        let normalized = validate_zip_member_name(&normalized, false)?;
+        if !files.insert(normalized) {
+            return Err(ManifestError::new(
+                "runtime extraction contains duplicate files",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn relative_path(value: &str) -> PathBuf {
+    value.split('/').fold(PathBuf::new(), |mut path, part| {
+        path.push(part);
+        path
+    })
 }
 
 fn storage_root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -1235,6 +2009,31 @@ mod tests {
         ] {
             assert!(!is_secure_resource_url(&Url::parse(value).expect("URL parses")));
         }
+    }
+
+    #[test]
+    fn extraction_paths_reject_traversal_and_platform_escape_forms() {
+        for (name, directory) in [
+            ("../escape.exe", false),
+            ("python/../../escape.exe", false),
+            ("C:/escape.exe", false),
+            ("\\\\server\\escape.exe", false),
+            ("python//python.exe", false),
+            ("python/./python.exe", false),
+            ("python/python.exe/", false),
+            ("python/CON.txt", false),
+            ("python/LPT1", false),
+        ] {
+            assert!(validate_zip_member_name(name, directory).is_err(), "{name}");
+        }
+        assert_eq!(
+            validate_zip_member_name("python/", true).expect("directory"),
+            "python"
+        );
+        assert_eq!(
+            validate_zip_member_name("python/python.exe", false).expect("file"),
+            "python/python.exe"
+        );
     }
 
 }

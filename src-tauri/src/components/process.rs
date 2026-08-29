@@ -341,7 +341,7 @@ pub(crate) fn validate_staged_directory(root: &Path, path: &Path) -> Result<Path
     let canonical = fs::canonicalize(path).map_err(|error| {
         ComponentError::new(format!("could not canonicalize managed component directory: {error}"))
     })?;
-    if !is_descendant(&canonical_root, &canonical) {
+    if !is_same_or_descendant(&canonical_root, &canonical) {
         return Err(ComponentError::new(
             "managed component directory is outside the verified staging root",
         ));

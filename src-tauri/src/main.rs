@@ -1,11 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    thread,
+};
+
+mod components;
 mod runtime;
 mod manifest;
 mod manifest_download;
 mod onboarding;
 mod update;
 
+use components::{ComponentSupervisor, ComponentsStatus, StagedRuntime};
 use manifest_download::{ManifestManager, ManifestPlan, ManifestStatus};
 use onboarding::{
     validate_library, LibraryValidation, OnboardingManager, OnboardingState, PreflightReport,
@@ -16,10 +28,42 @@ use update::{
     UpdateActivityRequest, UpdateChannelRequest, UpdateManager, UpdatePlan, UpdatePlanRequest,
     UpdateRollbackRequest, UpdateStatus,
 };
-use tauri::{Manager, RunEvent, State};
+use tauri::{Emitter, Manager, RunEvent, State};
+
+#[derive(Clone)]
+struct LifecycleGate {
+    generation: Arc<AtomicU64>,
+}
+
+impl Default for LifecycleGate {
+    fn default() -> Self {
+        Self {
+            generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
+}
+
+impl LifecycleGate {
+    fn begin(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn cancel(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn active(&self, generation: u64) -> bool {
+        self.generation.load(Ordering::Acquire) == generation
+    }
+}
 
 #[tauri::command]
 fn runtime_status(supervisor: State<'_, RuntimeSupervisor>) -> RuntimeStatus {
+    supervisor.status()
+}
+
+#[tauri::command]
+fn components_status(supervisor: State<'_, ComponentSupervisor>) -> ComponentsStatus {
     supervisor.status()
 }
 
@@ -36,9 +80,9 @@ fn desktop_runtime_endpoint(
 #[tauri::command]
 fn runtime_restart(
     app: tauri::AppHandle,
-    supervisor: State<'_, RuntimeSupervisor>,
 ) -> Result<(), String> {
-    supervisor.restart(app);
+    stop_lifecycle(&app);
+    start_lifecycle(app);
     Ok(())
 }
 
@@ -219,6 +263,150 @@ fn update_rollback(
     manager.rollback(&app, request)
 }
 
+fn unavailable_runtime() -> StagedRuntime {
+    StagedRuntime::new(None, None, Default::default())
+}
+
+fn publish_components(app: &tauri::AppHandle, supervisor: &ComponentSupervisor) {
+    let _ = app.emit("components-status", supervisor.status());
+}
+
+fn fail_lifecycle(
+    runtime: &RuntimeSupervisor,
+    components: &ComponentSupervisor,
+    app: &tauri::AppHandle,
+    error: String,
+) {
+    let _ = components.start(unavailable_runtime());
+    publish_components(app, components);
+    let _ = runtime.fail_startup_if_idle(app, error);
+}
+
+fn model_storage_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let root = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("could not locate Jinx application data: {error}"))?
+        .join("models");
+    fs::create_dir_all(&root)
+        .map_err(|error| format!("could not create managed model storage: {error}"))?;
+    let metadata = fs::symlink_metadata(&root)
+        .map_err(|error| format!("could not inspect managed model storage: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("managed model storage must be a real directory".to_owned());
+    }
+    fs::canonicalize(&root)
+        .map_err(|error| format!("could not canonicalize managed model storage: {error}"))
+}
+
+/// Start the shell's native lifecycle on a worker so the window is available
+/// while manifest extraction and component health probes run. Every failure
+/// leaves Diagnostics-visible unavailable component state and keeps the shell
+/// open for onboarding repair.
+fn start_lifecycle(app: tauri::AppHandle) {
+    let gate = app.state::<LifecycleGate>().inner().clone();
+    let generation = gate.begin();
+    let runtime = app.state::<RuntimeSupervisor>().inner().clone();
+    let components = app.state::<ComponentSupervisor>().inner().clone();
+    let manifest = app.state::<ManifestManager>().inner().clone();
+    let onboarding = app.state::<OnboardingManager>().inner().clone();
+    let worker_app = app.clone();
+    let thread_runtime = runtime.clone();
+    let thread_gate = gate.clone();
+    let thread_result = thread::Builder::new()
+        .name("jinx-native-lifecycle".to_owned())
+        .spawn(move || {
+            let library_path = match onboarding.canonical_library_path(&worker_app) {
+                Ok(path) => path,
+                Err(error) => {
+                    if thread_gate.active(generation) {
+                        fail_lifecycle(&runtime, &components, &worker_app, error);
+                    }
+                    return;
+                }
+            };
+            let verified = match manifest.runtime_paths(&worker_app) {
+                Ok(paths) => paths,
+                Err(error) => {
+                    if thread_gate.active(generation) {
+                        fail_lifecycle(&runtime, &components, &worker_app, error);
+                    }
+                    return;
+                }
+            };
+            let models_root = match model_storage_root(&worker_app) {
+                Ok(path) => path,
+                Err(error) => {
+                    if thread_gate.active(generation) {
+                        fail_lifecycle(&runtime, &components, &worker_app, error);
+                    }
+                    return;
+                }
+            };
+            let (launch, staged) = match runtime::RuntimeLaunch::from_verified(
+                verified,
+                components.clone(),
+                library_path,
+                models_root,
+            ) {
+                Ok(value) => value,
+                Err(error) => {
+                    if thread_gate.active(generation) {
+                        fail_lifecycle(&runtime, &components, &worker_app, error);
+                    }
+                    return;
+                }
+            };
+
+            if !thread_gate.active(generation) {
+                return;
+            }
+
+            // A failed Ollama or ComfyUI launch is deliberately independent:
+            // the supervisor retains the failed child's logs and still lets
+            // FastAPI start with a loopback-unavailable endpoint for that
+            // capability. This preserves the one-restart budget and avoids a
+            // silent global-service fallback.
+            let (component_generation, _) = components.start_for_lifecycle(staged);
+            publish_components(&worker_app, &components);
+            if !thread_gate.active(generation) {
+                if let Some(component_generation) = component_generation {
+                    components.shutdown_if_generation(component_generation);
+                }
+                return;
+            }
+            let runtime_generation = runtime.start_for_lifecycle(worker_app, launch);
+            if !thread_gate.active(generation) {
+                if let Some(component_generation) = component_generation {
+                    components.shutdown_if_generation(component_generation);
+                }
+                if let Some(runtime_generation) = runtime_generation {
+                    runtime.shutdown_if_generation(runtime_generation);
+                }
+            }
+        });
+    if thread_result.is_err() {
+        if gate.active(generation) {
+            let _ = thread_runtime.fail_startup_if_idle(
+                &app,
+                "could not start the native lifecycle worker".to_owned(),
+            );
+        }
+    }
+}
+
+/// Stop GPU-owning components before FastAPI and before the Tauri process
+/// exits. This ordering is shared by explicit restart and window shutdown.
+fn stop_lifecycle(app: &tauri::AppHandle) {
+    app.state::<LifecycleGate>().inner().cancel();
+    let components = app.state::<ComponentSupervisor>().inner().clone();
+    components.shutdown();
+    publish_components(app, &components);
+    app.state::<RuntimeSupervisor>().shutdown();
+    app.state::<ManifestManager>().cancel();
+    app.state::<UpdateManager>().cancel();
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -228,7 +416,9 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
+        .manage(LifecycleGate::default())
         .manage(RuntimeSupervisor::default())
+        .manage(ComponentSupervisor::default())
         .manage(ManifestManager::default())
         .manage(OnboardingManager::default())
         .manage(UpdateManager::default())
@@ -240,11 +430,12 @@ fn main() {
                 app.handle().exit(0);
                 return Ok(());
             }
-            app.state::<RuntimeSupervisor>().start(app.handle().clone());
+            start_lifecycle(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             runtime_status,
+            components_status,
             desktop_runtime_endpoint,
             runtime_restart,
             runtime_manifest_plan,
@@ -275,9 +466,7 @@ fn main() {
         .run(|app, event| {
             match event {
                 RunEvent::ExitRequested { .. } | RunEvent::Exit => {
-                    app.state::<RuntimeSupervisor>().shutdown();
-                    app.state::<ManifestManager>().cancel();
-                    app.state::<UpdateManager>().cancel();
+                    stop_lifecycle(app);
                 }
                 _ => {}
             }

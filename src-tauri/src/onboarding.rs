@@ -107,6 +107,36 @@ impl OnboardingManager {
         read_state(app).map_err(to_string)
     }
 
+    /// Return the currently selected Library only after re-validating it.
+    ///
+    /// The native runtime passes this canonical path to FastAPI on every
+    /// launch.  A stale, replaced, or symlinked folder therefore blocks the
+    /// backend instead of silently moving generated media to another location.
+    pub(crate) fn canonical_library_path(
+        &self,
+        app: &AppHandle,
+    ) -> Result<PathBuf, String> {
+        let _guard = lock(&self.lock);
+        let state = read_state(app).map_err(to_string)?;
+        if !state.preflight_completed {
+            return Err(
+                "complete the local hardware and storage preflight before starting the local runtime"
+                    .to_owned(),
+            );
+        }
+        let path = state
+            .library_path
+            .ok_or_else(|| "choose a Jinx Library before starting the local runtime".to_owned())?;
+        let validation = validate_library_path(app, &path)?;
+        if !validation.valid {
+            return Err(format!(
+                "the selected Jinx Library is unavailable: {}",
+                validation.detail
+            ));
+        }
+        Ok(PathBuf::from(validation.path))
+    }
+
     pub(crate) fn set_stage(
         &self,
         app: &AppHandle,

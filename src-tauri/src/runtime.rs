@@ -1,9 +1,9 @@
 use std::{
     collections::VecDeque,
-    env,
+    fs,
     io::{BufRead, BufReader, Read},
     net::{SocketAddr, TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -15,7 +15,15 @@ use std::{
 
 use getrandom::fill as fill_random;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
+
+use crate::{
+    components::{
+        AuditStatus, CapabilityInputs, ComponentName, ComponentSupervisor, StagedComfyUi,
+        StagedOllama, StagedRuntime,
+    },
+    manifest_download::VerifiedRuntimePaths,
+};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -23,6 +31,7 @@ const RESTART_DELAY: Duration = Duration::from_millis(500);
 const MAX_AUTOMATIC_RESTARTS: u8 = 1;
 const LOG_LIMIT: usize = 80;
 const LOG_LINE_LIMIT: usize = 500;
+const UNAVAILABLE_ENDPOINT: &str = "http://127.0.0.1:1";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +49,81 @@ pub struct RuntimeStatus {
 pub struct RuntimeEndpoint {
     pub base_url: String,
     pub access_token: String,
+}
+
+/// Everything needed to launch FastAPI is derived from one verified runtime
+/// manifest.  The access token remains per-launch state in `RuntimeSnapshot`;
+/// component endpoints are read from the in-memory supervisor whenever the
+/// backend is spawned or retried.
+#[derive(Clone)]
+pub(crate) struct RuntimeLaunch {
+    backend: BackendSpec,
+    components: ComponentSupervisor,
+    library_path: PathBuf,
+    comfy_models_dir: PathBuf,
+    manifest_version: String,
+}
+
+impl RuntimeLaunch {
+    pub(crate) fn from_verified(
+        paths: VerifiedRuntimePaths,
+        components: ComponentSupervisor,
+        library_path: PathBuf,
+        models_root: PathBuf,
+    ) -> Result<(Self, StagedRuntime), String> {
+        if !library_path.is_absolute() {
+            return Err("the selected Jinx Library path must be absolute".to_owned());
+        }
+        if !models_root.is_absolute() {
+            return Err("managed model storage path must be absolute".to_owned());
+        }
+
+        let backend = BackendSpec::from_verified(&paths)?;
+        let ollama_models_dir = managed_data_directory(&models_root.join("ollama"))?;
+        let comfy_models_dir = managed_data_directory(&models_root.join("comfyui"))?;
+        let ollama = StagedOllama::new_with_models_dir(
+            &paths.ollama_root,
+            &paths.ollama_executable,
+            &paths.ollama_working_dir,
+            paths.ollama_version.clone(),
+            audit_status(&paths.ollama_audit_status),
+            true,
+            Some(ollama_models_dir),
+        )
+        .map_err(|error| format!("verified Ollama runtime is invalid: {error}"))?;
+        let comfyui = StagedComfyUi::new_with_models_dir(
+            &paths.comfyui_root,
+            &paths.comfyui_python,
+            &paths.comfyui_entrypoint,
+            &paths.comfyui_working_dir,
+            paths.comfyui_version.clone(),
+            audit_status(&paths.comfyui_audit_status),
+            true,
+            Some(comfy_models_dir.clone()),
+        )
+        .map_err(|error| format!("verified ComfyUI runtime is invalid: {error}"))?;
+        let staged = StagedRuntime::new(
+            Some(ollama),
+            Some(comfyui),
+            CapabilityInputs {
+                backend_available: true,
+                video_artifact_available: paths.video_artifact_available,
+                video_audited: paths.video_audited,
+                hardware_compatible: paths.hardware_compatible,
+            },
+        );
+
+        Ok((
+            Self {
+                backend,
+                components,
+                library_path,
+                comfy_models_dir,
+                manifest_version: paths.runtime_version,
+            },
+            staged,
+        ))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,6 +170,8 @@ impl Default for RuntimeSnapshot {
 struct RuntimeInner {
     snapshot: Mutex<RuntimeSnapshot>,
     child: Mutex<Option<Child>>,
+    launch: Mutex<Option<RuntimeLaunch>>,
+    lifecycle: Mutex<()>,
     generation: AtomicU64,
     started: AtomicBool,
     shutdown: AtomicBool,
@@ -102,6 +188,8 @@ impl Default for RuntimeSupervisor {
             inner: Arc::new(RuntimeInner {
                 snapshot: Mutex::new(RuntimeSnapshot::default()),
                 child: Mutex::new(None),
+                launch: Mutex::new(None),
+                lifecycle: Mutex::new(()),
                 generation: AtomicU64::new(0),
                 started: AtomicBool::new(false),
                 shutdown: AtomicBool::new(false),
@@ -143,12 +231,29 @@ impl RuntimeSupervisor {
         })
     }
 
-    pub fn start(&self, app: AppHandle) {
+    pub(crate) fn start(&self, app: AppHandle, launch: RuntimeLaunch) {
+        let _ = self.start_for_lifecycle(app, launch);
+    }
+
+    /// Start one backend generation and return its ownership token.
+    ///
+    /// A stale lifecycle worker may finish after an explicit restart has
+    /// already started a newer backend. Returning `None` when this supervisor
+    /// was already running lets that stale worker avoid shutting down the new
+    /// generation. The lifecycle mutex makes the ownership check and startup
+    /// atomic with generation-aware shutdown.
+    pub(crate) fn start_for_lifecycle(
+        &self,
+        app: AppHandle,
+        launch: RuntimeLaunch,
+    ) -> Option<u64> {
+        let _lifecycle = lock(&self.inner.lifecycle);
         if self.inner.started.swap(true, Ordering::AcqRel) {
-            return;
+            return None;
         }
 
         self.inner.shutdown.store(false, Ordering::Release);
+        *lock(&self.inner.launch) = Some(launch);
         let generation = self.inner.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.set_starting(0);
         self.emit_status(&app);
@@ -159,20 +264,57 @@ impl RuntimeSupervisor {
             .spawn(move || supervisor.run_generation(app, generation, 0))
             .is_err()
         {
+            self.inner.started.store(false, Ordering::Release);
+            *lock(&self.inner.launch) = None;
             self.set_error(0, "couldn't start the managed runtime thread".to_owned());
         }
+        Some(generation)
     }
 
-    pub fn restart(&self, app: AppHandle) {
-        self.shutdown();
-        self.start(app);
+    /// Publish a startup failure only while the backend is idle. A cancelled
+    /// lifecycle worker can finish after a newer worker has already started a
+    /// backend; in that case it must not invalidate the newer child.
+    pub(crate) fn fail_startup_if_idle(&self, app: &AppHandle, error: String) -> bool {
+        let _lifecycle = lock(&self.inner.lifecycle);
+        if self.inner.started.load(Ordering::Acquire) {
+            return false;
+        }
+        self.fail_startup_locked(app, error);
+        true
     }
 
-    pub fn shutdown(&self) {
+    fn fail_startup_locked(&self, app: &AppHandle, error: String) {
+        self.inner.generation.fetch_add(1, Ordering::AcqRel);
+        self.inner.started.store(false, Ordering::Release);
+        self.kill_child();
+        *lock(&self.inner.launch) = None;
+        self.set_error(0, error);
+        self.emit_status(app);
+    }
+
+    pub(crate) fn shutdown(&self) {
+        let _lifecycle = lock(&self.inner.lifecycle);
+        self.shutdown_locked();
+    }
+
+    /// Shut down only the generation owned by one lifecycle worker. This
+    /// prevents a worker cancelled during restart from killing a newer backend
+    /// that has already claimed the supervisor.
+    pub(crate) fn shutdown_if_generation(&self, generation: u64) -> bool {
+        let _lifecycle = lock(&self.inner.lifecycle);
+        if self.inner.generation.load(Ordering::Acquire) != generation {
+            return false;
+        }
+        self.shutdown_locked();
+        true
+    }
+
+    fn shutdown_locked(&self) {
         self.inner.shutdown.store(true, Ordering::Release);
         self.inner.generation.fetch_add(1, Ordering::AcqRel);
         self.inner.started.store(false, Ordering::Release);
         self.kill_child();
+        *lock(&self.inner.launch) = None;
 
         let mut snapshot = lock(&self.inner.snapshot);
         snapshot.phase = RuntimePhase::Stopped;
@@ -213,27 +355,41 @@ impl RuntimeSupervisor {
     fn spawn_api(&self, app: &AppHandle, generation: u64) -> Result<u16, String> {
         let port = allocate_port()?;
         let token = fresh_token()?;
-        let spec = BackendSpec::discover(app)?;
+        let launch = lock(&self.inner.launch)
+            .clone()
+            .ok_or_else(|| "verified managed runtime launch is unavailable".to_owned())?;
+        launch.backend.verify_current()?;
+        let spec = &launch.backend;
+        let ollama_url = launch
+            .components
+            .endpoint(ComponentName::Ollama)
+            .map(|endpoint| endpoint.base_url)
+            .unwrap_or_else(|| UNAVAILABLE_ENDPOINT.to_owned());
+        let comfyui_url = launch
+            .components
+            .endpoint(ComponentName::ComfyUi)
+            .map(|endpoint| endpoint.base_url)
+            .unwrap_or_else(|| UNAVAILABLE_ENDPOINT.to_owned());
 
         let mut command = Command::new(&spec.program);
         command
             .args(spec.args(port))
             .current_dir(&spec.working_dir)
-            .env("API_SHARED_SECRET", &token)
-            .env("JINX_DESKTOP_RUNTIME", "1")
-            // The static Tauri document uses the canonical Tauri origin; the
-            // loopback Vite origin is only for local desktop development. Keep
-            // the allow-list narrow and pass the desktop contract versions to
-            // the child so the browser can fail closed on mismatched files.
-            .env(
-                "WEB_ORIGIN",
-                "http://tauri.localhost,tauri://localhost,http://127.0.0.1:5173",
-            )
-            .env("JINX_API_VERSION", env!("CARGO_PKG_VERSION"))
-            .env("JINX_RUNTIME_MANIFEST_VERSION", "desktop-v1")
-            .env("PYTHONUNBUFFERED", "1")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            // FastAPI receives only the desktop contract. In particular, it
+            // must not inherit a developer's ambient Ollama/ComfyUI URLs,
+            // proxy, credentials, or PATH-based runtime configuration.
+            .env_clear();
+        for (key, value) in compose_api_environment(
+            &token,
+            &launch.manifest_version,
+            &launch.library_path,
+            &launch.comfy_models_dir,
+            &ollama_url,
+            &comfyui_url,
+        ) {
+            command.env(key, value);
+        }
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
 
         let mut child = command
             .spawn()
@@ -424,63 +580,76 @@ impl RuntimeSupervisor {
     }
 }
 
+fn compose_api_environment(
+    token: &str,
+    manifest_version: &str,
+    library_path: &Path,
+    comfy_models_dir: &Path,
+    ollama_url: &str,
+    comfyui_url: &str,
+) -> Vec<(String, String)> {
+    vec![
+        ("API_SHARED_SECRET".to_owned(), token.to_owned()),
+        ("JINX_DESKTOP_RUNTIME".to_owned(), "1".to_owned()),
+        // The static Tauri document uses the canonical Tauri origin; the
+        // loopback Vite origin is only for local desktop development. Keep
+        // the allow-list narrow and pass the desktop contract versions to
+        // the child so the browser can fail closed on mismatched files.
+        (
+            "WEB_ORIGIN".to_owned(),
+            "http://tauri.localhost,tauri://localhost,http://127.0.0.1:5173".to_owned(),
+        ),
+        ("JINX_API_VERSION".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
+        (
+            "JINX_RUNTIME_MANIFEST_VERSION".to_owned(),
+            manifest_version.to_owned(),
+        ),
+        (
+            "JINX_LIBRARY_PATH".to_owned(),
+            library_path.to_string_lossy().into_owned(),
+        ),
+        ("LOCAL_LLM_URL".to_owned(), ollama_url.to_owned()),
+        ("COMFYUI_URL".to_owned(), comfyui_url.to_owned()),
+        (
+            "COMFYUI_MODELS_DIR".to_owned(),
+            comfy_models_dir.to_string_lossy().into_owned(),
+        ),
+        ("PYTHONUNBUFFERED".to_owned(), "1".to_owned()),
+    ]
+}
+
+#[derive(Clone)]
 struct BackendSpec {
+    root: PathBuf,
     program: PathBuf,
     working_dir: PathBuf,
 }
 
 impl BackendSpec {
-    fn discover(app: &AppHandle) -> Result<Self, String> {
-        let working_dir = env::var_os("JINX_FASTAPI_WORKDIR")
-            .map(PathBuf::from)
-            .or_else(|| env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-
-        if let Some(program) = env::var_os("JINX_FASTAPI_EXECUTABLE") {
-            return Ok(Self {
-                program: PathBuf::from(program),
-                working_dir,
-            });
+    fn from_verified(paths: &VerifiedRuntimePaths) -> Result<Self, String> {
+        let root = verified_directory(&paths.backend_root, "backend runtime root")?;
+        let program = verified_file(&root, &paths.backend_python, "backend Python")?;
+        let working_dir = verified_directory(&paths.backend_working_dir, "backend working directory")?;
+        if !is_descendant(&root, &working_dir) {
+            return Err("verified backend working directory is outside the managed runtime".to_owned());
         }
-
-        if cfg!(windows) {
-            // Managed components belong in the per-user data area so an app
-            // update can replace the shell without replacing runtime state.
-            let runtime_dir = app
-                .path()
-                .app_data_dir()
-                .map(|path| path.join("runtime"))
-                .map_err(|error| format!("couldn't locate Jinx runtime data: {error}"))?;
-            let managed_python = runtime_dir.join("python").join("python.exe");
-            if managed_python.is_file() {
-                let backend_dir = runtime_dir.join("backend");
-                return Ok(Self {
-                    program: managed_python,
-                    working_dir: if backend_dir.is_dir() {
-                        backend_dir
-                    } else {
-                        runtime_dir
-                    },
-                });
-            }
-            return Err(
-                "managed Python runtime is not installed yet; open onboarding to continue"
-                    .to_owned(),
-            );
-        }
-
-        let local_python = working_dir.join("api").join(".venv").join("bin").join("python");
-        if local_python.is_file() {
-            return Ok(Self {
-                program: local_python,
-                working_dir,
-            });
-        }
-
         Ok(Self {
-            program: PathBuf::from("python3"),
+            root,
+            program,
             working_dir,
         })
+    }
+
+    fn verify_current(&self) -> Result<(), String> {
+        let root = verified_directory(&self.root, "backend runtime root")?;
+        let program = verified_file(&root, &self.program, "backend Python")?;
+        let working_dir = verified_directory(&self.working_dir, "backend working directory")?;
+        if !is_descendant(&root, &working_dir) {
+            return Err("verified backend working directory is outside the managed runtime".to_owned());
+        }
+        if root != self.root || program != self.program || working_dir != self.working_dir {
+            return Err("verified backend runtime paths changed after staging".to_owned());
+        }
     }
 
     fn args(&self, port: u16) -> [PathBuf; 7] {
@@ -493,6 +662,96 @@ impl BackendSpec {
             PathBuf::from("--port"),
             PathBuf::from(port.to_string()),
         ]
+    }
+}
+
+fn audit_status(value: &str) -> AuditStatus {
+    match value {
+        "audited" => AuditStatus::Audited,
+        "example-only" => AuditStatus::ExampleOnly,
+        _ => AuditStatus::Unavailable,
+    }
+}
+
+fn managed_data_directory(path: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(path)
+        .map_err(|error| format!("could not create managed model directory: {error}"))?;
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("could not inspect managed model directory: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("managed model directory must be a real directory".to_owned());
+    }
+    fs::canonicalize(path)
+        .map_err(|error| format!("could not canonicalize managed model directory: {error}"))
+}
+
+fn verified_directory(path: &Path, label: &str) -> Result<PathBuf, String> {
+    if !path.is_absolute() || path_has_symlink(path)? {
+        return Err(format!("verified {label} must be an absolute, real directory"));
+    }
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("could not inspect verified {label}: {error}"))?;
+    if !metadata.is_dir() {
+        return Err(format!("verified {label} is not a directory"));
+    }
+    fs::canonicalize(path).map_err(|error| format!("could not canonicalize verified {label}: {error}"))
+}
+
+fn verified_file(root: &Path, path: &Path, label: &str) -> Result<PathBuf, String> {
+    if !path.is_absolute() || path_has_symlink(path)? {
+        return Err(format!("verified {label} must be an absolute, real file"));
+    }
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("could not inspect verified {label}: {error}"))?;
+    if !metadata.is_file() {
+        return Err(format!("verified {label} is not a regular file"));
+    }
+    let canonical = fs::canonicalize(path)
+        .map_err(|error| format!("could not canonicalize verified {label}: {error}"))?;
+    if !is_descendant(root, &canonical) {
+        return Err(format!("verified {label} is outside the managed runtime"));
+    }
+    Ok(canonical)
+}
+
+fn path_has_symlink(path: &Path) -> Result<bool, String> {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => {
+                current.push(Path::new(component.as_os_str()))
+            }
+            Component::CurDir => {}
+            Component::ParentDir => current.push(Path::new(component.as_os_str())),
+            Component::Normal(value) => current.push(Path::new(value)),
+        }
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => return Ok(true),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(format!("could not inspect verified runtime path: {error}")),
+        }
+    }
+    Ok(false)
+}
+
+fn is_descendant(root: &Path, path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let normalize = |candidate: &Path| {
+            candidate
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_ascii_lowercase()
+        };
+        let root = normalize(root);
+        let path = normalize(path);
+        path == root || path.starts_with(&(root + "/"))
+    }
+    #[cfg(not(windows))]
+    {
+        path == root || path.strip_prefix(root).is_ok()
     }
 }
 
@@ -554,4 +813,54 @@ fn lock<'a, T>(mutex: &'a Mutex<T>) -> MutexGuard<'a, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value(environment: &[(String, String)], key: &str) -> String {
+        environment
+            .iter()
+            .find(|(candidate, _)| candidate == key)
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn api_environment_propagates_canonical_library_and_managed_endpoints() {
+        let environment = compose_api_environment(
+            "fresh-token",
+            "2026.08.0",
+            Path::new("C:\\Users\\demo\\Jinx Library"),
+            Path::new("C:\\Users\\demo\\AppData\\Local\\Jinx\\models\\comfyui"),
+            "http://127.0.0.1:41001",
+            "http://127.0.0.1:41002",
+        );
+        assert_eq!(value(&environment, "API_SHARED_SECRET"), "fresh-token");
+        assert_eq!(value(&environment, "JINX_LIBRARY_PATH"), "C:\\Users\\demo\\Jinx Library");
+        assert_eq!(value(&environment, "LOCAL_LLM_URL"), "http://127.0.0.1:41001");
+        assert_eq!(value(&environment, "COMFYUI_URL"), "http://127.0.0.1:41002");
+        assert_eq!(value(&environment, "JINX_RUNTIME_MANIFEST_VERSION"), "2026.08.0");
+        assert!(!environment.iter().any(|(key, _)| key == "PATH"));
+    }
+
+    #[test]
+    fn unavailable_components_use_loopback_sentinel_instead_of_global_defaults() {
+        let environment = compose_api_environment(
+            "token",
+            "2026.08.0",
+            Path::new("C:\\Library"),
+            Path::new("C:\\models"),
+            UNAVAILABLE_ENDPOINT,
+            UNAVAILABLE_ENDPOINT,
+        );
+        assert_eq!(value(&environment, "LOCAL_LLM_URL"), UNAVAILABLE_ENDPOINT);
+        assert_eq!(value(&environment, "COMFYUI_URL"), UNAVAILABLE_ENDPOINT);
+    }
+
+    #[test]
+    fn backend_restart_budget_is_one() {
+        assert_eq!(MAX_AUTOMATIC_RESTARTS, 1);
+    }
 }

@@ -132,6 +132,27 @@ impl StagedOllama {
         verified: bool,
         models_dir: Option<PathBuf>,
     ) -> Result<Self, ComponentError> {
+        Self::new_with_models_dir(
+            root,
+            executable,
+            working_dir,
+            version,
+            audit,
+            verified,
+            models_dir,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_models_dir(
+        root: impl AsRef<Path>,
+        executable: impl AsRef<Path>,
+        working_dir: impl AsRef<Path>,
+        version: impl Into<String>,
+        audit: AuditStatus,
+        verified: bool,
+        models_dir: Option<PathBuf>,
+    ) -> Result<Self, ComponentError> {
         let root = root.as_ref().to_path_buf();
         let working_dir = validate_staged_directory(&root, working_dir.as_ref())?;
         let executable = StagedFile::new(root, executable, verified)?;
@@ -162,6 +183,7 @@ pub(crate) struct StagedComfyUi {
     working_dir: PathBuf,
     version: String,
     audit: AuditStatus,
+    models_dir: Option<PathBuf>,
 }
 
 impl StagedComfyUi {
@@ -175,16 +197,41 @@ impl StagedComfyUi {
         audit: AuditStatus,
         verified: bool,
     ) -> Result<Self, ComponentError> {
+        Self::new_with_models_dir(
+            root,
+            python,
+            entrypoint,
+            working_dir,
+            version,
+            audit,
+            verified,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_models_dir(
+        root: impl AsRef<Path>,
+        python: impl AsRef<Path>,
+        entrypoint: impl AsRef<Path>,
+        working_dir: impl AsRef<Path>,
+        version: impl Into<String>,
+        audit: AuditStatus,
+        verified: bool,
+        models_dir: Option<PathBuf>,
+    ) -> Result<Self, ComponentError> {
         let root = root.as_ref().to_path_buf();
         let working_dir = validate_staged_directory(&root, working_dir.as_ref())?;
         let python = StagedFile::new(root.clone(), python, verified)?;
         let entrypoint = StagedFile::new(root, entrypoint, verified)?;
+        validate_data_directory(models_dir.as_deref())?;
         Ok(Self {
             python,
             entrypoint,
             working_dir,
             version: version.into(),
             audit,
+            models_dir,
         })
     }
 
@@ -426,9 +473,24 @@ impl ComponentSupervisor {
     /// failed spawn, early exit, or failed health probe. A failed component is
     /// left in Diagnostics-visible state; it is never placed in a restart loop.
     pub(crate) fn start(&self, runtime: StagedRuntime) -> Result<(), ComponentError> {
+        self.start_for_lifecycle(runtime).1
+    }
+
+    /// Start one component generation and return its ownership token.
+    ///
+    /// A cancelled lifecycle worker can finish after a newer restart has
+    /// already claimed this supervisor. `None` means the caller did not own a
+    /// fresh generation and must not shut down whatever is running now.
+    pub(crate) fn start_for_lifecycle(
+        &self,
+        runtime: StagedRuntime,
+    ) -> (Option<u64>, Result<(), ComponentError>) {
         let _lifecycle = lock(&self.inner.lifecycle);
         if self.inner.running.swap(true, Ordering::AcqRel) {
-            return Err(ComponentError::new("managed components are already running"));
+            return (
+                None,
+                Err(ComponentError::new("managed components are already running")),
+            );
         }
         self.inner.stopping.store(false, Ordering::Release);
         let generation = self.inner.generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -492,9 +554,9 @@ impl ComponentSupervisor {
             })
             .collect::<Vec<_>>();
         if let Some(error) = errors.first() {
-            return Err(ComponentError::new(error.clone()));
+            return (Some(generation), Err(ComponentError::new(error.clone())));
         }
-        Ok(())
+        (Some(generation), Ok(()))
     }
 
     fn start_with_retry(
@@ -708,6 +770,21 @@ impl ComponentSupervisor {
     /// service exits. Failure/log state is intentionally retained.
     pub(crate) fn shutdown(&self) -> ShutdownReport {
         let _lifecycle = lock(&self.inner.lifecycle);
+        self.shutdown_locked()
+    }
+
+    /// Shut down only the component generation owned by one lifecycle worker.
+    /// This prevents a worker cancelled during restart from killing components
+    /// that a newer lifecycle has already started.
+    pub(crate) fn shutdown_if_generation(&self, generation: u64) -> Option<ShutdownReport> {
+        let _lifecycle = lock(&self.inner.lifecycle);
+        if self.inner.generation.load(Ordering::Acquire) != generation {
+            return None;
+        }
+        Some(self.shutdown_locked())
+    }
+
+    fn shutdown_locked(&self) -> ShutdownReport {
         self.inner.stopping.store(true, Ordering::Release);
         self.inner.generation.fetch_add(1, Ordering::AcqRel);
         self.inner.running.store(false, Ordering::Release);
@@ -802,10 +879,19 @@ impl LaunchTemplate {
                     OsString::from("--disable-auto-launch"),
                 ],
                 working_dir: runtime.working_dir.clone(),
-                environment: vec![
-                    (OsString::from("PYTHONUNBUFFERED"), OsString::from("1")),
-                    (OsString::from("PYTHONNOUSERSITE"), OsString::from("1")),
-                ],
+                environment: {
+                    let mut environment = vec![
+                        (OsString::from("PYTHONUNBUFFERED"), OsString::from("1")),
+                        (OsString::from("PYTHONNOUSERSITE"), OsString::from("1")),
+                    ];
+                    if let Some(models_dir) = &runtime.models_dir {
+                        environment.push((
+                            OsString::from("COMFYUI_MODELS_DIR"),
+                            models_dir.as_os_str().to_owned(),
+                        ));
+                    }
+                    environment
+                },
                 redactions: Vec::new(),
                 port,
             }),
@@ -1048,14 +1134,15 @@ mod tests {
         let ollama_path = staged_file(&root, "ollama.exe");
         let comfy_python = staged_file(&root, "python.exe");
         let entrypoint = staged_file(&root, "main.py");
-        let ollama = StagedOllama::new(
+        let models_dir = root.join("models");
+        let ollama = StagedOllama::new_with_models_dir(
             &root,
             &ollama_path,
             &root,
             "1.0.0",
             AuditStatus::Audited,
             true,
-            None,
+            Some(models_dir.clone()),
         )
         .expect("ollama");
         let comfy = StagedComfyUi::new(
@@ -1075,6 +1162,15 @@ mod tests {
             .environment
             .iter()
             .all(|(_, value)| !value.to_string_lossy().contains("0.0.0.0")));
+        let model_value = models_dir.as_os_str().to_owned();
+        assert_eq!(
+            ollama_spec
+                .environment
+                .iter()
+                .find(|(key, _)| key == &OsString::from("OLLAMA_MODELS"))
+                .map(|(_, value)| value),
+            Some(&model_value)
+        );
         let comfy_spec = LaunchTemplate::ComfyUi(comfy).spec(45124).expect("spec");
         let args = comfy_spec
             .args
@@ -1172,6 +1268,22 @@ mod tests {
     #[test]
     fn shutdown_plan_releases_comfyui_before_ollama() {
         assert_eq!(shutdown_order(), [ComponentName::ComfyUi, ComponentName::Ollama]);
+    }
+
+    #[test]
+    fn stale_component_generation_cannot_shutdown_newer_owner() {
+        let supervisor = ComponentSupervisor::default();
+        let (generation, result) = supervisor.start_for_lifecycle(StagedRuntime::new(
+            None,
+            None,
+            CapabilityInputs::default(),
+        ));
+        assert!(result.is_ok());
+        let generation = generation.expect("first lifecycle owns the supervisor");
+        assert!(supervisor.shutdown_if_generation(generation + 1).is_none());
+        assert!(supervisor.status().running);
+        assert!(supervisor.shutdown_if_generation(generation).is_some());
+        assert!(!supervisor.status().running);
     }
 
     #[test]
