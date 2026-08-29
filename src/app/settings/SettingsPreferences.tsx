@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { LibraryStorageSettings } from "./LibraryStorageSettings";
 
 type Theme = "light" | "dark";
 
@@ -124,6 +125,7 @@ function DataBackupsSettings({ isDesktop, onNavigate }: { isDesktop: boolean; on
           <Badge variant="secondary" className="w-fit shrink-0 font-mono text-xs">this computer</Badge>
         </div>
       </div>
+      <LibraryStorageSettings isDesktop={isDesktop} />
     </section>
   );
 }
