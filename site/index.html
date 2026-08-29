@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Jinx is a private AI workspace for local chat and creation." />
+    <meta name="theme-color" content="#f7f8fa" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script>
+      try {
+        const stored = localStorage.getItem("jinx-site-theme");
+        const theme = stored === "light" || stored === "dark"
+          ? stored
+          : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.dataset.theme = theme;
+      } catch {}
+    </script>
+    <title>Jinx | Private AI for chat and creation</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to content</a>
+
+    <header class="site-header">
+      <a class="brand" href="#top" aria-label="Jinx home">
+        <span class="brand-mark" aria-hidden="true">J</span>
+        <span>Jinx</span>
+      </a>
+
+      <nav class="primary-nav" aria-label="Primary navigation">
+        <a href="#product">Product</a>
+        <a href="#how-it-works">How it works</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#requirements">Requirements</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false">
+          <span class="theme-toggle-icon" aria-hidden="true">◐</span>
+          <span class="theme-toggle-label">Dark mode</span>
+        </button>
+        <a class="header-github" href="https://github.com/best2135/jinx-local" target="_blank" rel="noreferrer">
+          GitHub <span aria-hidden="true">↗</span>
+        </a>
+      </div>
+    </header>
+
+    <main id="main-content">
+      <section class="hero landing-grid" id="top" aria-labelledby="hero-title">
+        <div class="hero-inner page-width">
+          <div class="hero-copy">
+            <p class="eyebrow">Self-hosted edition available today</p>
+            <h1 id="hero-title"><span>Private AI for</span><span>chat and creation.</span></h1>
+            <p class="hero-summary">Run local models, creative tools, and your archive on the machine you own.</p>
+            <div class="hero-actions">
+              <a class="button button-primary" href="https://github.com/best2135/jinx-local#install-the-self-hosted-edition" target="_blank" rel="noreferrer">
+                Self-host Jinx <span aria-hidden="true">↗</span>
+              </a>
+              <a class="text-link" href="#product">See the workspace <span aria-hidden="true">↓</span></a>
+            </div>
+          </div>
+
+          <figure class="hero-figure">
+            <img
+              src="/landing/jinx-workstation.png"
+              width="1536"
+              height="1024"
+              alt="A compact computer, monitor, keyboard, and lamp arranged on a dark desk"
+              fetchpriority="high"
+              decoding="async"
+            />
+            <figcaption>Local models, creative work, and an archive that stays with you.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="section section-product" id="product" aria-labelledby="product-title">
+        <div class="page-width product-layout">
+          <div class="section-intro">
+            <h2 id="product-title">One surface for local work.</h2>
+            <p>The current self-hosted edition brings conversation, image creation, and history into one focused workspace.</p>
+          </div>
+
+          <div class="workspace-list" role="list">
+            <article class="workspace-row" role="listitem">
+              <div class="workspace-name"><span class="workspace-index" aria-hidden="true">01</span><h3>Chat</h3></div>
+              <p>Talk to installed Ollama models with conversations, characters, and history kept on your machine.</p>
+              <span class="workspace-status">Self-hosted today</span>
+            </article>
+            <article class="workspace-row" role="listitem">
+              <div class="workspace-name"><span class="workspace-index" aria-hidden="true">02</span><h3>Studio</h3></div>
+              <p>Create images with ComfyUI and compatible LoRAs, then leave durable jobs rendering locally.</p>
+              <span class="workspace-status">Self-hosted today</span>
+            </article>
+            <article class="workspace-row" role="listitem">
+              <div class="workspace-name"><span class="workspace-index" aria-hidden="true">03</span><h3>Archive</h3></div>
+              <p>Review prompts, provenance, and finished media without handing your history to a hosted service.</p>
+              <span class="workspace-status">Self-hosted today</span>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-studio" aria-labelledby="studio-title">
+        <div class="page-width studio-layout">
+          <figure class="studio-figure">
+            <img
+              src="/landing/jinx-studio-materials.png"
+              width="1122"
+              height="1402"
+              alt="Monochrome art studies, material swatches, and a graphics card on a cool grey desk"
+              loading="lazy"
+              decoding="async"
+            />
+          </figure>
+          <div class="studio-copy">
+            <h2 id="studio-title">Prompt, render, keep going.</h2>
+            <p>Move from a local conversation into Studio when an idea needs an image, then find the result in Archive.</p>
+            <ul class="feature-list">
+              <li>Visible local job progress</li>
+              <li>Image generation with compatible LoRAs</li>
+              <li>History you can review, reuse, or remove</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-privacy" id="privacy" aria-labelledby="privacy-title">
+        <div class="page-width privacy-layout">
+          <div class="section-intro">
+            <h2 id="privacy-title">Your prompts are not the product.</h2>
+            <p>Inference and user-content processing stay on your host. Network access is an explicit choice for optional tools.</p>
+          </div>
+          <div class="fact-grid">
+            <article class="fact"><span>Inference</span><h3>Runs on your hardware</h3><p>Chat and creation use local services. There is no cloud inference fallback.</p></article>
+            <article class="fact"><span>Models</span><h3>Installed by choice</h3><p>See source, licensing, storage cost, and hardware fit before you install.</p></article>
+            <article class="fact"><span>Archive</span><h3>Kept with your data</h3><p>Prompts, generations, and history live in the files and database you control.</p></article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-setup" id="how-it-works" aria-labelledby="setup-title">
+        <div class="page-width setup-layout">
+          <h2 id="setup-title">A clear path from setup to making.</h2>
+          <ol class="setup-list">
+            <li><span class="setup-number">01</span><div><h3>Install the local stack</h3><p>Run Jinx beside Ollama and ComfyUI with the supported Docker Compose setup.</p></div></li>
+            <li><span class="setup-number">02</span><div><h3>Choose your models</h3><p>Review each source, license, storage cost, and hardware fit before downloading.</p></div></li>
+            <li><span class="setup-number">03</span><div><h3>Make something and return</h3><p>Long jobs continue on your machine while Archive keeps the result ready.</p></div></li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="section section-requirements" id="requirements" aria-labelledby="requirements-title">
+        <div class="page-width requirements-layout">
+          <div>
+            <p class="eyebrow">What is available</p>
+            <h2 id="requirements-title">Start with the self-hosted edition.</h2>
+            <p>Docker Compose is the supported path today. The signed Windows desktop edition is in development and has no installer to download yet.</p>
+          </div>
+          <div class="requirements-notes">
+            <div><span>Today</span><strong>Docker Compose</strong><p>Linux, macOS, and Windows hosts can run the current self-hosted stack with the documented prerequisites.</p></div>
+            <div><span>In development</span><strong>Windows desktop</strong><p>The planned Tauri edition will guide setup, manage its runtime, and install models through a dedicated interface.</p></div>
+          </div>
+          <a class="button button-light" href="https://github.com/best2135/jinx-local#install-the-self-hosted-edition" target="_blank" rel="noreferrer">Read the install guide <span aria-hidden="true">↗</span></a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer page-width">
+      <a class="brand" href="#top" aria-label="Jinx home"><span class="brand-mark" aria-hidden="true">J</span><span>Jinx</span></a>
+      <p>Private AI for chat and creation.</p>
+      <a class="footer-link" href="https://github.com/best2135/jinx-local" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+    </footer>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

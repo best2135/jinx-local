@@ -20,6 +20,7 @@
 # production
 /build
 /desktop/dist/
+/site/dist/
 /src-tauri/target/
 /src-tauri/gen/
 

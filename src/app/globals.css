@@ -253,9 +253,7 @@ button:not([data-slot="radio-group-item"]):not([data-slot="checkbox"]):not([data
 
 .landing-grid {
   background-color: var(--background);
-  background-image:
-    linear-gradient(color-mix(in oklch, var(--foreground) 7%, transparent) 1px, transparent 1px),
-    linear-gradient(90deg, color-mix(in oklch, var(--foreground) 7%, transparent) 1px, transparent 1px);
+  background-image: url("/landing/grid.svg");
   background-size: clamp(3.5rem, 8vw, 7rem) clamp(3.5rem, 8vw, 7rem);
 }
 
