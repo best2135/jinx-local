@@ -9,6 +9,10 @@ const repositoryRoot = path.resolve(desktopDirectory, "..");
 export default defineConfig({
   base: "./",
   root: "desktop",
+  // Keep the desktop shell on the repository's single public asset source.
+  // This makes /landing/grid.svg available to the desktop build without
+  // copying a second, potentially stale landing asset tree.
+  publicDir: path.join(repositoryRoot, "public"),
   plugins: [react()],
   resolve: {
     alias: {
