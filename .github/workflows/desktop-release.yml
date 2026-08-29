@@ -88,6 +88,22 @@ jobs:
       - name: Install JavaScript dependencies
         run: npm ci
 
+      - name: Verify deterministic desktop packaging contract
+        shell: pwsh
+        run: |
+          $preflight = Join-Path $env:RUNNER_TEMP "jinx-desktop-preflight.json"
+          $output = & python scripts/desktop_release.py preflight `
+            --config src-tauri/tauri.conf.json `
+            --package-json package.json `
+            --lockfile package-lock.json `
+            --version $env:JINX_DESKTOP_VERSION 2>&1
+          $exitCode = $LASTEXITCODE
+          $output | Out-File -FilePath $preflight -Encoding utf8
+          if ($exitCode -ne 0) {
+            throw "desktop packaging preflight failed (exit $exitCode); see $preflight"
+          }
+          "JINX_DESKTOP_PREFLIGHT=$preflight" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Verify Python dependency scopes and pins
         run: python scripts/check_python_requirements.py --json
 
@@ -202,10 +218,13 @@ jobs:
         run: |
           $bundle = Join-Path $env:GITHUB_WORKSPACE "src-tauri\target\release\bundle"
           python scripts/desktop_release.py verify-package --bundle-root $bundle --version $env:JINX_DESKTOP_VERSION
-          $installer = Get-ChildItem -LiteralPath $bundle -Recurse -File -Filter "Jinx_$($env:JINX_DESKTOP_VERSION)_x64-setup.exe" | Select-Object -First 1
-          if ($null -eq $installer) {
-            throw "Tauri did not produce the expected x64 NSIS installer"
+          $preflight = Get-Content -Raw -LiteralPath $env:JINX_DESKTOP_PREFLIGHT | ConvertFrom-Json
+          $expectedInstaller = [string]$preflight.installer_filename
+          $installers = @(Get-ChildItem -LiteralPath $bundle -Recurse -File | Where-Object { $_.Name -ieq $expectedInstaller })
+          if ($installers.Count -ne 1) {
+            throw "Tauri did not produce exactly one expected x64 NSIS installer: $expectedInstaller"
           }
+          $installer = $installers[0]
           "JINX_INSTALLER_PATH=$($installer.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "JINX_BUNDLE_PATH=$bundle" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -357,6 +376,19 @@ jobs:
         with:
           name: jinx-desktop-signed-candidate-${{ github.run_id }}
           if-no-files-found: warn
+          retention-days: 90
           path: |
             ${{ github.workspace }}/src-tauri/target/release/bundle/nsis
+            ${{ github.workspace }}/src-tauri/target/release/jinx-desktop.exe
+            ${{ runner.temp }}/jinx-desktop-preflight.json
+            ${{ runner.temp }}/jinx-api-handshake.*.log
             ${{ runner.temp }}/jinx-compliance-release
+
+      - name: Upload staged runtime evidence separately from the installer
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jinx-desktop-runtime-staging-${{ github.run_id }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: ${{ github.workspace }}/dist

@@ -65,16 +65,31 @@ function Assert-TauriBundleConfig {
     if ($config.productName -ne "Jinx") {
         throw "Tauri productName must remain Jinx"
     }
+    if ($config.identifier -ne "app.jinx.local") {
+        throw "Tauri identifier must remain app.jinx.local"
+    }
     if ($config.version -ne $ExpectedVersion) {
         throw "Tauri config version does not match the expected installer version"
     }
-    if (@($config.bundle.targets) -notcontains "nsis") {
-        throw "Tauri bundle targets must include NSIS"
+    if ($config.bundle.active -ne $true) {
+        throw "Tauri bundling must be active"
+    }
+    if (@($config.bundle.targets).Count -ne 1 -or @($config.bundle.targets) -notcontains "nsis") {
+        throw "Tauri bundle targets must be exactly NSIS"
+    }
+    foreach ($field in @("resources", "externalBin")) {
+        $value = $config.bundle.$field
+        if ($null -ne $value -and @($value).Count -gt 0) {
+            throw "Tauri bundle.$field must stay empty; managed runtimes are staged after installation"
+        }
+    }
+    if ($config.build.beforeBuildCommand -ne "npm run desktop:web:build" -or $config.build.frontendDist -ne "../desktop/dist") {
+        throw "Tauri must build and embed the checked-in desktop frontend"
     }
     if ($config.bundle.windows.nsis.installMode -ne "currentUser") {
         throw "Tauri NSIS installMode must remain currentUser"
     }
-    if ($config.bundle.windows.webviewInstallMode.type -ne "downloadBootstrapper") {
+    if ($config.bundle.windows.webviewInstallMode.type -ne "downloadBootstrapper" -or $config.bundle.windows.webviewInstallMode.silent -ne $true) {
         throw "Tauri WebView2 strategy must remain the Evergreen download bootstrapper"
     }
     Write-Safe "Tauri bundle metadata verified: current-user NSIS with Evergreen WebView2"
@@ -140,8 +155,13 @@ function Assert-NoForbiddenPayload {
         throw "package root must not be a reparse-point link: $PackageRoot"
     }
     $forbiddenExtensions = @(".ckpt", ".gguf", ".pth", ".safetensors")
-    $forbiddenNames = @("nvcuda.dll", "nvml.dll", "nvapi.dll", "nvapi64.dll", "nvlddmkm.sys", "nvdisplay.container.exe", "nvcontainer.exe", "nvcc.exe")
+    $forbiddenNames = @("comfyui.exe", "nvcuda.dll", "nvml.dll", "nvapi.dll", "nvapi64.dll", "nvlddmkm.sys", "nvdisplay.container.exe", "nvcontainer.exe", "nvcc.exe", "ollama.exe", "python.exe", "pythonw.exe")
     $forbiddenTokens = @(
+        "/runtime/",
+        "/runtimes/",
+        "/backend/",
+        "/comfyui/",
+        "/ollama/",
         "/models/",
         "/checkpoints/",
         "/diffusion_models/",

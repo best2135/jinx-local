@@ -42,8 +42,9 @@ DEFAULT_WINDOWS_BUILD = 22000
 DEFAULT_CLIENT_VERSION = DEFAULT_VERSION
 DEFAULT_API_VERSION = DEFAULT_VERSION
 DEFAULT_CAPABILITIES = ("chat", "image")
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 NSIS_NAME_RE = re.compile(
-    r"^Jinx_(?P<version>\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)_x64-setup\.exe$",
+    rf"^Jinx_(?P<version>{VERSION_RE.pattern[1:-1]})_x64-setup\.exe$",
     re.IGNORECASE,
 )
 # These are intentionally conservative.  A desktop installer is metadata and
@@ -86,6 +87,7 @@ FORBIDDEN_PATH_TOKENS = (
     "/nsight/",
 )
 FORBIDDEN_NAMES = frozenset({
+    "comfyui.exe",
     "nvcuda.dll",
     "nvml.dll",
     "nvapi.dll",
@@ -94,7 +96,17 @@ FORBIDDEN_NAMES = frozenset({
     "nvdisplay.container.exe",
     "nvcontainer.exe",
     "nvcc.exe",
+    "ollama.exe",
+    "python.exe",
+    "pythonw.exe",
 })
+FORBIDDEN_RUNTIME_PATH_TOKENS = (
+    "/runtime/",
+    "/runtimes/",
+    "/backend/",
+    "/comfyui/",
+    "/ollama/",
+)
 WEIGHT_NAME_RE = re.compile(r"(?:^|[-_.])(model|weights|pytorch_model|diffusion_model)(?:[-_.]|$)", re.IGNORECASE)
 
 
@@ -139,6 +151,23 @@ class StagedInstaller:
     sha256: str
 
 
+@dataclass(frozen=True)
+class DesktopBundlePreflight:
+    """Deterministic packaging contract checked before invoking Tauri."""
+
+    app_version: str
+    installer_filename: str
+    identifier: str
+    targets: tuple[str, ...]
+    install_mode: str
+    webview_install_mode: str
+    webview_install_silent: bool
+    before_build_command: str
+    frontend_dist: str
+    runtime_payloads_bundled: bool
+    npm_lockfile_version: int | None
+
+
 def _canonical_json(value: object) -> bytes:
     """Encode a summary deterministically without floats or non-ASCII text."""
 
@@ -161,6 +190,14 @@ def _relative_display(path: Path, root: Path | None = None) -> str:
     return candidate.as_posix()
 
 
+def expected_nsis_installer_name(version: str) -> str:
+    """Return the only installer filename accepted for *version*."""
+
+    if not isinstance(version, str) or VERSION_RE.fullmatch(version) is None:
+        raise DesktopReleaseError(f"desktop version is not a supported semantic version: {version!r}")
+    return f"Jinx_{version}_x64-setup.exe"
+
+
 def _version_from_installer_name(path: Path) -> str:
     match = NSIS_NAME_RE.fullmatch(path.name)
     if match is None:
@@ -168,6 +205,116 @@ def _version_from_installer_name(path: Path) -> str:
             f"expected a Tauri x64 NSIS filename like Jinx_{DEFAULT_VERSION}_x64-setup.exe, got {path.name!r}"
         )
     return match.group("version")
+
+
+def _load_json_object(path: Path, label: str) -> Mapping[str, Any]:
+    """Load a regular strict-JSON object used by a packaging preflight."""
+
+    if path.is_symlink():
+        raise DesktopReleaseError(f"{label} must not be a symlink: {path}")
+    if not path.is_file():
+        raise DesktopReleaseError(f"{label} is not a regular file: {path}")
+    try:
+        value = load_contract_json(path)
+    except Exception as exc:
+        raise DesktopReleaseError(f"{label} could not be read: {exc}") from exc
+    if not isinstance(value, Mapping):
+        raise DesktopReleaseError(f"{label} must be a JSON object")
+    return value
+
+
+def inspect_desktop_bundle_config(
+    config_path: str | os.PathLike[str],
+    *,
+    expected_version: str = DEFAULT_VERSION,
+    package_json: str | os.PathLike[str] | None = None,
+    lockfile: str | os.PathLike[str] | None = None,
+) -> DesktopBundlePreflight:
+    """Verify the static contract for an unsigned Windows NSIS build.
+
+    Managed runtimes and model weights are staged after installation.  The
+    preflight therefore rejects Tauri ``resources`` and ``externalBin``
+    entries entirely; the only payload Tauri may produce is the Jinx shell and
+    its embedded frontend.  The same contract is checked again by the Windows
+    smoke script after the build.
+    """
+
+    expected_nsis_installer_name(expected_version)
+    config = _load_json_object(Path(config_path), "Tauri config")
+    if config.get("productName") != "Jinx":
+        raise DesktopReleaseError("Tauri productName must be Jinx")
+    if config.get("version") != expected_version:
+        raise DesktopReleaseError("Tauri config version does not match the expected desktop version")
+    if config.get("identifier") != "app.jinx.local":
+        raise DesktopReleaseError("Tauri identifier must remain app.jinx.local")
+
+    build = config.get("build")
+    if not isinstance(build, Mapping):
+        raise DesktopReleaseError("Tauri build configuration is missing")
+    before_build = build.get("beforeBuildCommand")
+    frontend_dist = build.get("frontendDist")
+    if before_build != "npm run desktop:web:build":
+        raise DesktopReleaseError("Tauri beforeBuildCommand must build the embedded desktop frontend")
+    if frontend_dist != "../desktop/dist":
+        raise DesktopReleaseError("Tauri frontendDist must remain ../desktop/dist")
+
+    bundle = config.get("bundle")
+    if not isinstance(bundle, Mapping) or bundle.get("active") is not True:
+        raise DesktopReleaseError("Tauri bundling must be active")
+    targets = bundle.get("targets")
+    if not isinstance(targets, list) or targets != ["nsis"]:
+        raise DesktopReleaseError('Tauri bundle targets must be exactly ["nsis"]')
+    for field in ("resources", "externalBin"):
+        value = bundle.get(field)
+        if value not in (None, [], {}):
+            raise DesktopReleaseError(
+                f"Tauri bundle.{field} must stay empty; managed runtimes are staged after installation"
+            )
+
+    windows = bundle.get("windows")
+    if not isinstance(windows, Mapping):
+        raise DesktopReleaseError("Tauri Windows bundle configuration is missing")
+    webview = windows.get("webviewInstallMode")
+    if not isinstance(webview, Mapping) or webview.get("type") != "downloadBootstrapper":
+        raise DesktopReleaseError("Tauri WebView2 strategy must be the Evergreen download bootstrapper")
+    if webview.get("silent") is not True:
+        raise DesktopReleaseError("Tauri WebView2 bootstrapper must remain silent")
+    nsis = windows.get("nsis")
+    if not isinstance(nsis, Mapping) or nsis.get("installMode") != "currentUser":
+        raise DesktopReleaseError("Tauri NSIS installMode must remain currentUser")
+
+    lockfile_version: int | None = None
+    if package_json is not None:
+        package = _load_json_object(Path(package_json), "package.json")
+        if package.get("version") != expected_version:
+            raise DesktopReleaseError("package.json version does not match the expected desktop version")
+        scripts = package.get("scripts")
+        if not isinstance(scripts, Mapping):
+            raise DesktopReleaseError("package.json scripts are missing")
+        if scripts.get("desktop:build") != "tauri build --config src-tauri/tauri.conf.json":
+            raise DesktopReleaseError("package.json desktop:build must invoke the checked-in Tauri config")
+        if scripts.get("desktop:web:build") != "vite build --config desktop/vite.config.ts":
+            raise DesktopReleaseError("package.json desktop:web:build must invoke the checked-in Vite config")
+
+    if lockfile is not None:
+        lock = _load_json_object(Path(lockfile), "package-lock.json")
+        lockfile_version = lock.get("lockfileVersion")
+        if not isinstance(lockfile_version, int) or isinstance(lockfile_version, bool) or lockfile_version < 1:
+            raise DesktopReleaseError("package-lock.json lockfileVersion must be a positive integer")
+
+    return DesktopBundlePreflight(
+        app_version=expected_version,
+        installer_filename=expected_nsis_installer_name(expected_version),
+        identifier="app.jinx.local",
+        targets=("nsis",),
+        install_mode="currentUser",
+        webview_install_mode="downloadBootstrapper",
+        webview_install_silent=True,
+        before_build_command=before_build,
+        frontend_dist=frontend_dist,
+        runtime_payloads_bundled=False,
+        npm_lockfile_version=lockfile_version,
+    )
 
 
 def _iter_files(root: Path) -> tuple[Path, ...]:
@@ -210,6 +357,7 @@ def forbidden_payload_paths(root: str | os.PathLike[str]) -> tuple[str, ...]:
         forbidden = forbidden or any(
             token in filename for token in ("nvidia-driver", "cuda-toolkit", "cudatoolkit", "full-cuda", "nvcc")
         )
+        forbidden = forbidden or any(token in normalized for token in FORBIDDEN_RUNTIME_PATH_TOKENS)
         forbidden = forbidden or any(token in normalized for token in FORBIDDEN_PATH_TOKENS)
         # ``.bin`` is common in application tooling, so only reject it when
         # the name clearly denotes a model rather than a generic resource.
@@ -237,7 +385,7 @@ def find_nsis_installer(
         for path in _iter_files(root)
         if path.suffix.lower() == ".exe" and path.name.lower().endswith("-setup.exe")
     )
-    expected_name = f"Jinx_{expected_version}_x64-setup.exe".lower()
+    expected_name = expected_nsis_installer_name(expected_version).lower()
     matching = tuple(path for path in candidates if path.name.lower() == expected_name)
     if not matching:
         available = ", ".join(_relative_display(path, root) for path in candidates) or "none"
@@ -599,6 +747,15 @@ def build_parser() -> argparse.ArgumentParser:
     stage_parser.add_argument("--artifact-root", required=True, type=Path)
     stage_parser.add_argument("--version", default=DEFAULT_VERSION)
 
+    preflight_parser = subparsers.add_parser(
+        "preflight",
+        help="verify the deterministic Tauri/NSIS packaging contract before building",
+    )
+    preflight_parser.add_argument("--config", required=True, type=Path)
+    preflight_parser.add_argument("--package-json", type=Path)
+    preflight_parser.add_argument("--lockfile", type=Path)
+    preflight_parser.add_argument("--version", default=DEFAULT_VERSION)
+
     inputs_parser = subparsers.add_parser("verify-inputs", help="verify signed release inputs and compliance outcome")
     inputs_parser.add_argument("--runtime-manifest", required=True, type=Path)
     inputs_parser.add_argument("--runtime-public-key", required=True, type=Path)
@@ -643,6 +800,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 expected_version=args.version,
             )
             print(_canonical_json(asdict(staged)).decode("ascii"))
+            return 0
+        if args.command == "preflight":
+            inspection = inspect_desktop_bundle_config(
+                args.config,
+                expected_version=args.version,
+                package_json=args.package_json,
+                lockfile=args.lockfile,
+            )
+            print(_canonical_json(asdict(inspection)).decode("ascii"))
             return 0
         if args.command == "verify-inputs":
             inspection = verify_release_inputs(

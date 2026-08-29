@@ -32,6 +32,8 @@
     "active": true,
     "targets": ["nsis"],
     "icon": ["../src/app/favicon.ico"],
+    "resources": [],
+    "externalBin": [],
     "category": "Productivity",
     "shortDescription": "A private local AI workspace",
     "longDescription": "Chat and create with local models running on hardware you control.",
