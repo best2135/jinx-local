@@ -4,6 +4,7 @@ mod runtime;
 mod manifest;
 mod manifest_download;
 mod onboarding;
+mod update;
 
 use manifest_download::{ManifestManager, ManifestPlan, ManifestStatus};
 use onboarding::{
@@ -11,6 +12,10 @@ use onboarding::{
     StarterModelStatus,
 };
 use runtime::{RuntimeEndpoint, RuntimeStatus, RuntimeSupervisor};
+use update::{
+    UpdateActivityRequest, UpdateChannelRequest, UpdateManager, UpdatePlan, UpdatePlanRequest,
+    UpdateRollbackRequest, UpdateStatus,
+};
 use tauri::{Manager, RunEvent, State};
 
 #[tauri::command]
@@ -139,6 +144,81 @@ fn onboarding_set_starter_download_job(
     manager.set_starter_download_job(&app, job_id, model_key)
 }
 
+#[tauri::command]
+fn update_status(
+    app: tauri::AppHandle,
+    manager: State<'_, UpdateManager>,
+) -> UpdateStatus {
+    manager.status(&app)
+}
+
+#[tauri::command]
+fn update_check(
+    app: tauri::AppHandle,
+    manager: State<'_, UpdateManager>,
+) -> Result<UpdateStatus, String> {
+    manager.check(&app)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn update_plan(
+    app: tauri::AppHandle,
+    manager: State<'_, UpdateManager>,
+    request: Option<UpdatePlanRequest>,
+) -> Result<UpdatePlan, String> {
+    manager.plan(&app, request)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn update_set_channel(
+    app: tauri::AppHandle,
+    manager: State<'_, UpdateManager>,
+    request: UpdateChannelRequest,
+) -> Result<UpdateStatus, String> {
+    manager.set_channel(&app, request)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn update_set_activity(
+    app: tauri::AppHandle,
+    manager: State<'_, UpdateManager>,
+    request: UpdateActivityRequest,
+) -> Result<UpdateStatus, String> {
+    manager.set_activity(&app, request)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn update_stage(
+    app: tauri::AppHandle,
+    manager: State<'_, UpdateManager>,
+    request: Option<UpdatePlanRequest>,
+) -> Result<(), String> {
+    manager.stage(app, request)
+}
+
+#[tauri::command]
+fn update_cancel(manager: State<'_, UpdateManager>) -> Result<(), String> {
+    manager.cancel();
+    Ok(())
+}
+
+#[tauri::command]
+fn update_apply_on_restart(
+    app: tauri::AppHandle,
+    manager: State<'_, UpdateManager>,
+) -> Result<UpdateStatus, String> {
+    manager.apply_on_restart(&app)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn update_rollback(
+    app: tauri::AppHandle,
+    manager: State<'_, UpdateManager>,
+    request: UpdateRollbackRequest,
+) -> Result<UpdatePlan, String> {
+    manager.rollback(&app, request)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -151,7 +231,15 @@ fn main() {
         .manage(RuntimeSupervisor::default())
         .manage(ManifestManager::default())
         .manage(OnboardingManager::default())
+        .manage(UpdateManager::default())
         .setup(|app| {
+            if let Ok(true) = app
+                .state::<UpdateManager>()
+                .resume_pending_on_startup(&app.handle())
+            {
+                app.handle().exit(0);
+                return Ok(());
+            }
             app.state::<RuntimeSupervisor>().start(app.handle().clone());
             Ok(())
         })
@@ -171,7 +259,16 @@ fn main() {
             onboarding_preflight,
             onboarding_starter_model_status,
             onboarding_record_starter_model,
-            onboarding_set_starter_download_job
+            onboarding_set_starter_download_job,
+            update_status,
+            update_check,
+            update_plan,
+            update_set_channel,
+            update_set_activity,
+            update_stage,
+            update_cancel,
+            update_apply_on_restart,
+            update_rollback
         ])
         .build(tauri::generate_context!())
         .expect("error while building Jinx desktop shell")
@@ -180,6 +277,7 @@ fn main() {
                 RunEvent::ExitRequested { .. } | RunEvent::Exit => {
                     app.state::<RuntimeSupervisor>().shutdown();
                     app.state::<ManifestManager>().cancel();
+                    app.state::<UpdateManager>().cancel();
                 }
                 _ => {}
             }

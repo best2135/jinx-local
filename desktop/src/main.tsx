@@ -27,6 +27,7 @@ import {
   type ModelCatalogSnapshot,
   type ModelCatalogDownloadStatus,
 } from "./catalog";
+import { UpdateSurface } from "./update";
 import "./styles.css";
 
 type ShellState = "starting" | "ready" | "degraded" | "incompatible" | "failed";
@@ -1020,6 +1021,7 @@ function App() {
       {handshake ? <div className="check-list compact">{COMPONENT_NAMES.map((name) => <div className="check-row" key={name}><span className={`status-mark ${handshake.components[name].status}`}>{statusIcon(handshake.components[name].status)}</span><span className="check-copy"><span className="check-label">{name}</span><span className="check-detail">{handshake.components[name].detail ?? "No detail reported."}</span></span></div>)}</div> : null}
       {runtimeStatus?.logTail.length ? <details className="log-details"><summary>Managed runtime log tail</summary><pre>{runtimeStatus.logTail.join("\n")}</pre></details> : null}
       {startupProblem ? <Callout tone={startupProblem.kind === "incompatible" ? "warning" : "danger"} title={startupProblem.kind === "incompatible" ? "Contract mismatch" : "Startup failed"} detail={startupProblem.message} /> : null}
+      <UpdateSurface />
       <div className="action-row split-actions"><button className="quiet-button" type="button" onClick={() => setView(stageToView(onboarding.stage))}>Back to setup</button><button className="primary-button" type="button" disabled={isBusy} onClick={() => void restartRuntime()}><RefreshCw size={16} className={busyAction === "runtime:restart" ? "spin" : ""} /> Retry startup</button></div>
     </>
   );
