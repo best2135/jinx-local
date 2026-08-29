@@ -22,7 +22,7 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 
-from api import db, job_runner, job_states, models_download, settings_store
+from api import db, job_runner, job_states, model_assets, models_download, settings_store
 from api.config import COMFYUI_MODELS_DIR
 
 try:
@@ -241,14 +241,39 @@ def _entry_decision(verified: VerifiedCatalog, entry: Mapping[str, object]) -> d
 
 
 def _file_path(root: Path, subfolder: object, filename: object) -> Path:
-    if not isinstance(subfolder, str) or not isinstance(filename, str):
+    if (
+        not isinstance(subfolder, str)
+        or not isinstance(filename, str)
+        or not filename.strip()
+        or "\x00" in subfolder
+        or "\x00" in filename
+    ):
         raise ModelCatalogError("catalog file path is invalid")
-    candidate = (root / subfolder / filename).resolve()
+    normalized_subfolder = subfolder.replace("\\", "/")
+    normalized_filename = filename.replace("\\", "/")
+    if normalized_subfolder.startswith("/") or normalized_filename.startswith("/"):
+        raise ModelCatalogError("catalog file path is unsafe")
+    raw_relative = (
+        f"{normalized_subfolder.rstrip('/')}/{normalized_filename}"
+        if normalized_subfolder
+        else normalized_filename
+    )
     try:
-        candidate.relative_to(root.resolve())
-    except ValueError as exc:
-        raise ModelCatalogError("catalog file path escapes the model directory") from exc
-    return candidate
+        relative = model_assets._safe_relative(raw_relative)
+        if model_assets._symlink_component(root):
+            raise ModelCatalogError("catalog model directory contains a symlink")
+        canonical_root = root.resolve(strict=False)
+        raw_candidate = canonical_root.joinpath(*relative.parts)
+        if model_assets._symlink_component(raw_candidate):
+            raise ModelCatalogError("catalog file path contains a symlink")
+        candidate = raw_candidate.resolve(strict=False)
+        if not model_assets._within(candidate, canonical_root):
+            raise ModelCatalogError("catalog file path escapes the model directory")
+        return candidate
+    except model_assets.ModelAssetError as exc:
+        raise ModelCatalogError(f"catalog file path is invalid: {exc}") from exc
+    except (OSError, ValueError) as exc:
+        raise ModelCatalogError("catalog file path is invalid") from exc
 
 
 def _sha256(path: Path) -> str:
@@ -279,7 +304,10 @@ def _entry_installed(entry: Mapping[str, object]) -> bool:
     files = entry["files"]
     if not isinstance(files, list) or not files:
         return False
-    root = Path(COMFYUI_MODELS_DIR)
+    try:
+        root = model_assets._canonical_folder(str(COMFYUI_MODELS_DIR), allow_missing=True)
+    except model_assets.ModelAssetError as exc:
+        raise ModelCatalogError(f"managed model storage is unavailable: {exc}") from exc
     try:
         return all(_file_matches(_file_path(root, spec["subfolder"], spec["filename"]), spec) for spec in files)
     except (KeyError, ModelCatalogError, OSError, TypeError):
@@ -407,14 +435,24 @@ def _download_file(
     expected_hash = file_spec["sha256"]
     if not isinstance(expected_size, int) or not isinstance(expected_hash, str):
         raise ModelCatalogError("catalog file metadata is incomplete")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if _file_matches(destination, file_spec):
+    try:
+        if model_assets._symlink_component(destination):
+            raise ModelCatalogError("download destination path is unsafe")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if model_assets._symlink_component(destination):
+            raise ModelCatalogError("download destination path is unsafe")
+    except model_assets.ModelAssetError as exc:
+        raise ModelCatalogError("download destination path could not be inspected") from exc
+    if _file_matches(destination, file_spec) and not destination.is_symlink():
         on_progress(1.0, int(expected_size))
         return
 
     part = destination.with_name(destination.name + ".part")
-    if part.is_symlink():
-        raise ModelCatalogError("download temporary path is unsafe")
+    try:
+        if model_assets._symlink_component(part):
+            raise ModelCatalogError("download temporary path is unsafe")
+    except model_assets.ModelAssetError as exc:
+        raise ModelCatalogError("download temporary path could not be inspected") from exc
     if _file_matches(part, file_spec):
         part.replace(destination)
         on_progress(1.0, int(expected_size))
@@ -501,7 +539,11 @@ def _get_download_response(url: str, headers: Mapping[str, str]):
     raise ModelCatalogError("model source returned too many redirects")
 
 
-def _run_catalog_download(job_id: str, entry: Mapping[str, object]) -> dict[str, object] | None:
+def _run_catalog_download(
+    job_id: str,
+    entry: Mapping[str, object],
+    user_id: str = "local",
+) -> dict[str, object] | None:
     # Re-read and re-authorize at worker execution time. A catalog refresh or
     # source/license update while this job waited in the bounded queue cannot
     # turn an old authorization into a new download.
@@ -510,7 +552,11 @@ def _run_catalog_download(job_id: str, entry: Mapping[str, object]) -> dict[str,
     files = current["files"]
     if not isinstance(files, list) or not files:
         raise ModelCatalogError("this catalog entry has no downloadable files")
-    root = Path(COMFYUI_MODELS_DIR)
+    owner = str(user_id or "").strip() or "local"
+    try:
+        root = model_assets._canonical_folder(str(COMFYUI_MODELS_DIR), allow_missing=True)
+    except model_assets.ModelAssetError as exc:
+        raise ModelCatalogError(f"managed model storage is unavailable: {exc}") from exc
     total_files = len(files)
     sizes = [file_spec.get("size_bytes") for file_spec in files if isinstance(file_spec, Mapping)]
     total_bytes = sum(size for size in sizes if isinstance(size, int) and size >= 0)
@@ -556,6 +602,32 @@ def _run_catalog_download(job_id: str, entry: Mapping[str, object]) -> dict[str,
         )
         if destination.is_file():
             bytes_before += destination.stat().st_size
+    source = current.get("source") if isinstance(current.get("source"), Mapping) else {}
+    license_info = current.get("license") if isinstance(current.get("license"), Mapping) else {}
+    try:
+        model_assets.reconcile_managed_asset(
+            current["kind"],
+            current["key"],
+            files,
+            user_id=owner,
+            root_path=str(root),
+            label=current.get("label"),
+            version=current.get("version"),
+            source_url=source.get("url"),
+            source_revision=source.get("revision"),
+            license_identifier=license_info.get("identifier"),
+            license_url=license_info.get("url"),
+            attribution=current.get("attribution"),
+            capabilities=current.get("capabilities"),
+            hardware=current.get("hardware"),
+            metadata_status="supported",
+            lora_family=current.get("lora_family"),
+            base_model_key=current.get("base_model_key"),
+            trigger_words=current.get("trigger_words"),
+            default_strength=current.get("default_strength"),
+        )
+    except model_assets.ModelAssetError as exc:
+        raise ModelCatalogError(f"download completed but could not be recorded: {exc}") from exc
     return {"progress": 1.0}
 
 
@@ -573,24 +645,29 @@ def start_catalog_download(key: str, user_id: str = "local") -> str:
         "license_label": (entry.get("license") or {}).get("identifier") if isinstance(entry.get("license"), Mapping) else None,
         "bytes_total": total_bytes if isinstance(files, list) and files and len(sizes) == len(files) and all(isinstance(size, int) and size >= 0 for size in sizes) else None,
     }
+    owner = str(user_id or "").strip() or "local"
     job_id = db.create_job(
-        user_id.strip() or "local",
+        owner,
         "model_catalog_download",
         f"catalog:{key.strip()}",
         resumable=True,
         **metadata,
     )
-    job_runner.run_job(job_id, lambda: _run_catalog_download(job_id, entry), label=f"catalog download ({key.strip()})")
+    job_runner.run_job(
+        job_id,
+        lambda: _run_catalog_download(job_id, entry, owner),
+        label=f"catalog download ({key.strip()})",
+    )
     _ = verified
     return job_id
 
 
 def get_download_status(job_id: str, user_id: str = "local") -> dict | None:
-    return db.get_job(job_id, user_id.strip() or "local")
+    return db.get_job(job_id, str(user_id or "").strip() or "local")
 
 
 def cancel_download(job_id: str, user_id: str = "local") -> bool | None:
-    status = db.request_job_cancel(job_id, user_id.strip() or "local")
+    status = db.request_job_cancel(job_id, str(user_id or "").strip() or "local")
     if status is None:
         return None
     return status in job_states.ACTIVE_STATUSES or status == job_states.PAUSED
@@ -602,8 +679,9 @@ def resume_catalog_download_job(job: dict):
     prefix, separator, key = raw_model.partition(":")
     if prefix != "catalog" or not separator or not key:
         return None
+    owner = str(job.get("user_id") or "").strip() or "local"
     return job_runner.run_job(
         str(job["id"]),
-        lambda: _run_catalog_download(str(job["id"]), {"key": key}),
+        lambda: _run_catalog_download(str(job["id"]), {"key": key}, owner),
         label=f"catalog download ({key})",
     )

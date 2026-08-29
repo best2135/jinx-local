@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from api import db, model_catalog
+from api import db, model_assets, model_catalog
 from api.main import (
     ModelCatalogAcceptanceRequest,
     ModelCatalogDownloadRequest,
@@ -195,19 +195,39 @@ class ModelCatalogApiTests(unittest.TestCase):
 
         with patch.object(model_catalog, "load_verified_catalog", return_value=verified), patch.object(
             model_catalog, "COMFYUI_MODELS_DIR", str(model_root)
-        ), patch.object(model_catalog.job_runner, "run_job") as run_job, patch.object(
+        ), patch.object(model_assets, "COMFYUI_MODELS_DIR", str(model_root)), patch.object(
+            model_catalog.job_runner, "run_job"
+        ) as run_job, patch.object(
             model_catalog.requests, "get", return_value=Response()
         ) as get:
             job_id = model_catalog.start_catalog_download("base")
             work = run_job.call_args.args[1]
             work()
+            # A retry after the file was atomically promoted reconciles the
+            # same logical row instead of creating a duplicate asset.
+            work()
 
         destination = model_root / base["files"][0]["subfolder"] / base["files"][0]["filename"]
         self.assertEqual(destination.read_bytes(), payload)
         self.assertTrue(job_id)
+        assets = db.list_model_assets()
+        self.assertEqual(len(assets), 1)
+        self.assertEqual(assets[0]["key"], "base")
+        self.assertEqual(assets[0]["ownership"], "managed")
+        self.assertEqual(assets[0]["root_path"], str(model_root.resolve()))
+        self.assertEqual(assets[0]["source_revision"], base["source"]["revision"])
+        self.assertEqual(assets[0]["license_identifier"], base["license"]["identifier"])
+        self.assertEqual(assets[0]["attribution"], base["attribution"])
+        self.assertEqual(assets[0]["files"][0]["sha256"], hashlib.sha256(payload).hexdigest())
+        self.assertEqual(assets[0]["files"][0]["size_bytes"], len(payload))
+        preview = model_assets.removal_preview(assets[0]["id"])
+        self.assertFalse(preview["can_remove"])
+        self.assertIn("in-progress", {item["type"] for item in preview["references"]})
         get.assert_called_once_with(
             base["files"][0]["url"], headers={}, stream=True, timeout=30, allow_redirects=False
         )
+
+        self.assertEqual(len(db.list_model_assets()), 1)
 
     def test_catalog_download_rejects_path_escape_and_hash_mismatch(self):
         release = _release_catalog()

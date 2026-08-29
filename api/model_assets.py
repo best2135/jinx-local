@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -120,6 +121,8 @@ def _safe_relative(value: object) -> PurePosixPath:
     if not isinstance(value, str) or not value.strip():
         raise ModelAssetError("model asset file path is missing")
     raw = value.strip().replace("\\", "/")
+    if "\x00" in raw or len(raw) > MAX_PATH_LENGTH:
+        raise ModelAssetError("model asset file path is invalid")
     relative = PurePosixPath(raw)
     if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
         raise ModelAssetError("model asset file path is unsafe")
@@ -348,6 +351,263 @@ def _is_managed_root(root: Path) -> bool:
         return root == managed
     except OSError:
         return False
+
+
+def _manifest_relative_path(file: Mapping[str, object]) -> PurePosixPath:
+    """Normalize a catalog/registry file spec to one safe relative path."""
+
+    relative = file.get("relative_path")
+    if relative is None:
+        filename = file.get("filename")
+        subfolder = file.get("subfolder") or ""
+        if not isinstance(filename, str) or not isinstance(subfolder, str):
+            raise ModelAssetError("model asset file path is invalid")
+        relative = f"{subfolder.rstrip('/\\')}/{filename}" if subfolder else filename
+    return _safe_relative(relative)
+
+
+def _optional_metadata_string(value: object) -> str | None:
+    if value is None:
+        return None
+    clean = str(value).strip()
+    return clean or None
+
+
+def reconcile_managed_asset(
+    kind: object,
+    key: object,
+    files: object,
+    *,
+    user_id: str = "local",
+    root_path: object = None,
+    label: object = None,
+    version: object = None,
+    source_url: object = None,
+    source_revision: object = None,
+    license_identifier: object = None,
+    license_url: object = None,
+    attribution: object = None,
+    capabilities: object = None,
+    hardware: object = None,
+    metadata_status: object = "supported",
+    lora_family: object = None,
+    base_model_key: object = None,
+    trigger_words: object = None,
+    default_strength: object = None,
+) -> dict:
+    """Verify and upsert a completed Jinx-managed model download.
+
+    Download workers call this only after atomically promoting every file.
+    The worker may supply catalog-declared hashes and sizes, but this function
+    always hashes the bytes itself before recording them.  The owner/kind/key/
+    root identity is reconciled on retries so a changed manifest cannot create
+    a second row or strand removal guards on an old id.
+    """
+
+    owner = str(user_id or "").strip() or "local"
+    normalized_kind = str(kind or "").strip().casefold()
+    if normalized_kind not in ASSET_KINDS:
+        raise ModelAssetError("managed model downloads support image, video, and LoRA assets")
+    normalized_key = str(key or "").strip()
+    if not normalized_key:
+        raise ModelAssetError("managed model download has no model key")
+    if not isinstance(files, list) or not files:
+        raise ModelAssetError("managed model download has no file manifest")
+    if len(files) > MAX_SCAN_FILES:
+        raise ModelAssetError(f"model download contains more than {MAX_SCAN_FILES} files")
+
+    requested_root = COMFYUI_MODELS_DIR if root_path is None else root_path
+    root = _canonical_folder(str(requested_root))
+    managed_root = _canonical_folder(str(COMFYUI_MODELS_DIR), allow_missing=True)
+    if root != managed_root:
+        raise ModelAssetError("managed model downloads must stay in Jinx model storage")
+
+    records: list[dict[str, object]] = []
+    seen_paths: set[str] = set()
+    for raw_file in files:
+        if not isinstance(raw_file, Mapping):
+            raise ModelAssetError("managed model download has an invalid file manifest")
+        relative = _manifest_relative_path(raw_file)
+        relative_string = relative.as_posix()
+        if relative_string in seen_paths:
+            raise ModelAssetError("managed model download contains duplicate file paths")
+        seen_paths.add(relative_string)
+        candidate = root.joinpath(*relative.parts)
+        if _symlink_component(candidate):
+            raise ModelAssetError("managed model download contains a symlinked file path")
+        path = candidate.resolve(strict=False)
+        if not _within(path, root):
+            raise ModelAssetError("managed model download file escapes model storage")
+        digest, size = _hash_file(path)
+
+        expected_hash = raw_file.get("sha256")
+        if expected_hash is not None:
+            if (
+                not isinstance(expected_hash, str)
+                or len(expected_hash) != 64
+                or any(char not in "0123456789abcdefABCDEF" for char in expected_hash)
+                or digest.casefold() != expected_hash.casefold()
+            ):
+                raise ModelAssetError(f"managed model download failed hash verification: {relative_string}")
+        expected_size = raw_file.get("size_bytes")
+        if expected_size is not None and (
+            isinstance(expected_size, bool)
+            or not isinstance(expected_size, int)
+            or expected_size < 0
+            or size != expected_size
+        ):
+            raise ModelAssetError(f"managed model download failed size verification: {relative_string}")
+        records.append(
+            {
+                "relative_path": relative_string,
+                "sha256": digest,
+                "size_bytes": size,
+            }
+        )
+
+    root_string = str(root)
+    existing = db.find_model_asset_by_identity(normalized_kind, normalized_key, root_string, owner)
+    clean_label = _optional_metadata_string(label) or (
+        str(existing.get("label") or normalized_key) if existing else normalized_key
+    )
+    clean_version = (
+        _optional_metadata_string(version)
+        if version is not None
+        else _optional_metadata_string(existing.get("version")) if existing else None
+    )
+    clean_source_url = (
+        _optional_metadata_string(source_url)
+        if source_url is not None
+        else _optional_metadata_string(existing.get("source_url")) if existing else None
+    )
+    clean_source_revision = (
+        _optional_metadata_string(source_revision)
+        if source_revision is not None
+        else _optional_metadata_string(existing.get("source_revision")) if existing else None
+    )
+    clean_license_identifier = (
+        _optional_metadata_string(license_identifier)
+        if license_identifier is not None
+        else _optional_metadata_string(existing.get("license_identifier")) if existing else None
+    )
+    clean_license_url = (
+        _optional_metadata_string(license_url)
+        if license_url is not None
+        else _optional_metadata_string(existing.get("license_url")) if existing else None
+    )
+    clean_attribution = (
+        _optional_metadata_string(attribution)
+        if attribution is not None
+        else _optional_metadata_string(existing.get("attribution")) if existing else None
+    )
+    if capabilities is None and existing:
+        clean_capabilities = [value for value in existing.get("capabilities", []) if isinstance(value, str)]
+    elif capabilities is None:
+        clean_capabilities = []
+    elif not isinstance(capabilities, list) or any(not isinstance(value, str) for value in capabilities):
+        raise ModelAssetError("managed model capabilities metadata is invalid")
+    else:
+        clean_capabilities = [value.strip() for value in capabilities if value.strip()]
+    if hardware is None and existing:
+        clean_hardware = dict(existing.get("hardware", {}))
+    elif hardware is None:
+        clean_hardware = {}
+    elif not isinstance(hardware, Mapping):
+        raise ModelAssetError("managed model hardware metadata is invalid")
+    else:
+        clean_hardware = dict(hardware)
+    clean_status = str(metadata_status or "supported").strip().casefold()
+    if clean_status not in {"supported", "imported", "unavailable", "missing"}:
+        raise ModelAssetError("managed model metadata status is invalid")
+
+    if normalized_kind == "lora":
+        if trigger_words is None and existing:
+            clean_triggers = [value for value in existing.get("trigger_words", []) if isinstance(value, str)]
+        elif trigger_words is None:
+            clean_triggers = []
+        elif isinstance(trigger_words, list) and all(isinstance(value, str) for value in trigger_words):
+            clean_triggers = [value.strip() for value in trigger_words if value.strip()]
+        else:
+            raise ModelAssetError("LoRA trigger words metadata is invalid")
+        if default_strength is None and existing:
+            clean_strength = existing.get("default_strength")
+            if clean_strength is None:
+                clean_strength = 1.0
+        elif default_strength is None:
+            clean_strength = 1.0
+        else:
+            if isinstance(default_strength, bool):
+                raise ModelAssetError("LoRA default strength metadata is invalid")
+            try:
+                clean_strength = float(default_strength)
+            except (TypeError, ValueError) as exc:
+                raise ModelAssetError("LoRA default strength metadata is invalid") from exc
+        if (
+            clean_strength is None
+            or not math.isfinite(float(clean_strength))
+            or not -2.0 <= float(clean_strength) <= 2.0
+        ):
+            raise ModelAssetError("LoRA default strength metadata is invalid")
+        clean_strength = float(clean_strength)
+        clean_family = _optional_metadata_string(lora_family)
+        if not clean_family and existing:
+            clean_family = _optional_metadata_string(existing.get("lora_family"))
+        if not clean_family:
+            clean_family = image_loras._inferred_family(str(records[0]["relative_path"]))
+        clean_base_model = _optional_metadata_string(base_model_key)
+        if clean_base_model is None and existing:
+            clean_base_model = _optional_metadata_string(existing.get("base_model_key"))
+    else:
+        clean_triggers = []
+        clean_strength = None
+        clean_family = None
+        clean_base_model = None
+
+    asset = {
+        "id": _asset_id(normalized_kind, normalized_key, root, records),
+        "user_id": owner,
+        "kind": normalized_kind,
+        "key": normalized_key,
+        "label": clean_label,
+        "version": clean_version,
+        "source_url": clean_source_url,
+        "source_revision": clean_source_revision,
+        "license_identifier": clean_license_identifier,
+        "license_url": clean_license_url,
+        "attribution": clean_attribution,
+        "ownership": "managed",
+        "root_path": root_string,
+        "files": records,
+        "capabilities": clean_capabilities,
+        "hardware": clean_hardware,
+        "metadata_status": clean_status,
+        "lora_family": clean_family,
+        "base_model_key": clean_base_model,
+        "trigger_words": clean_triggers,
+        "default_strength": clean_strength,
+    }
+    reconciled = db.upsert_model_asset(asset)
+    if not reconciled:
+        raise ModelAssetError("managed model asset could not be recorded")
+
+    if normalized_kind == "lora":
+        lora_records = []
+        for record in records:
+            relative = str(record["relative_path"])
+            if relative.casefold().startswith("loras/"):
+                relative = relative[6:]
+            lora_records.append(
+                {
+                    "id": image_loras._logical_id(relative),
+                    "file_name": relative,
+                    "label": clean_label,
+                    "family": clean_family or "unconfigured",
+                    "trigger_words": clean_triggers,
+                    "default_strength": clean_strength,
+                }
+            )
+        db.sync_image_lora_files(lora_records)
+    return _asset_health(reconciled)
 
 
 def _asset_file_path(asset: Mapping[str, object], file: Mapping[str, object]) -> Path:
@@ -873,6 +1133,7 @@ __all__ = [
     "import_folder",
     "list_assets",
     "move_status",
+    "reconcile_managed_asset",
     "remove_asset",
     "removal_preview",
     "resume_move_job",

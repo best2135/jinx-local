@@ -10,11 +10,12 @@ except the checkpoint's own host (Hugging Face) and the local Ollama server
 the app.
 """
 import time
-from pathlib import Path
+from collections.abc import Mapping
+from pathlib import Path, PurePosixPath
 
 import requests
 
-from api import db, image_models, job_runner, job_states, settings_store, video_models
+from api import db, image_models, job_runner, job_states, model_assets, settings_store, video_models
 from api.chat_capabilities import infer_chat_capabilities
 from api.config import COMFYUI_MODELS_DIR, LOCAL_LLM_URL
 from api.providers.ollama import OllamaProvider
@@ -79,6 +80,43 @@ def _registry_for(kind: str) -> dict:
 def _required_paths(profile: dict) -> list[Path]:
     fields = _FIELD_SUBFOLDERS.get(profile.get("type"), [])
     return [Path(COMFYUI_MODELS_DIR) / subfolder / profile[field] for field, subfolder in fields if profile.get(field)]
+
+
+def _relative_file_spec(file_spec: object) -> PurePosixPath:
+    if not isinstance(file_spec, Mapping):
+        raise RuntimeError("model registry file metadata is invalid")
+    subfolder = file_spec.get("subfolder") or ""
+    filename = file_spec.get("filename")
+    if not isinstance(subfolder, str) or not isinstance(filename, str) or not filename.strip():
+        raise RuntimeError("model registry file metadata is invalid")
+    raw = f"{subfolder.rstrip('/\\')}/{filename}" if subfolder else filename
+    relative = PurePosixPath(raw.replace("\\", "/"))
+    if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
+        raise RuntimeError("model registry file path is unsafe")
+    return relative
+
+
+def _destination_for(file_spec: object) -> Path:
+    relative = _relative_file_spec(file_spec)
+    configured_root = Path(COMFYUI_MODELS_DIR).expanduser()
+    try:
+        if model_assets._symlink_component(configured_root):
+            raise RuntimeError("model storage path contains a symlink")
+    except model_assets.ModelAssetError as exc:
+        raise RuntimeError("could not inspect model storage path") from exc
+    root = configured_root.resolve(strict=False)
+    raw_candidate = root / Path(*relative.parts)
+    try:
+        if model_assets._symlink_component(raw_candidate):
+            raise RuntimeError("model registry file path contains a symlink")
+    except model_assets.ModelAssetError as exc:
+        raise RuntimeError("could not inspect model registry file path") from exc
+    candidate = raw_candidate.resolve(strict=False)
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise RuntimeError("model registry file path escapes model storage") from exc
+    return candidate
 
 
 def is_installed(kind: str, key: str) -> bool:
@@ -249,12 +287,26 @@ def _download_file(
     should_cancel=lambda: False,
     should_pause=lambda: False,
 ):
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if model_assets._symlink_component(dest):
+            raise RuntimeError("model download destination path is unsafe")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if model_assets._symlink_component(dest):
+            raise RuntimeError("model download destination path is unsafe")
+    except model_assets.ModelAssetError as exc:
+        raise RuntimeError("could not inspect model download destination") from exc
     if dest.exists():
+        if dest.is_symlink():
+            raise RuntimeError("model download destination path is unsafe")
         on_progress(1.0, dest.stat().st_size, dest.stat().st_size)
         return
 
     part = dest.with_name(dest.name + ".part")
+    try:
+        if model_assets._symlink_component(part):
+            raise RuntimeError("model download temporary path is unsafe")
+    except model_assets.ModelAssetError as exc:
+        raise RuntimeError("could not inspect model download temporary path") from exc
     headers = {"Authorization": f"Bearer {hf_token}"} if hf_token else {}
 
     resume_from = part.stat().st_size if part.exists() else 0
@@ -288,7 +340,12 @@ def _download_file(
     part.replace(dest)
 
 
-def _run_image_video_download(job_id: str, kind: str, key: str) -> dict | None:
+def _run_image_video_download(
+    job_id: str,
+    kind: str,
+    key: str,
+    user_id: str = "local",
+) -> dict | None:
     profile = _registry_for(kind)[key]
     install = profile.get("install") or {}
     files = install.get("files") or []
@@ -323,7 +380,7 @@ def _run_image_video_download(job_id: str, kind: str, key: str) -> dict | None:
             raise job_states.JobCancelledError("cancelled by user")
         if should_pause():
             raise job_states.JobPausedError("paused by user")
-        dest = Path(COMFYUI_MODELS_DIR) / file_spec["subfolder"] / file_spec["filename"]
+        dest = _destination_for(file_spec)
 
         def on_progress(frac, downloaded, current_total, i=i, bytes_before=bytes_before):
             bytes_done = bytes_before + downloaded
@@ -349,6 +406,41 @@ def _run_image_video_download(job_id: str, kind: str, key: str) -> dict | None:
         _download_file(file_spec["url"], dest, hf_token, on_progress, should_cancel, should_pause)
         if dest.exists():
             bytes_before += dest.stat().st_size
+    try:
+        manifest = []
+        for file_spec in files:
+            record = {
+                "relative_path": _relative_file_spec(file_spec).as_posix(),
+            }
+            for field in ("sha256", "size_bytes"):
+                if field in file_spec:
+                    record[field] = file_spec[field]
+            manifest.append(record)
+        model_assets.reconcile_managed_asset(
+            kind,
+            key,
+            manifest,
+            user_id=str(user_id or "").strip() or "local",
+            root_path=str(COMFYUI_MODELS_DIR),
+            label=profile.get("label"),
+            version=profile.get("version") or install.get("version"),
+            source_url=install.get("source_url"),
+            source_revision=profile.get("source_revision") or install.get("source_revision"),
+            license_identifier=install.get("license"),
+            license_url=install.get("license_url"),
+            attribution=profile.get("attribution") or install.get("attribution") or install.get("license_note"),
+            capabilities=profile.get("capabilities"),
+            hardware={
+                hardware_key: profile[hardware_key]
+                for hardware_key in ("min_vram_gb", "recommended_vram_gb", "gpu_vendor", "architectures")
+                if hardware_key in profile
+            },
+            metadata_status="supported",
+            lora_family=profile.get("lora_family"),
+            base_model_key=profile.get("base_model_key"),
+        )
+    except model_assets.ModelAssetError as exc:
+        raise RuntimeError(f"download completed but could not be recorded: {exc}") from exc
     return {"progress": 1.0}
 
 
@@ -403,8 +495,9 @@ def _download_metadata(kind: str, key: str) -> dict[str, object]:
 
 def start_download_job(kind: str, key: str, user_id: str = "local") -> str:
     metadata = _download_metadata(kind, key)
+    owner = str(user_id or "").strip() or "local"
     job_id = db.create_job(
-        user_id.strip() or "local",
+        owner,
         "model_download",
         f"{kind}:{key}",
         resumable=True,
@@ -414,7 +507,7 @@ def start_download_job(kind: str, key: str, user_id: str = "local") -> str:
     def work():
         if kind == "chat":
             return _run_chat_pull(job_id, key)
-        return _run_image_video_download(job_id, kind, key)
+        return _run_image_video_download(job_id, kind, key, owner)
 
     job_runner.run_job(job_id, work, label=f"download job ({kind}:{key})")
     return job_id
@@ -426,11 +519,12 @@ def resume_download_job(job: dict):
     kind, separator, key = raw_model.partition(":")
     if not separator or kind not in {"chat", "image", "video"} or not key:
         return None
+    owner = str(job.get("user_id") or "").strip() or "local"
 
     def work():
         if kind == "chat":
             return _run_chat_pull(str(job["id"]), key)
-        return _run_image_video_download(str(job["id"]), kind, key)
+        return _run_image_video_download(str(job["id"]), kind, key, owner)
 
     return job_runner.run_job(str(job["id"]), work, label=f"download job ({kind}:{key})")
 

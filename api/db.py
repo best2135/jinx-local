@@ -11,6 +11,7 @@ threads without extra care, so a fresh connection per call sidesteps that
 entirely at negligible cost for this write volume.
 """
 import json
+import math
 import sqlite3
 import time
 import uuid
@@ -816,10 +817,9 @@ def _decode_model_asset(row: sqlite3.Row | dict) -> dict:
     return item
 
 
-def create_model_asset(asset: dict[str, object]) -> dict:
-    """Insert one explicit asset record and return its normalized shape."""
+def _normalize_model_asset(asset: dict[str, object]) -> dict[str, object]:
+    """Validate and normalize the JSON fields shared by insert and upsert."""
 
-    now = _now()
     required = ("id", "user_id", "kind", "key", "label", "ownership", "root_path")
     missing = [field for field in required if not str(asset.get(field) or "").strip()]
     if missing:
@@ -839,6 +839,57 @@ def create_model_asset(asset: dict[str, object]) -> dict:
     trigger_words = asset.get("trigger_words", [])
     if not isinstance(files, list) or not isinstance(capabilities, list) or not isinstance(hardware, dict) or not isinstance(trigger_words, list):
         raise ValueError("model asset metadata has an invalid JSON field")
+    normalized = dict(asset)
+    normalized.update(
+        {
+            "user_id": str(asset["user_id"]),
+            "kind": kind,
+            "ownership": ownership,
+            "metadata_status": metadata_status,
+            "files": files,
+            "capabilities": capabilities,
+            "hardware": hardware,
+            "trigger_words": trigger_words,
+        }
+    )
+    return normalized
+
+
+def _model_asset_values(asset: dict[str, object], now: str, *, asset_id: str | None = None) -> tuple[object, ...]:
+    """Return the SQLite values for a validated asset record."""
+
+    return (
+        asset_id or str(asset["id"]),
+        str(asset["user_id"]),
+        str(asset["kind"]),
+        str(asset["key"]),
+        str(asset["label"]),
+        asset.get("version"),
+        asset.get("source_url"),
+        asset.get("source_revision"),
+        asset.get("license_identifier"),
+        asset.get("license_url"),
+        asset.get("attribution"),
+        str(asset["ownership"]),
+        str(asset["root_path"]),
+        json.dumps(asset["files"], separators=(",", ":")),
+        json.dumps(asset["capabilities"], separators=(",", ":")),
+        json.dumps(asset["hardware"], separators=(",", ":")),
+        str(asset["metadata_status"]),
+        asset.get("lora_family"),
+        asset.get("base_model_key"),
+        json.dumps(asset["trigger_words"], separators=(",", ":")),
+        asset.get("default_strength"),
+        now,
+        now,
+    )
+
+
+def create_model_asset(asset: dict[str, object]) -> dict:
+    """Insert one explicit asset record and return its normalized shape."""
+
+    normalized = _normalize_model_asset(asset)
+    now = _now()
     with _connect() as conn:
         conn.execute(
             "INSERT INTO model_assets ("
@@ -847,33 +898,65 @@ def create_model_asset(asset: dict[str, object]) -> dict:
             "capabilities_json, hardware_json, metadata_status, lora_family, base_model_key, "
             "trigger_words_json, default_strength, created_at, updated_at"
             ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                str(asset["id"]),
-                str(asset["user_id"]),
-                kind,
-                str(asset["key"]),
-                str(asset["label"]),
-                asset.get("version"),
-                asset.get("source_url"),
-                asset.get("source_revision"),
-                asset.get("license_identifier"),
-                asset.get("license_url"),
-                asset.get("attribution"),
-                ownership,
-                str(asset["root_path"]),
-                json.dumps(files, separators=(",", ":")),
-                json.dumps(capabilities, separators=(",", ":")),
-                json.dumps(hardware, separators=(",", ":")),
-                metadata_status,
-                asset.get("lora_family"),
-                asset.get("base_model_key"),
-                json.dumps(trigger_words, separators=(",", ":")),
-                asset.get("default_strength"),
-                now,
-                now,
-            ),
+            _model_asset_values(normalized, now),
         )
-        row = conn.execute("SELECT * FROM model_assets WHERE id = ?", (str(asset["id"]),)).fetchone()
+        row = conn.execute("SELECT * FROM model_assets WHERE id = ?", (str(normalized["id"]),)).fetchone()
+    return _decode_model_asset(row) if row else {}
+
+
+def find_model_asset_by_identity(
+    kind: str,
+    key: str,
+    root_path: str,
+    user_id: str = "local",
+) -> dict | None:
+    """Find the owner-scoped row for one logical asset location."""
+
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM model_assets WHERE user_id = ? AND kind = ? AND key = ? AND root_path = ?",
+            (user_id.strip() or "local", kind, key, root_path),
+        ).fetchone()
+    return _decode_model_asset(row) if row else None
+
+
+def upsert_model_asset(asset: dict[str, object]) -> dict:
+    """Insert or reconcile one logical asset without changing its stable id.
+
+    A retry can observe a changed file manifest, so the deterministic manifest
+    id is not the conflict key.  The durable identity is the owner/kind/key/
+    root tuple; keeping the existing row id preserves references and guards.
+    """
+
+    normalized = _normalize_model_asset(asset)
+    now = _now()
+    owner = str(normalized["user_id"])
+    kind = str(normalized["kind"])
+    key = str(normalized["key"])
+    root_path = str(normalized["root_path"])
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO model_assets ("
+            "id, user_id, kind, key, label, version, source_url, source_revision, "
+            "license_identifier, license_url, attribution, ownership, root_path, files_json, "
+            "capabilities_json, hardware_json, metadata_status, lora_family, base_model_key, "
+            "trigger_words_json, default_strength, created_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(user_id, kind, key, root_path) DO UPDATE SET "
+            "label = excluded.label, version = excluded.version, source_url = excluded.source_url, "
+            "source_revision = excluded.source_revision, license_identifier = excluded.license_identifier, "
+            "license_url = excluded.license_url, attribution = excluded.attribution, "
+            "ownership = excluded.ownership, files_json = excluded.files_json, "
+            "capabilities_json = excluded.capabilities_json, hardware_json = excluded.hardware_json, "
+            "metadata_status = excluded.metadata_status, lora_family = excluded.lora_family, "
+            "base_model_key = excluded.base_model_key, trigger_words_json = excluded.trigger_words_json, "
+            "default_strength = excluded.default_strength, updated_at = excluded.updated_at",
+            _model_asset_values(normalized, now),
+        )
+        row = conn.execute(
+            "SELECT * FROM model_assets WHERE user_id = ? AND kind = ? AND key = ? AND root_path = ?",
+            (owner, kind, key, root_path),
+        ).fetchone()
     return _decode_model_asset(row) if row else {}
 
 
@@ -1065,13 +1148,14 @@ def model_asset_references(asset: dict[str, object], user_id: str = "local") -> 
 
         jobs = conn.execute(
             "SELECT id FROM jobs WHERE user_id = ? AND status IN (?, ?) "
-            "AND (model = ? OR model = ? OR model = ? OR params_json LIKE ? OR params_json LIKE ?) LIMIT 25",
+            "AND (model = ? OR model = ? OR model = ? OR model = ? OR params_json LIKE ? OR params_json LIKE ?) LIMIT 25",
             (
                 owner,
                 job_states.QUEUED,
                 job_states.RUNNING,
                 key,
                 f"{kind}:{key}",
+                f"catalog:{key}",
                 f"asset:{asset_id}",
                 f"%{key}%",
                 f"%{asset_id}%",
@@ -1491,11 +1575,40 @@ def sync_image_lora_files(files: list[dict]) -> None:
     now = _now()
     with _connect() as conn:
         for item in files:
+            raw_trigger_words = item.get("trigger_words_json")
+            if isinstance(raw_trigger_words, str):
+                try:
+                    parsed_trigger_words = json.loads(raw_trigger_words)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    parsed_trigger_words = []
+            else:
+                parsed_trigger_words = item.get("trigger_words", [])
+            trigger_words = (
+                [value.strip() for value in parsed_trigger_words if isinstance(value, str) and value.strip()]
+                if isinstance(parsed_trigger_words, list)
+                else []
+            )
+            raw_strength = item.get("default_strength", 1.0)
+            try:
+                default_strength = float(raw_strength)
+            except (TypeError, ValueError):
+                default_strength = 1.0
+            if not math.isfinite(default_strength) or not -2.0 <= default_strength <= 2.0:
+                default_strength = 1.0
             conn.execute(
                 "INSERT OR IGNORE INTO image_loras "
                 "(id, file_name, label, family, trigger_words_json, default_strength, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, '[]', 1.0, ?, ?)",
-                (item["id"], item["file_name"], item["label"], item["family"], now, now),
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    item["id"],
+                    item["file_name"],
+                    item["label"],
+                    item["family"],
+                    json.dumps(trigger_words, separators=(",", ":")),
+                    default_strength,
+                    now,
+                    now,
+                ),
             )
 
 
