@@ -9,6 +9,7 @@ except the checkpoint's own host (Hugging Face) and the local Ollama server
 "no cloud fallback, no cloud APIs used at runtime" posture as the rest of
 the app.
 """
+import time
 from pathlib import Path
 
 import requests
@@ -240,10 +241,17 @@ def _set_job(job_id: str, **fields):
     db.update_job(job_id, **fields)
 
 
-def _download_file(url: str, dest: Path, hf_token: str | None, on_progress, should_cancel=lambda: False):
+def _download_file(
+    url: str,
+    dest: Path,
+    hf_token: str | None,
+    on_progress,
+    should_cancel=lambda: False,
+    should_pause=lambda: False,
+):
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
-        on_progress(1.0)
+        on_progress(1.0, dest.stat().st_size, dest.stat().st_size)
         return
 
     part = dest.with_name(dest.name + ".part")
@@ -266,12 +274,17 @@ def _download_file(url: str, dest: Path, hf_token: str | None, on_progress, shou
             for chunk in res.iter_content(chunk_size=_CHUNK_SIZE):
                 if should_cancel():
                     raise job_states.JobCancelledError("cancelled by user")
+                if should_pause():
+                    raise job_states.JobPausedError("paused by user")
                 if not chunk:
                     continue
                 f.write(chunk)
                 downloaded += len(chunk)
-                if total:
-                    on_progress(downloaded / total)
+                on_progress(downloaded / total if total else 0.0, downloaded, total)
+    if should_cancel():
+        raise job_states.JobCancelledError("cancelled by user")
+    if should_pause():
+        raise job_states.JobPausedError("paused by user")
     part.replace(dest)
 
 
@@ -292,37 +305,109 @@ def _run_image_video_download(job_id: str, kind: str, key: str) -> dict | None:
     def should_cancel() -> bool:
         return db.job_cancel_requested(job_id)
 
+    def should_pause() -> bool:
+        return db.job_pause_requested(job_id)
+
     total_files = len(files)
+    declared_sizes = [file_spec.get("size_bytes") for file_spec in files]
+    declared_total = sum(value for value in declared_sizes if isinstance(value, int) and value >= 0)
+    exact_total = declared_total if all(isinstance(value, int) and value >= 0 for value in declared_sizes) else None
+    if exact_total is not None:
+        _set_job(job_id, bytes_total=exact_total)
+    started_at = time.monotonic()
+    bytes_before = 0
     for i, file_spec in enumerate(files):
         if should_cancel():
             raise job_states.JobCancelledError("cancelled by user")
+        if should_pause():
+            raise job_states.JobPausedError("paused by user")
         dest = Path(COMFYUI_MODELS_DIR) / file_spec["subfolder"] / file_spec["filename"]
 
-        def on_progress(frac, i=i):
-            _set_job(job_id, progress=(i + frac) / total_files)
+        def on_progress(frac, downloaded, current_total, i=i, bytes_before=bytes_before):
+            bytes_done = bytes_before + downloaded
+            elapsed = max(time.monotonic() - started_at, 0.001)
+            speed = bytes_done / elapsed
+            eta = ((exact_total - bytes_done) / speed) if exact_total is not None and speed > 0 else None
+            _set_job(
+                job_id,
+                progress=(i + frac) / total_files,
+                bytes_done=bytes_done,
+                bytes_total=exact_total if exact_total is not None else None,
+                speed_bps=speed if bytes_done else None,
+                eta_seconds=max(0.0, eta) if eta is not None else None,
+            )
 
         if dest.exists():
             # Already on disk — e.g. a text encoder/VAE shared with another
             # registry entry that's already installed. Don't re-fetch it.
-            on_progress(1.0)
+            on_progress(1.0, dest.stat().st_size, dest.stat().st_size)
+            bytes_before += dest.stat().st_size
             continue
 
-        _download_file(file_spec["url"], dest, hf_token, on_progress, should_cancel)
+        _download_file(file_spec["url"], dest, hf_token, on_progress, should_cancel, should_pause)
+        if dest.exists():
+            bytes_before += dest.stat().st_size
     return {"progress": 1.0}
 
 
 def _run_chat_pull(job_id: str, tag: str) -> dict | None:
+    started_at = time.monotonic()
     for data in _ollama.pull(tag):
         if db.job_cancel_requested(job_id):
             raise job_states.JobCancelledError("cancelled by user")
+        if db.job_pause_requested(job_id):
+            raise job_states.JobPausedError("paused by user")
         completed, total = data.get("completed"), data.get("total")
         progress = completed / total if completed and total else None
-        _set_job(job_id, status_text=data.get("status"), progress=progress)
+        speed = None
+        eta = None
+        if isinstance(completed, int | float) and not isinstance(completed, bool):
+            elapsed = max(time.monotonic() - started_at, 0.001)
+            speed = completed / elapsed if completed else None
+            if isinstance(total, int | float) and not isinstance(total, bool) and speed:
+                eta = max(0.0, (total - completed) / speed)
+        _set_job(
+            job_id,
+            status_text=data.get("status"),
+            progress=progress,
+            bytes_done=completed if isinstance(completed, int | float) and not isinstance(completed, bool) else 0,
+            bytes_total=total if isinstance(total, int | float) and not isinstance(total, bool) else None,
+            speed_bps=speed,
+            eta_seconds=eta,
+        )
     return {"progress": 1.0}
 
 
+def _download_metadata(kind: str, key: str) -> dict[str, object]:
+    if kind == "chat":
+        return {
+            "display_name": key,
+            "source_label": "Ollama model registry",
+            "license_label": None,
+            "bytes_total": None,
+        }
+    profile = _registry_for(kind)[key]
+    install = profile.get("install") or {}
+    files = install.get("files") or []
+    sizes = [file_spec.get("size_bytes") for file_spec in files if isinstance(file_spec, dict)]
+    total = sum(size for size in sizes if isinstance(size, int) and size >= 0)
+    return {
+        "display_name": profile.get("label") or key,
+        "source_label": install.get("source_url") or "Model registry",
+        "license_label": install.get("license_note") or install.get("license"),
+        "bytes_total": total if files and len(sizes) == len(files) and all(isinstance(size, int) and size >= 0 for size in sizes) else None,
+    }
+
+
 def start_download_job(kind: str, key: str, user_id: str = "local") -> str:
-    job_id = db.create_job(user_id.strip() or "local", "model_download", f"{kind}:{key}")
+    metadata = _download_metadata(kind, key)
+    job_id = db.create_job(
+        user_id.strip() or "local",
+        "model_download",
+        f"{kind}:{key}",
+        resumable=True,
+        **metadata,
+    )
 
     def work():
         if kind == "chat":
@@ -331,6 +416,21 @@ def start_download_job(kind: str, key: str, user_id: str = "local") -> str:
 
     job_runner.run_job(job_id, work, label=f"download job ({kind}:{key})")
     return job_id
+
+
+def resume_download_job(job: dict):
+    """Submit an existing model-download row after pause/restart/retry."""
+    raw_model = str(job.get("model") or "")
+    kind, separator, key = raw_model.partition(":")
+    if not separator or kind not in {"chat", "image", "video"} or not key:
+        return None
+
+    def work():
+        if kind == "chat":
+            return _run_chat_pull(str(job["id"]), key)
+        return _run_image_video_download(str(job["id"]), kind, key)
+
+    return job_runner.run_job(str(job["id"]), work, label=f"download job ({kind}:{key})")
 
 
 def get_job_status(job_id: str, user_id: str | None = None) -> dict | None:

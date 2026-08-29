@@ -1,6 +1,7 @@
 import {
   Activity,
   Archive,
+  Download,
   Image as ImageIcon,
   Library,
   MessageSquare,
@@ -14,6 +15,7 @@ import { JinxClientProvider } from "@/components/JinxClientProvider";
 import { DiagnosticsWorkspace } from "@/components/workspaces/DiagnosticsWorkspace";
 import { ArchiveWorkspace } from "@/components/workspaces/ArchiveWorkspace";
 import { ChatWorkspace } from "@/components/workspaces/ChatWorkspace";
+import { DownloadsProvider, DownloadsWorkspace, useDownloadsQueue, type DownloadsActivity } from "@/components/workspaces/DownloadsWorkspace";
 import { ImageWorkspace } from "@/components/workspaces/ImageWorkspace";
 import { SettingsWorkspace } from "@/components/workspaces/SettingsWorkspace";
 import { Button } from "@/components/ui/button";
@@ -39,6 +41,7 @@ export interface DesktopWorkspaceHostProps {
   runtimeState: DesktopRuntimeState;
   runtimeDetail: string;
   onRetryRuntime?: () => void;
+  onActivityChange?: (activity: DownloadsActivity) => void;
 }
 
 interface WorkspaceBootstrap {
@@ -71,6 +74,7 @@ const NAV_ITEMS: Array<{ id: DesktopWorkspace; label: string; description: strin
   { id: "chat", label: "Chat", description: "Talk to your local model", Icon: MessageSquare },
   { id: "studio", label: "Image Studio", description: "Create a new image", Icon: ImageIcon },
   { id: "archive", label: "Archive", description: "Browse generated work", Icon: Archive },
+  { id: "downloads", label: "Downloads", description: "Runtime and model transfers", Icon: Download },
   { id: "settings", label: "Model Library & Settings", description: "Models and preferences", Icon: Library },
   { id: "diagnostics", label: "Diagnostics", description: "Runtime health and repair", Icon: Activity },
 ];
@@ -156,6 +160,20 @@ function RuntimeIndicator({ state, detail, onDiagnostics }: { state: DesktopRunt
   );
 }
 
+function DownloadsIndicator({ onOpen }: { onOpen: () => void }) {
+  const { snapshot } = useDownloadsQueue();
+  // ``active_transfer_count`` already includes queued and running transfers;
+  // adding the visible queued rows here would count them twice.
+  const count = snapshot.active_transfer_count;
+  return (
+    <Button type="button" variant="ghost" size="sm" className="h-9 gap-1.5 px-2 text-xs" onClick={onOpen} aria-label={`Downloads${count ? `, ${count} in queue` : ""}`}>
+      <Download className="size-3.5" />
+      <span className="hidden sm:inline">Downloads</span>
+      {count ? <span className="min-w-5 rounded-full bg-primary px-1.5 py-0.5 text-center font-mono text-[10px] text-primary-foreground">{count}</span> : null}
+    </Button>
+  );
+}
+
 function DesktopNavigation({ active, onNavigate }: { active: DesktopWorkspace; onNavigate: (view: DesktopWorkspace) => void }) {
   return (
     <>
@@ -218,7 +236,7 @@ function DesktopWorkspaceFrame({
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex min-h-14 items-center justify-between gap-3 border-b px-4 py-2 sm:px-6">
           <div className="flex min-w-0 items-center gap-3"><span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground md:hidden">Jinx</span><span className="hidden text-sm font-medium md:inline">{NAV_ITEMS.find((item) => item.id === active)?.label}</span><RuntimeIndicator state={runtimeState} detail={runtimeDetail} onDiagnostics={() => onNavigate("diagnostics")} /></div>
-          <div className="flex shrink-0 items-center gap-1"><span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex"><Settings className="size-3.5" /> local only</span>{runtimeState !== "ready" && onRetryRuntime ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={onRetryRuntime}>Retry runtime</Button> : null}</div>
+          <div className="flex shrink-0 items-center gap-1"><DownloadsIndicator onOpen={() => onNavigate("downloads")} /><span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex"><Settings className="size-3.5" /> local only</span>{runtimeState !== "ready" && onRetryRuntime ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={onRetryRuntime}>Retry runtime</Button> : null}</div>
         </header>
         <main id="desktop-main-content" className="desktop-workspace-main min-h-0 flex-1 overflow-y-auto">{children}</main>
       </div>
@@ -246,6 +264,7 @@ function DesktopWorkspaceContent({
   if (view === "diagnostics") {
     return <><DiagnosticsWorkspace /><div className="mx-auto w-full max-w-[1080px] px-4 pb-8 sm:px-6 lg:px-8"><UpdateSurface /></div></>;
   }
+  if (view === "downloads") return <DownloadsWorkspace />;
   if (view === "archive") return <ArchiveWorkspace onNavigate={(path) => onNavigate(path)} supportsVideo={false} />;
   if (view === "studio") {
     return <div className="app-page mx-auto flex w-full max-w-[1400px] flex-1 flex-col"><ImageWorkspace models={bootstrap.imageModels} modelLoadError={bootstrap.imageModelsAvailable ? null : "The local image model service could not be reached. Check Diagnostics and try again."} preferredModelKey={bootstrap.settings.imageModel} loraCatalog={bootstrap.imageLoras} maxLoraStackSize={4} onNavigate={() => onNavigate("/settings?section=models")} />{handshake.capabilities.video.status === "supported" ? <p className="mt-4 border-t pt-3 text-xs text-muted-foreground">Video is installed in this runtime but remains hidden from the beta navigation until its release audit is complete.</p> : null}</div>;
@@ -258,15 +277,17 @@ function DesktopWorkspaceContent({
 
 function DesktopWorkspaceProviders({
   client,
+  onActivityChange,
   children,
 }: {
   client: JinxClient;
+  onActivityChange?: (activity: DownloadsActivity) => void;
   children: ReactNode;
 }) {
-  return <JinxClientProvider client={client}><GenerationProvider><ChatRailSlotProvider>{children}</ChatRailSlotProvider></GenerationProvider></JinxClientProvider>;
+  return <JinxClientProvider client={client}><DownloadsProvider client={client} onActivityChange={onActivityChange}><GenerationProvider><ChatRailSlotProvider>{children}</ChatRailSlotProvider></GenerationProvider></DownloadsProvider></JinxClientProvider>;
 }
 
-export function DesktopWorkspaceHost({ client, handshake, runtimeState, runtimeDetail, onRetryRuntime }: DesktopWorkspaceHostProps) {
+export function DesktopWorkspaceHost({ client, handshake, runtimeState, runtimeDetail, onRetryRuntime, onActivityChange }: DesktopWorkspaceHostProps) {
   const [view, setView] = useState<DesktopWorkspace>("chat");
   const [settingsSection, setSettingsSection] = useState<DesktopSettingsSection>("general");
   const [bootstrap, setBootstrap] = useState<WorkspaceBootstrap | null>(null);
@@ -301,5 +322,5 @@ export function DesktopWorkspaceHost({ client, handshake, runtimeState, runtimeD
     return <DesktopWorkspaceContent view={view} section={settingsSection} bootstrap={bootstrap} handshake={handshake} onNavigate={navigate} />;
   }, [bootstrap, bootstrapError, client, handshake, navigate, settingsSection, view]);
 
-  return <DesktopWorkspaceProviders client={client}><DesktopWorkspaceFrame active={view} onNavigate={navigateView} runtimeState={runtimeState} runtimeDetail={runtimeDetail} onRetryRuntime={onRetryRuntime}>{content}</DesktopWorkspaceFrame></DesktopWorkspaceProviders>;
+  return <DesktopWorkspaceProviders client={client} onActivityChange={onActivityChange}><DesktopWorkspaceFrame active={view} onNavigate={navigateView} runtimeState={runtimeState} runtimeDetail={runtimeDetail} onRetryRuntime={onRetryRuntime}>{content}</DesktopWorkspaceFrame></DesktopWorkspaceProviders>;
 }

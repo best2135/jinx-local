@@ -45,10 +45,27 @@ def run_job(job_id: str, work: Callable[[], dict | None], label: str = "job") ->
         if db.job_cancel_requested(job_id):
             db.mark_job_finished(job_id, job_states.CANCELLED)
             return
-        db.mark_job_running(job_id)
+        if db.job_pause_requested(job_id):
+            db.mark_job_paused(job_id)
+            return
+        # A queued job can be cancelled or paused atomically after the first
+        # checks above but before this worker claims it. Treat a failed claim
+        # as a no-op instead of reviving a paused row or running work after a
+        # restart; finish the small cancel race so no queued row is stranded
+        # with only ``cancel_requested`` set.
+        if not db.mark_job_running(job_id):
+            pending = db.get_job(job_id)
+            if pending and pending.get("status") == job_states.QUEUED:
+                if pending.get("cancel_requested"):
+                    db.mark_job_finished(job_id, job_states.CANCELLED)
+                elif pending.get("pause_requested"):
+                    db.mark_job_paused(job_id)
+            return
         try:
             extra = work() or {}
             db.mark_job_finished(job_id, job_states.DONE, **extra)
+        except job_states.JobPausedError:
+            db.mark_job_paused(job_id)
         except job_states.JobCancelledError:
             db.mark_job_finished(job_id, job_states.CANCELLED)
         except ProviderError as e:
@@ -59,3 +76,51 @@ def run_job(job_id: str, work: Callable[[], dict | None], label: str = "job") ->
             db.mark_job_finished(job_id, job_states.ERROR, error=str(e))
 
     return _executor.submit(_runner)
+
+
+def resume_transfer(job: dict) -> concurrent.futures.Future | None:
+    """Submit a known resumable transfer using its durable job metadata.
+
+    Imports stay inside the function to avoid a module cycle: both download
+    adapters depend on this runner for their bounded execution. Library moves
+    and generation jobs intentionally have no automatic resume path.
+    """
+    kind = job.get("kind")
+    if kind == "model_download":
+        from api import models_download
+
+        return models_download.resume_download_job(job)
+    if kind == "model_catalog_download":
+        from api import model_catalog
+
+        return model_catalog.resume_catalog_download_job(job)
+    return None
+
+
+def recover_resumable_jobs() -> list[concurrent.futures.Future]:
+    """Recover only interrupted model transfers after backend startup.
+
+    ``db.init_db`` marks every previously running job as interrupted because a
+    Python worker cannot survive process restart. Only rows explicitly marked
+    resumable are submitted again; generation and filesystem jobs remain
+    interrupted for a user-directed retry/repair path.
+    """
+    recovered: list[concurrent.futures.Future] = []
+    jobs = db.list_jobs(statuses={job_states.INTERRUPTED}, resumable=True)
+    for job in jobs:
+        # ``run_job`` claims only queued rows. Requeue the recovered row first
+        # so startup recovery actually resumes it instead of silently
+        # returning a future whose worker never runs.
+        queued = db.requeue_job(job["id"], job.get("user_id"))
+        if queued is None:
+            continue
+        future = resume_transfer(queued)
+        if future is not None:
+            recovered.append(future)
+        else:
+            db.mark_job_finished(
+                job["id"],
+                job_states.ERROR,
+                error="job cannot be resumed",
+            )
+    return recovered

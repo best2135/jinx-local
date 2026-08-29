@@ -52,8 +52,12 @@ export interface ModelCatalogSnapshot {
 }
 
 export interface ModelCatalogDownloadStatus {
-  status: "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
+  status: "queued" | "running" | "paused" | "done" | "error" | "cancelled" | "interrupted";
   progress: number | null;
+  bytes_done?: number;
+  bytes_total?: number | null;
+  speed_bps?: number | null;
+  eta_seconds?: number | null;
   status_text: string | null;
   error: string | null;
 }
@@ -259,6 +263,7 @@ export function parseModelCatalogDownloadStatus(payload: unknown): ModelCatalogD
   const statuses: readonly ModelCatalogDownloadStatus["status"][] = [
     "queued",
     "running",
+    "paused",
     "done",
     "error",
     "cancelled",
@@ -272,6 +277,10 @@ export function parseModelCatalogDownloadStatus(payload: unknown): ModelCatalogD
   return {
     status: candidate.status as ModelCatalogDownloadStatus["status"],
     progress: typeof candidate.progress === "number" ? candidate.progress : null,
+    bytes_done: typeof candidate.bytes_done === "number" ? candidate.bytes_done : undefined,
+    bytes_total: typeof candidate.bytes_total === "number" ? candidate.bytes_total : null,
+    speed_bps: typeof candidate.speed_bps === "number" ? candidate.speed_bps : null,
+    eta_seconds: typeof candidate.eta_seconds === "number" ? candidate.eta_seconds : null,
     status_text: nullableString(candidate.status_text),
     error: nullableString(candidate.error),
   };

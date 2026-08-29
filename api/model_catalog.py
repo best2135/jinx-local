@@ -15,6 +15,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -395,8 +396,9 @@ def _download_file(
     destination: Path,
     file_spec: Mapping[str, object],
     token: str | None,
-    on_progress: Callable[[float], None],
+    on_progress: Callable[[float, int], None],
     should_cancel: Callable[[], bool],
+    should_pause: Callable[[], bool] = lambda: False,
 ) -> None:
     expected_size = file_spec["size_bytes"]
     expected_hash = file_spec["sha256"]
@@ -404,7 +406,7 @@ def _download_file(
         raise ModelCatalogError("catalog file metadata is incomplete")
     destination.parent.mkdir(parents=True, exist_ok=True)
     if _file_matches(destination, file_spec):
-        on_progress(1.0)
+        on_progress(1.0, int(expected_size))
         return
 
     part = destination.with_name(destination.name + ".part")
@@ -412,7 +414,7 @@ def _download_file(
         raise ModelCatalogError("download temporary path is unsafe")
     if _file_matches(part, file_spec):
         part.replace(destination)
-        on_progress(1.0)
+        on_progress(1.0, int(expected_size))
         return
     resume_from = part.stat().st_size if part.is_file() else 0
     headers = {"Authorization": f"Bearer {token}"} if token else {}
@@ -430,15 +432,19 @@ def _download_file(
                 for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_SIZE):
                     if should_cancel():
                         raise job_states.JobCancelledError("cancelled by user")
+                    if should_pause():
+                        raise job_states.JobPausedError("paused by user")
                     if not chunk:
                         continue
                     downloaded += len(chunk)
                     if downloaded > expected_size:
                         raise ModelCatalogError("download exceeded the catalog file size")
                     handle.write(chunk)
-                    on_progress(downloaded / expected_size if expected_size else 1.0)
+                    on_progress(downloaded / expected_size if expected_size else 1.0, downloaded)
         if should_cancel():
             raise job_states.JobCancelledError("cancelled by user")
+        if should_pause():
+            raise job_states.JobPausedError("paused by user")
         if not _file_matches(part, file_spec):
             try:
                 part.unlink()
@@ -503,9 +509,17 @@ def _run_catalog_download(job_id: str, entry: Mapping[str, object]) -> dict[str,
         raise ModelCatalogError("this catalog entry has no downloadable files")
     root = Path(COMFYUI_MODELS_DIR)
     total_files = len(files)
+    sizes = [file_spec.get("size_bytes") for file_spec in files if isinstance(file_spec, Mapping)]
+    total_bytes = sum(size for size in sizes if isinstance(size, int) and size >= 0)
+    exact_total = total_bytes if len(sizes) == len(files) and all(isinstance(size, int) and size >= 0 for size in sizes) else None
+    db.update_job(job_id, bytes_total=exact_total)
+    started_at = time.monotonic()
+    bytes_before = 0
     for index, file_spec in enumerate(files):
         if db.job_cancel_requested(job_id):
             raise job_states.JobCancelledError("cancelled by user")
+        if db.job_pause_requested(job_id):
+            raise job_states.JobPausedError("paused by user")
         try:
             destination = _file_path(root, file_spec["subfolder"], file_spec["filename"])
             url = file_spec["url"]
@@ -514,10 +528,31 @@ def _run_catalog_download(job_id: str, entry: Mapping[str, object]) -> dict[str,
         if not isinstance(url, str) or not url.startswith("https://"):
             raise ModelCatalogError("catalog file source is not HTTPS")
 
-        def on_progress(fraction: float, index: int = index) -> None:
-            db.update_job(job_id, progress=(index + fraction) / total_files)
+        def on_progress(fraction: float, downloaded: int, index: int = index, bytes_before: int = bytes_before) -> None:
+            bytes_done = bytes_before + downloaded
+            elapsed = max(time.monotonic() - started_at, 0.001)
+            speed = bytes_done / elapsed if bytes_done else None
+            eta = ((exact_total - bytes_done) / speed) if exact_total is not None and speed else None
+            db.update_job(
+                job_id,
+                progress=(index + fraction) / total_files,
+                bytes_done=bytes_done,
+                bytes_total=exact_total,
+                speed_bps=speed,
+                eta_seconds=max(0.0, eta) if eta is not None else None,
+            )
 
-        _download_file(url, destination, file_spec, token, on_progress, lambda: db.job_cancel_requested(job_id))
+        _download_file(
+            url,
+            destination,
+            file_spec,
+            token,
+            on_progress,
+            lambda: db.job_cancel_requested(job_id),
+            lambda: db.job_pause_requested(job_id),
+        )
+        if destination.is_file():
+            bytes_before += destination.stat().st_size
     return {"progress": 1.0}
 
 
@@ -526,7 +561,22 @@ def start_catalog_download(key: str, user_id: str = "local") -> str:
     # Credential checks happen before creating a durable job so the UI gets a
     # useful authorization error instead of a fake queued state.
     _token_for_entry(entry)
-    job_id = db.create_job(user_id.strip() or "local", "model_catalog_download", f"catalog:{key.strip()}")
+    files = entry.get("files")
+    sizes = [item.get("size_bytes") for item in files if isinstance(item, Mapping)] if isinstance(files, list) else []
+    total_bytes = sum(size for size in sizes if isinstance(size, int) and size >= 0)
+    metadata = {
+        "display_name": entry.get("label") or key.strip(),
+        "source_label": (entry.get("source") or {}).get("url") if isinstance(entry.get("source"), Mapping) else "Signed model catalog",
+        "license_label": (entry.get("license") or {}).get("identifier") if isinstance(entry.get("license"), Mapping) else None,
+        "bytes_total": total_bytes if isinstance(files, list) and files and len(sizes) == len(files) and all(isinstance(size, int) and size >= 0 for size in sizes) else None,
+    }
+    job_id = db.create_job(
+        user_id.strip() or "local",
+        "model_catalog_download",
+        f"catalog:{key.strip()}",
+        resumable=True,
+        **metadata,
+    )
     job_runner.run_job(job_id, lambda: _run_catalog_download(job_id, entry), label=f"catalog download ({key.strip()})")
     _ = verified
     return job_id
@@ -540,4 +590,17 @@ def cancel_download(job_id: str, user_id: str = "local") -> bool | None:
     status = db.request_job_cancel(job_id, user_id.strip() or "local")
     if status is None:
         return None
-    return status in job_states.ACTIVE_STATUSES
+    return status in job_states.ACTIVE_STATUSES or status == job_states.PAUSED
+
+
+def resume_catalog_download_job(job: dict):
+    """Submit an existing signed-catalog download after pause/restart/retry."""
+    raw_model = str(job.get("model") or "")
+    prefix, separator, key = raw_model.partition(":")
+    if prefix != "catalog" or not separator or not key:
+        return None
+    return job_runner.run_job(
+        str(job["id"]),
+        lambda: _run_catalog_download(str(job["id"]), {"key": key}),
+        label=f"catalog download ({key})",
+    )

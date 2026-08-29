@@ -196,6 +196,8 @@ function CatalogEntryCard({
   credentialReady,
   onAccept,
   onDownload,
+  onPause,
+  onResume,
   onCancel,
 }: {
   entry: ModelCatalogEntry;
@@ -204,10 +206,13 @@ function CatalogEntryCard({
   credentialReady: boolean;
   onAccept: () => void;
   onDownload: () => void;
+  onPause: () => void;
+  onResume: () => void;
   onCancel: () => void;
 }) {
   const isActive = activeDownload?.key === entry.key;
   const isRunning = isActive && (activeDownload.status === "queued" || activeDownload.status === "running");
+  const isPaused = isActive && activeDownload.status === "paused";
   const hasFinished = isActive && activeDownload.status === "done";
   const hasFailed = isActive && ["error", "cancelled", "interrupted"].includes(activeDownload.status);
   const sourceUrl = entry.source?.url ?? entry.license?.url ?? entry.rights?.terms_url ?? null;
@@ -273,25 +278,27 @@ function CatalogEntryCard({
               {accepting ? "Saving…" : "I accept these terms"}
             </Button>
           )}
-          {entry.action === "download" && !entry.installed && !isRunning && (
+          {entry.action === "download" && !entry.installed && !isRunning && !isPaused && !hasFailed && (
             <Button type="button" onClick={onDownload} disabled={!canDownload || Boolean(activeDownload && activeDownload.status !== "done" && activeDownload.status !== "error" && activeDownload.status !== "cancelled" && activeDownload.status !== "interrupted")}>
               <Download aria-hidden="true" /> Download
             </Button>
           )}
           {isRunning && (
-            <Button type="button" variant="outline" onClick={onCancel}>
-              Cancel
+            <Button type="button" variant="outline" onClick={onPause}>
+              Pause
             </Button>
           )}
+          {isPaused && <Button type="button" variant="outline" onClick={onResume}><RefreshCw aria-hidden="true" /> Resume</Button>}
+          {(isRunning || isPaused) && <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>}
           {hasFinished && <span role="status" className="text-sm text-muted-foreground">Download complete.</span>}
           {hasFailed && <Button type="button" variant="outline" onClick={onDownload} disabled={!canDownload}>Retry / resume</Button>}
         </div>
       </div>
       {credentialRequired && !credentialReady && <p className="text-sm text-muted-foreground">Add a Hugging Face token in Download access before downloading this gated source.</p>}
-      {isRunning && (
+      {(isRunning || isPaused) && (
         <div className="flex flex-col gap-1.5" role="status" aria-live="polite">
           <ProgressBar progress={activeDownload.progress} label={`Downloading ${entry.label}`} />
-          <span className="font-mono text-xs text-muted-foreground">{activeDownload.statusText ?? (activeDownload.status === "queued" ? "Queued…" : `${Math.round((activeDownload.progress ?? 0) * 100)}% downloaded`)}</span>
+          <span className="font-mono text-xs text-muted-foreground">{activeDownload.statusText ?? (activeDownload.status === "queued" ? "Queued…" : activeDownload.status === "paused" ? "Paused" : `${Math.round((activeDownload.progress ?? 0) * 100)}% downloaded`)}</span>
         </div>
       )}
       {isActive && activeDownload.status === "error" && activeDownload.error && <p role="alert" className="break-words text-sm text-destructive">{activeDownload.error}</p>}
@@ -302,7 +309,7 @@ function CatalogEntryCard({
 type CatalogDownloadState = {
   key: string;
   jobId: string;
-  status: "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
+  status: "queued" | "running" | "paused" | "done" | "error" | "cancelled" | "interrupted";
   progress: number | null;
   statusText: string | null;
   error: string | null;
@@ -373,6 +380,12 @@ function ModelCatalogSection({ hfTokenSaved }: { hfTokenSaved: boolean }) {
   async function startDownload(entry: ModelCatalogEntry) {
     setError(null);
     try {
+      const existing = download?.key === entry.key && download.jobId ? download : null;
+      if (existing && ["error", "cancelled", "interrupted"].includes(existing.status)) {
+        await client.downloads.retry(existing.jobId);
+        setDownload((current) => current ? { ...current, status: "queued", statusText: "Queued", error: null } : current);
+        return;
+      }
       const started = await client.modelCatalog.startDownload(entry.key);
       setDownload({ key: entry.key, jobId: started.job_id, status: "queued", progress: null, statusText: null, error: null });
     } catch (cause) {
@@ -380,10 +393,30 @@ function ModelCatalogSection({ hfTokenSaved }: { hfTokenSaved: boolean }) {
     }
   }
 
+  async function pauseDownload() {
+    if (!download?.jobId) return;
+    try {
+      await client.downloads.pause(download.jobId);
+      setDownload((current) => current ? { ...current, status: "paused", statusText: "Paused" } : current);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't pause the catalog download");
+    }
+  }
+
+  async function resumeDownload() {
+    if (!download?.jobId) return;
+    try {
+      await client.downloads.resume(download.jobId);
+      setDownload((current) => current ? { ...current, status: "queued", statusText: "Queued", error: null } : current);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't resume the catalog download");
+    }
+  }
+
   async function cancelDownload() {
     if (!download?.jobId) return;
     try {
-      await client.modelCatalog.cancelDownload(download.jobId);
+      await client.downloads.cancel(download.jobId);
       setDownload((current) => current ? { ...current, status: "cancelled", statusText: "Cancelled" } : current);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "couldn't cancel the catalog download");
@@ -422,7 +455,7 @@ function ModelCatalogSection({ hfTokenSaved }: { hfTokenSaved: boolean }) {
       {phase === "verified" && (
         <>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground"><span>Catalog {snapshot?.catalog_version}</span><span>{entries.length} entries</span>{snapshot?.verified_at && <span>Verified {new Date(snapshot.verified_at).toLocaleString()}</span>}</div>
-          <div className="grid gap-3">{entries.map((entry) => <CatalogEntryCard key={entry.key} entry={entry} activeDownload={download} accepting={acceptingKey === entry.key} credentialReady={hfTokenSaved} onAccept={() => void accept(entry)} onDownload={() => void startDownload(entry)} onCancel={() => void cancelDownload()} />)}</div>
+          <div className="grid gap-3">{entries.map((entry) => <CatalogEntryCard key={entry.key} entry={entry} activeDownload={download} accepting={acceptingKey === entry.key} credentialReady={hfTokenSaved} onAccept={() => void accept(entry)} onDownload={() => void startDownload(entry)} onPause={() => void pauseDownload()} onResume={() => void resumeDownload()} onCancel={() => void cancelDownload()} />)}</div>
           {entries.length === 0 && <p className="rounded-lg border bg-background px-3 py-3 text-sm text-muted-foreground">The verified catalog has no entries for this client.</p>}
         </>
       )}

@@ -26,6 +26,7 @@ import {
   type JinxCharacterInput,
   type JinxCharacterInfo,
   type JinxCharacterNote,
+  type JinxDownloadQueueSnapshot,
   type JinxLibraryValidation,
   type JinxImageLoraInfo,
   type JinxImageJob,
@@ -99,9 +100,13 @@ const JINX_JOB_STATUSES: readonly JinxImageJobStatus["status"][] = [
 const MODEL_DOWNLOAD_STATUSES: readonly JinxModelDownloadStatus["status"][] = [
   "queued",
   "running",
+  "paused",
   "done",
   "error",
+  "cancelled",
+  "interrupted",
 ];
+const DOWNLOAD_QUEUE_STATUSES = ["queued", "running", "paused", "done", "error", "cancelled", "interrupted"] as const;
 const MODEL_CATALOG_STATUSES: readonly ModelCatalogStatus[] = ["verified", "unavailable", "invalid", "stale"];
 const MODEL_CATALOG_ENTRY_STATUSES: readonly ModelCatalogEntryStatus[] = [
   "downloadable",
@@ -118,6 +123,7 @@ const MODEL_CATALOG_ENTRY_ACTIONS: readonly ModelCatalogEntryAction[] = [
 const MODEL_CATALOG_JOB_STATUSES: readonly ModelCatalogDownloadStatus["status"][] = [
   "queued",
   "running",
+  "paused",
   "done",
   "error",
   "cancelled",
@@ -307,6 +313,29 @@ function parseModelDownloadStatus(payload: unknown): JinxModelDownloadStatus {
     throw new JinxClientError("invalid model download status", null);
   }
   return candidate as unknown as JinxModelDownloadStatus;
+}
+
+function parseDownloadQueue(payload: unknown): JinxDownloadQueueSnapshot {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new JinxClientError("invalid download queue response", null);
+  }
+  const candidate = payload as Record<string, unknown>;
+  if (!Array.isArray(candidate.jobs)) {
+    throw new JinxClientError("invalid download queue jobs", null);
+  }
+  for (const job of candidate.jobs) {
+    if (!job || typeof job !== "object" || Array.isArray(job)) {
+      throw new JinxClientError("invalid download queue job", null);
+    }
+    const item = job as Record<string, unknown>;
+    if (typeof item.id !== "string" || !DOWNLOAD_QUEUE_STATUSES.includes(item.status as typeof DOWNLOAD_QUEUE_STATUSES[number])) {
+      throw new JinxClientError("invalid download queue job status", null);
+    }
+  }
+  if (typeof candidate.active_job_count !== "number" || typeof candidate.active_transfer_count !== "number") {
+    throw new JinxClientError("invalid download queue activity counts", null);
+  }
+  return candidate as unknown as JinxDownloadQueueSnapshot;
 }
 
 function parseModelCatalogSnapshot(payload: unknown): ModelCatalogSnapshot {
@@ -985,6 +1014,47 @@ export function createDesktopJinxClient(
           "couldn't check download status",
         );
         return parseModelDownloadStatus(payload);
+      },
+    },
+    downloads: {
+      async list() {
+        const payload = await requestJson<unknown>("/jobs/queue?user_id=local", undefined, "couldn't load downloads");
+        return parseDownloadQueue(payload);
+      },
+      async pause(jobId: string) {
+        return requestJson<{ ok: boolean; status: string }>(
+          `/jobs/${encodeURIComponent(jobId)}/pause?user_id=local`,
+          { method: "POST" },
+          "couldn't pause that download",
+        );
+      },
+      async resume(jobId: string) {
+        return requestJson<{ ok: boolean; status: string }>(
+          `/jobs/${encodeURIComponent(jobId)}/resume?user_id=local`,
+          { method: "POST" },
+          "couldn't resume that download",
+        );
+      },
+      async cancel(jobId: string) {
+        return requestJson<{ ok: boolean }>(
+          `/jobs/${encodeURIComponent(jobId)}/cancel?user_id=local`,
+          { method: "POST" },
+          "couldn't cancel that download",
+        );
+      },
+      async retry(jobId: string) {
+        return requestJson<{ ok: boolean; status: string }>(
+          `/jobs/${encodeURIComponent(jobId)}/retry?user_id=local`,
+          { method: "POST" },
+          "couldn't retry that download",
+        );
+      },
+      async remove(jobId: string) {
+        return requestJson<{ ok: boolean; status: string }>(
+          `/jobs/${encodeURIComponent(jobId)}?user_id=local`,
+          { method: "DELETE" },
+          "couldn't remove that download",
+        );
       },
     },
     diagnostics: {

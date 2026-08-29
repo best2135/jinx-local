@@ -181,4 +181,51 @@ describe("desktop Jinx client", () => {
     expect(fetcher).toHaveBeenNthCalledWith(4, "http://127.0.0.1:8123/models/download/status/download-job?user_id=local", expect.any(Object));
     expect(fetcher).toHaveBeenNthCalledWith(5, "http://127.0.0.1:8123/desktop/model-catalog", expect.any(Object));
   });
+
+  it("reads and controls the authenticated unified download queue", async () => {
+    const queue = {
+      jobs: [{
+        id: "download-1",
+        kind: "model_download",
+        model: "chat:qwen3:8b",
+        display_name: "Qwen 3.5 8B",
+        source: "Ollama model registry",
+        license: null,
+        status: "paused",
+        progress: 0.4,
+        bytes_done: 40,
+        bytes_total: 100,
+        speed_bps: null,
+        eta_seconds: null,
+        status_text: "Paused",
+        error: null,
+        resumable: true,
+        can_pause: false,
+        can_resume: true,
+        can_cancel: true,
+        can_retry: false,
+        can_remove: false,
+        created_at: "2026-08-29T00:00:00Z",
+        updated_at: "2026-08-29T00:00:01Z",
+      }],
+      active_job_count: 0,
+      active_transfer_count: 0,
+    };
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json(queue))
+      .mockResolvedValueOnce(Response.json({ ok: true, status: "queued" }))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: true, status: "removed" }));
+    const client = createDesktopJinxClient(endpoint, { fetcher });
+
+    await expect(client.downloads.list()).resolves.toEqual(queue);
+    await expect(client.downloads.resume("download-1")).resolves.toEqual({ ok: true, status: "queued" });
+    await expect(client.downloads.cancel("download-1")).resolves.toEqual({ ok: true });
+    await expect(client.downloads.remove("download-1")).resolves.toEqual({ ok: true, status: "removed" });
+
+    expect(fetcher).toHaveBeenNthCalledWith(1, "http://127.0.0.1:8123/jobs/queue?user_id=local", expect.any(Object));
+    expect(fetcher).toHaveBeenNthCalledWith(2, "http://127.0.0.1:8123/jobs/download-1/resume?user_id=local", expect.any(Object));
+    expect(fetcher).toHaveBeenNthCalledWith(3, "http://127.0.0.1:8123/jobs/download-1/cancel?user_id=local", expect.any(Object));
+    expect(fetcher).toHaveBeenNthCalledWith(4, "http://127.0.0.1:8123/jobs/download-1?user_id=local", expect.any(Object));
+  });
 });

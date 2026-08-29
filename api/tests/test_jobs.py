@@ -4,6 +4,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from api import db, job_runner, job_states
 from api.providers import ProviderUnavailableError
@@ -178,6 +179,23 @@ class JobCancellationTests(unittest.TestCase):
         self.assertEqual(called, [])
         self.assertEqual(db.get_job(job_id, "local")["status"], "cancelled")
 
+    def test_run_job_finishes_cancel_race_before_claim(self):
+        job_id = db.create_job("local", "video", "wan22")
+        original_mark_running = db.mark_job_running
+
+        def cancel_before_claim(candidate_id):
+            db.request_job_cancel(candidate_id, "local")
+            return original_mark_running(candidate_id)
+
+        called = []
+        with patch.object(db, "mark_job_running", side_effect=cancel_before_claim):
+            job_runner.run_job(job_id, lambda: called.append(True)).result(timeout=5)
+
+        self.assertEqual(called, [])
+        job = db.get_job(job_id, "local")
+        self.assertEqual(job["status"], job_states.CANCELLED)
+        self.assertEqual(job["cancel_requested"], 0)
+
     def test_run_job_translates_job_cancelled_error_to_cancelled_status(self):
         job_id = db.create_job("local", "video", "wan22")
 
@@ -217,6 +235,72 @@ class JobCancellationTests(unittest.TestCase):
         job = db.get_job(job_id, "local")
         self.assertEqual(job["status"], "done")
         self.assertEqual(job["result_file"], "clip.mp4")
+
+    def test_resumable_transfer_pause_resume_retry_and_remove_transitions(self):
+        job_id = db.create_job(
+            "local",
+            "model_download",
+            "chat:qwen3:8b",
+            display_name="Qwen 3.5 8B",
+            source_label="Ollama model registry",
+            license_label="Declared by model source",
+            resumable=True,
+            bytes_total=100,
+        )
+
+        # A queued transfer can be paused before the bounded worker claims it.
+        self.assertEqual(db.request_job_pause(job_id, "local"), job_states.PAUSED)
+        self.assertEqual(db.get_job(job_id, "local")["status"], job_states.PAUSED)
+        self.assertEqual(db.requeue_job(job_id, "local")["status"], job_states.QUEUED)
+
+        def pause_work():
+            db.request_job_pause(job_id, "local")
+            raise job_states.JobPausedError("pause at chunk boundary")
+
+        job_runner.run_job(job_id, pause_work).result(timeout=5)
+        paused = db.get_job(job_id, "local")
+        self.assertEqual(paused["status"], job_states.PAUSED)
+        self.assertEqual(paused["bytes_total"], 100)
+
+        # Cancelling a paused row is immediate and does not delete metadata.
+        self.assertEqual(db.request_job_cancel(job_id, "local"), job_states.PAUSED)
+        self.assertEqual(db.get_job(job_id, "local")["status"], job_states.CANCELLED)
+
+        # Retry reuses the same durable row and keeps its transfer metadata.
+        retried = db.requeue_job(job_id, "local")
+        self.assertEqual(retried["status"], job_states.QUEUED)
+        self.assertEqual(retried["display_name"], "Qwen 3.5 8B")
+        job_runner.run_job(job_id, lambda: {"progress": 1.0, "bytes_done": 100}).result(timeout=5)
+        self.assertEqual(db.get_job(job_id, "local")["status"], job_states.DONE)
+
+        self.assertTrue(db.delete_job(job_id, "local"))
+        self.assertIsNone(db.get_job(job_id, "local"))
+
+    def test_queue_activity_counts_include_generations_and_transfer_jobs(self):
+        generation = db.create_job("local", "image", "base")
+        transfer = db.create_job("local", "model_download", "image:base", resumable=True)
+        self.assertEqual(db.job_activity_counts("local"), {"active_jobs": 2, "active_transfers": 1})
+
+        db.mark_job_finished(generation, job_states.DONE)
+        db.request_job_pause(transfer, "local")
+        self.assertEqual(db.job_activity_counts("local"), {"active_jobs": 0, "active_transfers": 0})
+
+    def test_restart_recovery_only_submits_explicitly_resumable_transfers(self):
+        resumable = db.create_job("local", "model_download", "chat:qwen3:8b", resumable=True)
+        unsafe = db.create_job("local", "library_move")
+        db.update_job(resumable, status=job_states.RUNNING)
+        db.update_job(unsafe, status=job_states.RUNNING)
+
+        db.init_db()
+        self.assertEqual(db.get_job(resumable, "local")["status"], job_states.INTERRUPTED)
+        self.assertEqual(db.get_job(unsafe, "local")["status"], job_states.INTERRUPTED)
+
+        with patch("api.models_download.resume_download_job", return_value=object()) as resume:
+            recovered = job_runner.recover_resumable_jobs()
+        self.assertEqual(len(recovered), 1)
+        resume.assert_called_once()
+        self.assertEqual(resume.call_args.args[0]["id"], resumable)
+        self.assertEqual(resume.call_args.args[0]["status"], job_states.QUEUED)
 
 
 class JobRunnerConcurrencyTests(unittest.TestCase):

@@ -44,7 +44,7 @@ export interface JinxStorageStatus {
 }
 
 export interface JinxStorageMoveStatus {
-  status: "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
+  status: "queued" | "running" | "paused" | "done" | "error" | "cancelled" | "interrupted";
   progress: number | null;
   status_text: string | null;
   error: string | null;
@@ -252,8 +252,12 @@ export interface ModelCatalogAcceptance {
 }
 
 export interface ModelCatalogDownloadStatus {
-  status: "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
+  status: "queued" | "running" | "paused" | "done" | "error" | "cancelled" | "interrupted";
   progress: number | null;
+  bytes_done?: number;
+  bytes_total?: number | null;
+  speed_bps?: number | null;
+  eta_seconds?: number | null;
   status_text: string | null;
   error: string | null;
 }
@@ -401,10 +405,47 @@ export interface JinxPairingStart {
 export type JinxModelKind = "image" | "video" | "chat";
 
 export interface JinxModelDownloadStatus {
-  status: "queued" | "running" | "done" | "error";
+  status: "queued" | "running" | "paused" | "done" | "error" | "cancelled" | "interrupted";
   progress: number | null;
+  bytes_done?: number;
+  bytes_total?: number | null;
+  speed_bps?: number | null;
+  eta_seconds?: number | null;
   status_text: string | null;
   error: string | null;
+}
+
+export type JinxDownloadJobStatus = "queued" | "running" | "paused" | "done" | "error" | "cancelled" | "interrupted";
+
+export interface JinxDownloadQueueJob {
+  id: string;
+  kind: string;
+  model: string | null;
+  display_name: string;
+  source: string | null;
+  license: string | null;
+  status: JinxDownloadJobStatus;
+  progress: number | null;
+  bytes_done: number;
+  bytes_total: number | null;
+  speed_bps: number | null;
+  eta_seconds: number | null;
+  status_text: string | null;
+  error: string | null;
+  resumable: boolean;
+  can_pause: boolean;
+  can_resume: boolean;
+  can_cancel: boolean;
+  can_retry: boolean;
+  can_remove: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface JinxDownloadQueueSnapshot {
+  jobs: JinxDownloadQueueJob[];
+  active_job_count: number;
+  active_transfer_count: number;
 }
 
 export type JinxJobStatus = "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";

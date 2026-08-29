@@ -525,4 +525,51 @@ describe("self-hosted Jinx client", () => {
     });
     expect(fetcher).toHaveBeenNthCalledWith(2, "/api/models/download/status/model-job", undefined);
   });
+
+  it("reads and controls the self-hosted unified download queue", async () => {
+    const queue = {
+      jobs: [{
+        id: "download-1",
+        kind: "model_catalog_download",
+        model: "catalog:base",
+        display_name: "SDXL Base 1.0",
+        source: "signed model catalog",
+        license: "CreativeML Open RAIL++-M",
+        status: "running",
+        progress: 0.5,
+        bytes_done: 50,
+        bytes_total: 100,
+        speed_bps: 10,
+        eta_seconds: 5,
+        status_text: null,
+        error: null,
+        resumable: true,
+        can_pause: true,
+        can_resume: false,
+        can_cancel: true,
+        can_retry: false,
+        can_remove: false,
+        created_at: "2026-08-29T00:00:00Z",
+        updated_at: "2026-08-29T00:00:01Z",
+      }],
+      active_job_count: 1,
+      active_transfer_count: 1,
+    };
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json(queue))
+      .mockResolvedValueOnce(Response.json({ ok: true, status: "paused" }))
+      .mockResolvedValueOnce(Response.json({ ok: true, status: "queued" }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    const client = createSelfHostedJinxClient({ fetcher });
+
+    await expect(client.downloads.list()).resolves.toEqual(queue);
+    await expect(client.downloads.pause("download-1")).resolves.toEqual({ ok: true, status: "paused" });
+    await expect(client.downloads.resume("download-1")).resolves.toEqual({ ok: true, status: "queued" });
+    await expect(client.downloads.cancel("download-1")).resolves.toEqual({ ok: true });
+
+    expect(fetcher).toHaveBeenNthCalledWith(1, "/api/jobs/queue", undefined);
+    expect(fetcher).toHaveBeenNthCalledWith(2, "/api/jobs/download-1/pause", { method: "POST" });
+    expect(fetcher).toHaveBeenNthCalledWith(3, "/api/jobs/download-1/resume", { method: "POST" });
+    expect(fetcher).toHaveBeenNthCalledWith(4, "/api/jobs/download-1/cancel", { method: "POST" });
+  });
 });

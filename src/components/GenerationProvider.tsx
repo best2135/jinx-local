@@ -12,7 +12,12 @@ import {
 } from "react";
 
 import { useJinxClient } from "@/components/JinxClientProvider";
-import type { JinxJobStatus, JinxLoraSelection, JinxModelKind } from "@/lib/jinx-client/types";
+import type {
+  JinxJobStatus,
+  JinxLoraSelection,
+  JinxModelDownloadStatus,
+  JinxModelKind,
+} from "@/lib/jinx-client/types";
 
 interface ImageResult {
   imageBase64: string;
@@ -24,12 +29,14 @@ interface ImageResult {
 }
 
 type JobStatus = JinxJobStatus;
+type ModelDownloadStatus = JinxModelDownloadStatus["status"];
 type ModelKind = JinxModelKind;
 
 /** Mirrors api/job_states.py's TERMINAL_STATUSES — a job in any of these
  * states is done polling for, whether it got there via this tab's own
  * "Cancel" button or another client (e.g. a future mobile cancel action). */
 const TERMINAL_JOB_STATUSES: ReadonlySet<JobStatus> = new Set(["done", "error", "cancelled", "interrupted"]);
+const TERMINAL_MODEL_DOWNLOAD_STATUSES: ReadonlySet<ModelDownloadStatus> = new Set(["done", "error", "cancelled", "interrupted"]);
 
 const POLL_INTERVAL_MS = 4000;
 const MODEL_DOWNLOAD_POLL_INTERVAL_MS = 2000;
@@ -107,7 +114,7 @@ interface VideoState {
 interface ModelDownloadState {
   kind: ModelKind | null;
   key: string | null;
-  status: JobStatus | null;
+  status: ModelDownloadStatus | null;
   progress: number | null;
   statusText: string | null;
   error: string | null;
@@ -169,13 +176,13 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
   const [modelKind, setModelKind] = useState<ModelKind | null>(null);
   const [modelKey, setModelKey] = useState<string | null>(null);
   const [modelJobId, setModelJobId] = useState<string | null>(null);
-  const [modelStatus, setModelStatus] = useState<JobStatus | null>(null);
+  const [modelStatus, setModelStatus] = useState<ModelDownloadStatus | null>(null);
   const [modelProgress, setModelProgress] = useState<number | null>(null);
   const [modelStatusText, setModelStatusText] = useState<string | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!modelJobId || (modelStatus && TERMINAL_JOB_STATUSES.has(modelStatus))) return;
+    if (!modelJobId || (modelStatus && TERMINAL_MODEL_DOWNLOAD_STATUSES.has(modelStatus))) return;
     let cancelled = false;
 
     async function poll() {

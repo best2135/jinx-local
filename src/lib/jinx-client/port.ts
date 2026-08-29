@@ -20,6 +20,7 @@ import type {
   JinxImageLoraInfo,
   JinxImageJobStatus,
   JinxImageLoraList,
+  JinxDownloadQueueSnapshot,
   JinxModelDownloadStatus,
   JinxModelKind,
   JinxModelInfo,
@@ -167,6 +168,15 @@ export interface ModelDownloadPort {
   getStatus(jobId: string): Promise<JinxModelDownloadStatus>;
 }
 
+export interface DownloadsPort {
+  list(): Promise<JinxDownloadQueueSnapshot>;
+  pause(jobId: string): Promise<{ ok: boolean; status: string }>;
+  resume(jobId: string): Promise<{ ok: boolean; status: string }>;
+  cancel(jobId: string): Promise<{ ok: boolean }>;
+  retry(jobId: string): Promise<{ ok: boolean; status: string }>;
+  remove(jobId: string): Promise<{ ok: boolean; status: string }>;
+}
+
 export interface JinxClient {
   handshake(): Promise<DesktopHandshake>;
   archive: ArchivePort;
@@ -179,6 +189,7 @@ export interface JinxClient {
   chat: ChatPort;
   image: ImagePort;
   modelDownloads: ModelDownloadPort;
+  downloads: DownloadsPort;
   diagnostics: DiagnosticsPort;
   backup: BackupPort;
   modelCatalog: ModelCatalogPort;

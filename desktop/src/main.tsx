@@ -10,6 +10,7 @@ import {
   Laptop,
   LoaderCircle,
   LockKeyhole,
+  Pause,
   RefreshCw,
   ShieldCheck,
   Wifi,
@@ -29,6 +30,7 @@ import {
 } from "./catalog";
 import { UpdateSurface } from "./update";
 import { DesktopWorkspaceHost } from "./workspace-host";
+import type { DownloadsActivity } from "@/components/workspaces/DownloadsWorkspace";
 import { createDesktopJinxClient } from "@/lib/jinx-client/desktop";
 import type { JinxClient } from "@/lib/jinx-client/port";
 import type { DesktopHandshake } from "@/lib/jinx-client/types";
@@ -370,11 +372,28 @@ function App() {
   const [acceptingModelKey, setAcceptingModelKey] = useState<string | null>(null);
   const [selectedStarterKey, setSelectedStarterKey] = useState<string | null>(null);
   const [modelDownload, setModelDownload] = useState<CatalogDownloadState | null>(null);
+  const [backendActivity, setBackendActivity] = useState<DownloadsActivity>({ activeJobs: 0, activeTransfers: 0 });
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const handshakeInFlight = useRef(false);
   const mounted = useRef(true);
+
+  const updateBackendActivity = useCallback((activity: DownloadsActivity) => {
+    setBackendActivity(activity);
+  }, []);
+
+  useEffect(() => {
+    const modelTransferActive = modelDownload?.status === "queued" || modelDownload?.status === "running";
+    const request = {
+      activeJobs: backendActivity.activeJobs > 0 || modelTransferActive || manifestStatus?.phase === "downloading",
+      activeTransfers: backendActivity.activeTransfers > 0 || modelTransferActive || manifestStatus?.phase === "downloading",
+    };
+    void invoke("update_set_activity", { request }).catch(() => {
+      // The browser preview has no Tauri bridge. The desktop bridge remains
+      // authoritative when this shell is running inside Tauri.
+    });
+  }, [backendActivity, manifestStatus?.phase, modelDownload?.status]);
 
   const perform = useCallback(async (action: string, task: () => Promise<void>) => {
     setBusyAction(action);
@@ -745,6 +764,13 @@ function App() {
       return;
     }
     await perform(`starter:download:${entry.key}`, async () => {
+      const existing = modelDownload?.key === entry.key && modelDownload.jobId ? modelDownload : null;
+      if (existing && ["error", "cancelled", "interrupted"].includes(existing.status)) {
+        const payload = await catalogFetch<unknown>(`/jobs/${encodeURIComponent(existing.jobId)}/retry?user_id=local`, { method: "POST" });
+        if (!isRecord(payload) || payload.ok !== true) throw new Error("The model download could not be retried.");
+        setModelDownload((current) => current ? { ...current, status: "queued", status_text: "Queued", error: null } : current);
+        return;
+      }
       const payload = await catalogFetch<unknown>("/desktop/model-catalog/download", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -758,14 +784,32 @@ function App() {
       setSelectedStarterKey(entry.key);
       setModelDownload({ key: entry.key, jobId: payload.job_id, status: "queued", progress: null, status_text: null, error: null });
     });
-  }, [perform, preflight]);
+  }, [modelDownload, perform, preflight]);
+
+  const pauseStarterDownload = useCallback(async () => {
+    if (!modelDownload?.jobId) return;
+    await perform("starter:pause", async () => {
+      const payload = await catalogFetch<unknown>(`/jobs/${encodeURIComponent(modelDownload.jobId)}/pause?user_id=local`, { method: "POST" });
+      if (!isRecord(payload) || payload.ok !== true) throw new Error("The model download could not be paused.");
+      setModelDownload((current) => current ? { ...current, status: "paused", status_text: "Paused" } : current);
+    });
+  }, [modelDownload, perform]);
+
+  const resumeStarterDownload = useCallback(async () => {
+    if (!modelDownload?.jobId) return;
+    await perform("starter:resume", async () => {
+      const payload = await catalogFetch<unknown>(`/jobs/${encodeURIComponent(modelDownload.jobId)}/resume?user_id=local`, { method: "POST" });
+      if (!isRecord(payload) || payload.ok !== true) throw new Error("The model download could not be resumed.");
+      setModelDownload((current) => current ? { ...current, status: "queued", status_text: "Queued", error: null } : current);
+    });
+  }, [modelDownload, perform]);
 
   const cancelStarterDownload = useCallback(async () => {
     if (!modelDownload?.jobId) return;
     await perform("starter:cancel", async () => {
-      const payload = await catalogFetch<unknown>(`/desktop/model-catalog/download/${encodeURIComponent(modelDownload.jobId)}/cancel`, { method: "POST" });
+      const payload = await catalogFetch<unknown>(`/jobs/${encodeURIComponent(modelDownload.jobId)}/cancel?user_id=local`, { method: "POST" });
       if (!isRecord(payload) || payload.ok !== true) throw new Error("The model download could not be cancelled.");
-      setModelDownload((current) => current ? { ...current, status: "cancelled", status_text: "Cancellation requested" } : current);
+      setModelDownload((current) => current ? { ...current, status: "cancelled", status_text: "Cancelled" } : current);
     });
   }, [modelDownload, perform]);
 
@@ -990,6 +1034,8 @@ function App() {
           const selected = selectedStarterKey === entry.key;
           const active = modelDownload?.key === entry.key ? modelDownload : null;
           const activeDownload = active && ["queued", "running"].includes(active.status);
+          const pausedDownload = active?.status === "paused";
+          const terminalDownload = active && ["error", "cancelled", "interrupted"].includes(active.status);
           const requiresTerms = entry.action === "review-terms" || (entry.action === "download" && entry.acceptance.required && !entry.acceptance.accepted);
           const sourceUrl = entry.source?.url ?? entry.license?.url ?? entry.rights?.terms_url ?? null;
           const manualSourceUrl = entry.source?.url ?? null;
@@ -1004,8 +1050,8 @@ function App() {
             {devOnly ? <p className="model-policy">Development-only metadata. This entry cannot be downloaded by the desktop onboarding flow.</p> : null}
             {entry.action === "unavailable" ? <p className="model-policy">Unavailable: {entry.blocked_reasons.join(", ") || "the catalog did not authorize acquisition"}.</p> : null}
             {requiresTerms ? <div className="terms-gate"><div><strong>Explicit terms acceptance required</strong><p>Review the declared source and license before Jinx can ask the runtime to download this model.</p><code>Acceptance fingerprint: {entry.acceptance.fingerprint}</code></div><div className="terms-actions">{sourceUrl && isSafeCatalogUrl(sourceUrl) ? <button className="quiet-button" type="button" onClick={() => openStarterSource(entry)}>Open source / terms</button> : <span className="field-help">No safe HTTPS source was supplied.</span>}<label className="acceptance-check"><input type="checkbox" disabled={!sourceUrl || !isSafeCatalogUrl(sourceUrl)} checked={Boolean(acceptanceConfirmed[entry.key])} onChange={(event) => setAcceptanceConfirmed((current) => ({ ...current, [entry.key]: event.target.checked }))} /> <span>I reviewed the source and license for this entry.</span></label><button className="secondary-button" type="button" disabled={isBusy || acceptingModelKey === entry.key || !acceptanceConfirmed[entry.key] || !sourceUrl || !isSafeCatalogUrl(sourceUrl)} onClick={() => void acceptStarterTerms(entry)}>{acceptingModelKey === entry.key ? "Saving…" : "Accept terms"}</button></div></div> : null}
-            <div className="starter-actions">{manualSourceUrl && entry.action === "import-manually" ? <button className="secondary-button" type="button" onClick={() => openStarterSource(entry)} disabled={!isSafeCatalogUrl(manualSourceUrl)}>Open upstream source</button> : null}{entry.action === "unavailable" || devOnly ? <span className="field-help">No install action available.</span> : null}{entry.installed ? <button className="primary-button" type="button" disabled={isBusy || !canUseInstalled} onClick={() => { setSelectedStarterKey(entry.key); if (selected) void recordStarterModel(); }}>{selected ? "Use verified model" : "Select this model first"} <Check size={16} /></button> : null}{!entry.installed && entry.action === "download" ? activeDownload ? <button className="secondary-button" type="button" disabled={isBusy} onClick={() => void cancelStarterDownload()}><X size={16} /> Pause</button> : <button className="primary-button" type="button" disabled={isBusy || !canDownload} onClick={() => void startStarterDownload(entry)}>{active?.status === "cancelled" || active?.status === "interrupted" || active?.status === "error" ? "Resume download" : "Download starter"} <Download size={16} /></button> : null}</div>
-            {active && active.status !== "done" ? <div className="model-download-status" role="status" aria-live="polite"><div className="progress-track"><span style={{ width: `${Math.round(Math.max(0, Math.min(1, active.progress ?? 0)) * 100)}%` }} /></div><small>{active.status_text ?? (active.status === "queued" ? "Queued…" : `${Math.round((active.progress ?? 0) * 100)}% downloaded`)}{active.error ? ` · ${active.error}` : ""}</small></div> : null}
+            <div className="starter-actions">{manualSourceUrl && entry.action === "import-manually" ? <button className="secondary-button" type="button" onClick={() => openStarterSource(entry)} disabled={!isSafeCatalogUrl(manualSourceUrl)}>Open upstream source</button> : null}{entry.action === "unavailable" || devOnly ? <span className="field-help">No install action available.</span> : null}{entry.installed ? <button className="primary-button" type="button" disabled={isBusy || !canUseInstalled} onClick={() => { setSelectedStarterKey(entry.key); if (selected) void recordStarterModel(); }}>{selected ? "Use verified model" : "Select this model first"} <Check size={16} /></button> : null}{!entry.installed && entry.action === "download" ? activeDownload ? <><button className="secondary-button" type="button" disabled={isBusy} onClick={() => void pauseStarterDownload()}><Pause size={16} /> Pause</button><button className="quiet-button" type="button" disabled={isBusy} onClick={() => void cancelStarterDownload()}>Cancel</button></> : pausedDownload ? <><button className="secondary-button" type="button" disabled={isBusy} onClick={() => void resumeStarterDownload()}><RefreshCw size={16} /> Resume</button><button className="quiet-button" type="button" disabled={isBusy} onClick={() => void cancelStarterDownload()}>Cancel</button></> : <button className="primary-button" type="button" disabled={isBusy || !canDownload} onClick={() => void startStarterDownload(entry)}>{terminalDownload ? "Retry download" : "Download starter"} <Download size={16} /></button> : null}</div>
+            {active && active.status !== "done" ? <div className="model-download-status" role="status" aria-live="polite"><div className="progress-track"><span style={{ width: `${Math.round(Math.max(0, Math.min(1, active.progress ?? 0)) * 100)}%` }} /></div><small>{active.status_text ?? (active.status === "queued" ? "Queued…" : active.status === "paused" ? "Paused" : `${Math.round((active.progress ?? 0) * 100)}% downloaded`)}{active.error ? ` · ${active.error}` : ""}</small></div> : null}
           </article>;
         })}</div> : null}
         {catalogVerified && starterEntries.length === 0 ? <Callout tone="neutral" title="No chat model is available in this catalog" detail="The verified catalog contains no chat entry authorized for onboarding. Image/video entries are intentionally not substituted for a first chat." /> : null}
@@ -1058,6 +1104,7 @@ function App() {
         runtimeState={shellState}
         runtimeDetail={shellDetail}
         onRetryRuntime={() => void restartRuntime()}
+        onActivityChange={updateBackendActivity}
       />
     );
   }

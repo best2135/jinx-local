@@ -295,8 +295,48 @@ class ModelCatalogAcceptanceRequest(BaseModel):
 class ModelDownloadStatusResponse(BaseModel):
     status: str
     progress: float | None = None
+    bytes_done: int = 0
+    bytes_total: int | None = None
+    speed_bps: float | None = None
+    eta_seconds: float | None = None
     status_text: str | None = None
     error: str | None = None
+
+
+class DownloadQueueJobResponse(BaseModel):
+    id: str
+    kind: str
+    model: str | None = None
+    display_name: str
+    source: str | None = None
+    license: str | None = None
+    status: Literal["queued", "running", "paused", "done", "error", "cancelled", "interrupted"]
+    progress: float | None = None
+    bytes_done: int = 0
+    bytes_total: int | None = None
+    speed_bps: float | None = None
+    eta_seconds: float | None = None
+    status_text: str | None = None
+    error: str | None = None
+    resumable: bool = False
+    can_pause: bool = False
+    can_resume: bool = False
+    can_cancel: bool = False
+    can_retry: bool = False
+    can_remove: bool = False
+    created_at: str
+    updated_at: str
+
+
+class DownloadQueueResponse(BaseModel):
+    jobs: list[DownloadQueueJobResponse]
+    active_job_count: int = 0
+    active_transfer_count: int = 0
+
+
+class JobActionResponse(BaseModel):
+    ok: bool
+    status: str
 
 
 class ChatModelStatusResponse(BaseModel):
@@ -869,6 +909,10 @@ class SystemHealthResponse(BaseModel):
 @app.on_event("startup")
 async def _startup():
     await asyncio.to_thread(db.init_db)
+    # Only model transfers carry an explicit resumable contract. Generation
+    # and filesystem jobs remain interrupted for an explicit user-directed
+    # retry/repair path after a backend restart.
+    await asyncio.to_thread(job_runner.recover_resumable_jobs)
     if storage.desktop_mode():
         try:
             validation = await asyncio.to_thread(storage.initialize)
@@ -1644,18 +1688,28 @@ def _start_library_move(target_root: str) -> str:
     validation = storage.validate_library_path(target_root)
     if not validation.valid:
         raise storage.StorageError(validation.detail)
-    job_id = db.create_job("local", "library_move")
+    job_id = db.create_job(
+        "local",
+        "library_move",
+        display_name="Jinx Library move",
+        source_label="Jinx Library",
+        resumable=False,
+    )
     db.update_job(
         job_id,
         operation="move_library",
         provider="filesystem",
         params_json=json.dumps({"target_root": target_root}, separators=(",", ":")),
     )
-    job_runner.run_job(
-        job_id,
-        lambda: storage.move_library(target_root, job_id=job_id),
-        label="Jinx Library move",
-    )
+    def work():
+        storage.move_library(target_root, job_id=job_id)
+        # ``storage.move_library`` returns move metadata for its direct
+        # callers, but those keys are not columns in the generic jobs table.
+        # Persist only the queue-safe completion fields so a successful move
+        # is not reported as an error by ``run_job``.
+        return {"progress": 1.0, "status_text": "Completed"}
+
+    job_runner.run_job(job_id, work, label="Jinx Library move")
     return job_id
 
 
@@ -1801,6 +1855,10 @@ async def desktop_model_catalog_download_status(
     return ModelDownloadStatusResponse(
         status=job["status"],
         progress=job.get("progress"),
+        bytes_done=job.get("bytes_done") or 0,
+        bytes_total=job.get("bytes_total"),
+        speed_bps=job.get("speed_bps"),
+        eta_seconds=job.get("eta_seconds"),
         status_text=job.get("status_text"),
         error=job.get("error"),
     )
@@ -2438,7 +2496,14 @@ async def models_download_status(
     if job is None:
         raise HTTPException(status_code=404, detail="unknown job")
     return ModelDownloadStatusResponse(
-        status=job["status"], progress=job.get("progress"), status_text=job.get("status_text"), error=job.get("error")
+        status=job["status"],
+        progress=job.get("progress"),
+        bytes_done=job.get("bytes_done") or 0,
+        bytes_total=job.get("bytes_total"),
+        speed_bps=job.get("speed_bps"),
+        eta_seconds=job.get("eta_seconds"),
+        status_text=job.get("status_text"),
+        error=job.get("error"),
     )
 
 
@@ -3765,6 +3830,130 @@ def _decode_source_image(source_image_base64: str | None) -> bytes | None:
         raise HTTPException(status_code=400, detail="invalid source_image_base64") from None
 
 
+def _queue_job_response(job: dict) -> DownloadQueueJobResponse:
+    """Project an internal job row into the stable user-facing queue shape."""
+    kind = str(job.get("kind") or "job")
+    model = job.get("model")
+    display_name = str(job.get("display_name") or model or kind.replace("_", " ").title())
+    source = job.get("source_label")
+    if not isinstance(source, str) or not source.strip():
+        source = "Jinx Library" if kind == "library_move" else "Local model registry"
+    license_label = job.get("license_label")
+    if not isinstance(license_label, str) or not license_label.strip():
+        license_label = None
+    status = str(job.get("status") or job_states.ERROR)
+    if status not in {"queued", "running", "paused", "done", "error", "cancelled", "interrupted"}:
+        status = job_states.ERROR
+    resumable = bool(job.get("resumable"))
+    active = status in job_states.ACTIVE_STATUSES
+    retryable = resumable and status in {job_states.ERROR, job_states.CANCELLED, job_states.INTERRUPTED}
+    return DownloadQueueJobResponse(
+        id=str(job["id"]),
+        kind=kind,
+        model=str(model) if isinstance(model, str) else None,
+        display_name=display_name,
+        source=source.strip(),
+        license=license_label.strip() if license_label else None,
+        status=status,
+        progress=job.get("progress"),
+        bytes_done=int(job.get("bytes_done") or 0),
+        bytes_total=int(job["bytes_total"]) if isinstance(job.get("bytes_total"), int) else None,
+        speed_bps=float(job["speed_bps"]) if isinstance(job.get("speed_bps"), int | float) else None,
+        eta_seconds=float(job["eta_seconds"]) if isinstance(job.get("eta_seconds"), int | float) else None,
+        status_text=job.get("status_text"),
+        error=job.get("error"),
+        resumable=resumable,
+        can_pause=resumable and active,
+        can_resume=resumable and status in {job_states.PAUSED, job_states.INTERRUPTED},
+        can_cancel=active or status == job_states.PAUSED,
+        can_retry=retryable,
+        can_remove=status in job_states.TERMINAL_STATUSES,
+        created_at=str(job["created_at"]),
+        updated_at=str(job["updated_at"]),
+    )
+
+
+@app.get("/jobs/queue", response_model=DownloadQueueResponse)
+async def download_queue(
+    user_id: str = "local",
+    x_internal_secret: str | None = Header(default=None),
+):
+    """Return the durable transfer queue and updater activity counts."""
+    _require_internal_secret(x_internal_secret)
+    owner = user_id.strip() or "local"
+    jobs, counts = await asyncio.gather(
+        asyncio.to_thread(db.list_queue_jobs, owner),
+        asyncio.to_thread(db.job_activity_counts, owner),
+    )
+    return DownloadQueueResponse(
+        jobs=[_queue_job_response(job) for job in jobs],
+        active_job_count=counts["active_jobs"],
+        active_transfer_count=counts["active_transfers"],
+    )
+
+
+@app.post("/jobs/{job_id}/pause", response_model=JobActionResponse)
+async def pause_job(job_id: str, user_id: str = "local", x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+    job = await asyncio.to_thread(db.get_job, job_id, user_id.strip() or "local")
+    if job is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    if not job.get("resumable"):
+        raise HTTPException(status_code=409, detail="this job cannot be paused")
+    if job.get("status") not in {job_states.QUEUED, job_states.RUNNING, job_states.PAUSED}:
+        raise HTTPException(status_code=409, detail="job cannot be paused in its current state")
+    status = await asyncio.to_thread(db.request_job_pause, job_id, user_id.strip() or "local")
+    return JobActionResponse(ok=status in {job_states.QUEUED, job_states.RUNNING, job_states.PAUSED}, status=status or job_states.ERROR)
+
+
+async def _requeue_transfer(job_id: str, user_id: str, *, retry: bool) -> JobActionResponse:
+    owner = user_id.strip() or "local"
+    job = await asyncio.to_thread(db.get_job, job_id, owner)
+    if job is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    allowed = (
+        {job_states.PAUSED, job_states.INTERRUPTED}
+        if not retry
+        else {job_states.ERROR, job_states.CANCELLED, job_states.INTERRUPTED}
+    )
+    if not job.get("resumable") or job.get("status") not in allowed:
+        action = "retried" if retry else "resumed"
+        raise HTTPException(status_code=409, detail=f"job cannot be {action}")
+    updated = await asyncio.to_thread(db.requeue_job, job_id, owner)
+    if updated is None:
+        raise HTTPException(status_code=409, detail="job could not be requeued")
+    resumed = await asyncio.to_thread(job_runner.resume_transfer, updated)
+    if resumed is None:
+        await asyncio.to_thread(db.mark_job_finished, job_id, job_states.ERROR, error="job cannot be resumed")
+        raise HTTPException(status_code=409, detail="job cannot be resumed")
+    return JobActionResponse(ok=True, status=job_states.QUEUED)
+
+
+@app.post("/jobs/{job_id}/resume", response_model=JobActionResponse)
+async def resume_job(job_id: str, user_id: str = "local", x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+    return await _requeue_transfer(job_id, user_id, retry=False)
+
+
+@app.post("/jobs/{job_id}/retry", response_model=JobActionResponse)
+async def retry_job(job_id: str, user_id: str = "local", x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+    return await _requeue_transfer(job_id, user_id, retry=True)
+
+
+@app.delete("/jobs/{job_id}", response_model=JobActionResponse)
+async def remove_job(job_id: str, user_id: str = "local", x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+    owner = user_id.strip() or "local"
+    job = await asyncio.to_thread(db.get_job, job_id, owner)
+    if job is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    if job.get("status") not in job_states.TERMINAL_STATUSES:
+        raise HTTPException(status_code=409, detail="active jobs cannot be removed")
+    deleted = await asyncio.to_thread(db.delete_job, job_id, owner)
+    return JobActionResponse(ok=deleted, status="removed" if deleted else str(job.get("status")))
+
+
 @app.post("/jobs/{job_id}/cancel", response_model=JobCancelResponse)
 async def cancel_job(job_id: str, user_id: str, x_internal_secret: str | None = Header(default=None)):
     """Kind-agnostic — works for any row in the `jobs` table (video,
@@ -3777,7 +3966,7 @@ async def cancel_job(job_id: str, user_id: str, x_internal_secret: str | None = 
     status = await asyncio.to_thread(db.request_job_cancel, job_id, user_id)
     if status is None:
         raise HTTPException(status_code=404, detail="unknown job")
-    return JobCancelResponse(ok=status in job_states.ACTIVE_STATUSES)
+    return JobCancelResponse(ok=status in job_states.ACTIVE_STATUSES or status == job_states.PAUSED)
 
 
 @app.post("/video", response_model=VideoJobResponse)

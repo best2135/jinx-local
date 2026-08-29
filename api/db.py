@@ -73,11 +73,21 @@ CREATE TABLE IF NOT EXISTS jobs (
   user_id TEXT NOT NULL,
   kind TEXT NOT NULL,
   model TEXT,
+  display_name TEXT,
+  source_label TEXT,
+  license_label TEXT,
+  resumable INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL,
   progress REAL,
+  bytes_done INTEGER NOT NULL DEFAULT 0,
+  bytes_total INTEGER,
+  speed_bps REAL,
+  eta_seconds REAL,
   status_text TEXT,
   error TEXT,
   result_file TEXT,
+  pause_requested INTEGER NOT NULL DEFAULT 0,
+  retry_of TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -402,6 +412,34 @@ def _migration_image_lora_library(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_download_queue(conn: sqlite3.Connection) -> None:
+    """Add durable transfer metadata without changing existing job callers.
+
+    Older databases keep their generation rows and status values intact. The
+    new fields are deliberately additive so the queue can present model and
+    Library transfers while the existing image/video polling contracts remain
+    unchanged.
+    """
+    _add_column_if_missing(conn, "jobs", "display_name", "TEXT")
+    _add_column_if_missing(conn, "jobs", "source_label", "TEXT")
+    _add_column_if_missing(conn, "jobs", "license_label", "TEXT")
+    _add_column_if_missing(conn, "jobs", "resumable", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(conn, "jobs", "bytes_done", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(conn, "jobs", "bytes_total", "INTEGER")
+    _add_column_if_missing(conn, "jobs", "speed_bps", "REAL")
+    _add_column_if_missing(conn, "jobs", "eta_seconds", "REAL")
+    _add_column_if_missing(conn, "jobs", "pause_requested", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(conn, "jobs", "retry_of", "TEXT")
+    # Jobs created by the pre-queue downloader already have enough metadata
+    # to resume from their ``.part`` file. Backfill that capability instead
+    # of making an upgrade strand those rows as read-only history.
+    conn.execute(
+        "UPDATE jobs SET resumable = 1 "
+        "WHERE kind IN (?, ?) AND COALESCE(resumable, 0) = 0",
+        ("model_download", "model_catalog_download"),
+    )
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
@@ -418,6 +456,7 @@ _MIGRATIONS = (
     (13, _migration_visual_reference),
     (14, _migration_chat_generation_controls),
     (15, _migration_image_lora_library),
+    (16, _migration_download_queue),
 )
 
 
@@ -466,20 +505,51 @@ def init_db():
 
 # --- durable background jobs -----------------------------------------------
 
+TRANSFER_JOB_KINDS = frozenset({"model_download", "model_catalog_download", "library_move"})
+RESUMABLE_JOB_KINDS = frozenset({"model_download", "model_catalog_download"})
+
 _JOB_FIELDS = frozenset({
     "status", "progress", "status_text", "error", "result_file", "model",
-    "operation", "provider", "params_json", "started_at", "finished_at",
+    "display_name", "source_label", "license_label", "resumable", "bytes_done",
+    "bytes_total", "speed_bps", "eta_seconds", "operation", "provider",
+    "params_json", "started_at", "finished_at", "pause_requested", "retry_of",
 })
 
 
-def create_job(user_id: str, kind: str, model: str | None = None) -> str:
+def create_job(
+    user_id: str,
+    kind: str,
+    model: str | None = None,
+    *,
+    display_name: str | None = None,
+    source_label: str | None = None,
+    license_label: str | None = None,
+    resumable: bool = False,
+    bytes_total: int | None = None,
+) -> str:
     job_id = uuid.uuid4().hex
     now = _now()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO jobs (id, user_id, kind, model, status, progress, status_text, error, result_file, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)",
-            (job_id, user_id, kind, model, job_states.QUEUED, now, now),
+            "INSERT INTO jobs ("
+            "id, user_id, kind, model, display_name, source_label, license_label, resumable, "
+            "status, progress, bytes_done, bytes_total, speed_bps, eta_seconds, status_text, "
+            "error, result_file, pause_requested, retry_of, created_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL, NULL, NULL, NULL, NULL, 0, NULL, ?, ?)",
+            (
+                job_id,
+                user_id,
+                kind,
+                model,
+                display_name,
+                source_label,
+                license_label,
+                int(resumable),
+                job_states.QUEUED,
+                bytes_total,
+                now,
+                now,
+            ),
         )
     return job_id
 
@@ -507,8 +577,9 @@ def mark_job_running(job_id: str) -> bool:
     now = _now()
     with _connect() as conn:
         cursor = conn.execute(
-            "UPDATE jobs SET status = ?, started_at = ?, updated_at = ? WHERE id = ?",
-            (job_states.RUNNING, now, now, job_id),
+            "UPDATE jobs SET status = ?, started_at = ?, updated_at = ? "
+            "WHERE id = ? AND status = ? AND cancel_requested = 0 AND pause_requested = 0",
+            (job_states.RUNNING, now, now, job_id, job_states.QUEUED),
         )
     return cursor.rowcount > 0
 
@@ -528,8 +599,22 @@ def mark_job_finished(job_id: str, status: str, **fields: object) -> bool:
     values = [fields[field] for field in fields]
     with _connect() as conn:
         cursor = conn.execute(
-            f"UPDATE jobs SET status = ?, finished_at = ?, updated_at = ?{assignments} WHERE id = ?",
+            f"UPDATE jobs SET status = ?, finished_at = ?, updated_at = ?, "
+            f"pause_requested = 0, cancel_requested = 0, eta_seconds = NULL{assignments} WHERE id = ?",
             (status, now, now, *values, job_id),
+        )
+    return cursor.rowcount > 0
+
+
+def mark_job_paused(job_id: str, status_text: str = "Paused") -> bool:
+    """Persist the non-terminal pause state for a resumable transfer."""
+    now = _now()
+    with _connect() as conn:
+        cursor = conn.execute(
+            "UPDATE jobs SET status = ?, status_text = ?, error = NULL, "
+            "pause_requested = 0, cancel_requested = 0, finished_at = NULL, updated_at = ? "
+            "WHERE id = ? AND status IN (?, ?)",
+            (job_states.PAUSED, status_text, now, job_id, job_states.QUEUED, job_states.RUNNING),
         )
     return cursor.rowcount > 0
 
@@ -540,6 +625,13 @@ def job_cancel_requested(job_id: str) -> bool:
     with _connect() as conn:
         row = conn.execute("SELECT cancel_requested FROM jobs WHERE id = ?", (job_id,)).fetchone()
     return bool(row and row["cancel_requested"])
+
+
+def job_pause_requested(job_id: str) -> bool:
+    """Cheap poll target for a running resumable transfer."""
+    with _connect() as conn:
+        row = conn.execute("SELECT pause_requested FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    return bool(row and row["pause_requested"])
 
 
 def request_job_cancel(job_id: str, user_id: str | None = None) -> str | None:
@@ -563,7 +655,80 @@ def request_job_cancel(job_id: str, user_id: str | None = None) -> str | None:
                 "UPDATE jobs SET cancel_requested = 1, updated_at = ? WHERE id = ?",
                 (_now(), job_id),
             )
+        elif row["status"] == job_states.PAUSED:
+            conn.execute(
+                "UPDATE jobs SET status = ?, error = NULL, finished_at = ?, "
+                "pause_requested = 0, cancel_requested = 0, updated_at = ? WHERE id = ?",
+                (job_states.CANCELLED, _now(), _now(), job_id),
+            )
     return row["status"]
+
+
+def request_job_pause(job_id: str, user_id: str | None = None) -> str | None:
+    """Request a cooperative pause and return the observed job status.
+
+    Queued jobs can transition immediately. Running jobs retain their worker
+    until the next bounded transfer chunk, at which point ``run_job`` records
+    ``paused`` and leaves the partial file available for resume.
+    """
+    with _connect() as conn:
+        if user_id is None:
+            row = conn.execute("SELECT status, resumable FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT status, resumable FROM jobs WHERE id = ? AND user_id = ?",
+                (job_id, user_id),
+            ).fetchone()
+        if row is None:
+            return None
+        if row["resumable"] and row["status"] == job_states.QUEUED:
+            conn.execute(
+                "UPDATE jobs SET status = ?, status_text = ?, pause_requested = 0, "
+                "cancel_requested = 0, updated_at = ? WHERE id = ? AND status = ?",
+                (job_states.PAUSED, "Paused", _now(), job_id, job_states.QUEUED),
+            )
+        elif row["resumable"] and row["status"] == job_states.RUNNING:
+            conn.execute(
+                "UPDATE jobs SET pause_requested = 1, updated_at = ? WHERE id = ? AND status = ?",
+                (_now(), job_id, job_states.RUNNING),
+            )
+        current = conn.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    return current["status"] if current else row["status"]
+
+
+def requeue_job(job_id: str, user_id: str | None = None) -> dict | None:
+    """Requeue a resumable transfer after pause, interruption, or failure."""
+    with _connect() as conn:
+        where = "id = ?"
+        values: list[object] = [job_id]
+        if user_id is not None:
+            where += " AND user_id = ?"
+            values.append(user_id)
+        row = conn.execute(f"SELECT * FROM jobs WHERE {where}", values).fetchone()
+        if row is None or not row["resumable"] or row["status"] not in job_states.RESUMABLE_STATUSES:
+            return None
+        conn.execute(
+            "UPDATE jobs SET status = ?, error = NULL, status_text = ?, finished_at = NULL, "
+            "cancel_requested = 0, pause_requested = 0, updated_at = ? WHERE id = ?",
+            (job_states.QUEUED, "Queued", _now(), job_id),
+        )
+        updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    return dict(updated) if updated else None
+
+
+def delete_job(job_id: str, user_id: str | None = None) -> bool:
+    """Remove queue metadata only after a job is no longer active.
+
+    This never deletes model files, generated artifacts, or Library content.
+    """
+    with _connect() as conn:
+        where = "id = ? AND status IN (?, ?, ?, ?)"
+        values: list[object] = [job_id, *job_states.TERMINAL_STATUSES]
+        if user_id is not None:
+            where += " AND user_id = ?"
+            values.append(user_id)
+        cursor = conn.execute(f"DELETE FROM jobs WHERE {where}", values)
+    return cursor.rowcount > 0
 
 
 def get_job(job_id: str, user_id: str | None = None) -> dict | None:
@@ -576,6 +741,74 @@ def get_job(job_id: str, user_id: str | None = None) -> dict | None:
                 (job_id, user_id),
             ).fetchone()
     return dict(row) if row else None
+
+
+def list_jobs(
+    user_id: str | None = None,
+    *,
+    kinds: frozenset[str] | set[str] | tuple[str, ...] | None = None,
+    statuses: frozenset[str] | set[str] | tuple[str, ...] | None = None,
+    resumable: bool | None = None,
+    limit: int = 100,
+) -> list[dict]:
+    """List owner-scoped jobs with active work ordered ahead of history."""
+    clauses: list[str] = []
+    values: list[object] = []
+    if user_id is not None:
+        clauses.append("user_id = ?")
+        values.append(user_id)
+    if kinds:
+        ordered = tuple(sorted(kinds))
+        clauses.append(f"kind IN ({','.join('?' for _ in ordered)})")
+        values.extend(ordered)
+    if statuses:
+        ordered = tuple(sorted(statuses))
+        clauses.append(f"status IN ({','.join('?' for _ in ordered)})")
+        values.extend(ordered)
+    if resumable is not None:
+        clauses.append("resumable = ?")
+        values.append(int(resumable))
+    bounded_limit = max(1, min(int(limit), 500))
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM jobs "
+            f"{where} ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 "
+            "WHEN 'paused' THEN 2 WHEN 'error' THEN 3 WHEN 'interrupted' THEN 4 "
+            "WHEN 'cancelled' THEN 5 WHEN 'done' THEN 6 ELSE 7 END, updated_at DESC LIMIT ?",
+            (*values, bounded_limit),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_queue_jobs(user_id: str = "local", limit: int = 100) -> list[dict]:
+    return list_jobs(user_id.strip() or "local", kinds=TRANSFER_JOB_KINDS, limit=limit)
+
+
+def job_activity_counts(user_id: str = "local") -> dict[str, int]:
+    """Count active durable work for updater gating and the queue summary."""
+    owner = user_id.strip() or "local"
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT "
+            "SUM(CASE WHEN status IN (?, ?) THEN 1 ELSE 0 END) AS active_jobs, "
+            "SUM(CASE WHEN kind IN (?, ?, ?) AND status IN (?, ?) THEN 1 ELSE 0 END) AS active_transfers "
+            "FROM jobs WHERE user_id = ?",
+            (
+                job_states.QUEUED,
+                job_states.RUNNING,
+                "model_download",
+                "model_catalog_download",
+                "library_move",
+                job_states.QUEUED,
+                job_states.RUNNING,
+                owner,
+            ),
+        ).fetchone()
+    return {
+        "active_jobs": int(row["active_jobs"] or 0) if row else 0,
+        "active_transfers": int(row["active_transfers"] or 0) if row else 0,
+    }
 
 
 # --- settings ----------------------------------------------------------------
