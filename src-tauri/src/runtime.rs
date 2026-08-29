@@ -25,6 +25,7 @@ use crate::{
         AuditStatus, CapabilityInputs, ComponentName, ComponentSupervisor, StagedComfyUi,
         ProcessTree, StagedOllama, StagedRuntime,
     },
+    credentials::{configured_hugging_face_reference, credential_read, CredentialSecret},
     manifest_download::VerifiedRuntimePaths,
 };
 
@@ -173,6 +174,10 @@ impl Default for RuntimeSnapshot {
 struct RuntimeInner {
     snapshot: Mutex<RuntimeSnapshot>,
     child: Mutex<Option<ManagedRuntimeChild>>,
+    /// Native-only copy of the currently injected Hugging Face secret.  It is
+    /// used solely to redact child output and is cleared with a zeroizing
+    /// `Drop`; it is never part of `RuntimeStatus` or any serialized DTO.
+    credential_secret: Mutex<Option<CredentialSecret>>,
     launch: Mutex<Option<RuntimeLaunch>>,
     lifecycle: Mutex<()>,
     generation: AtomicU64,
@@ -199,6 +204,7 @@ impl Default for RuntimeSupervisor {
             inner: Arc::new(RuntimeInner {
                 snapshot: Mutex::new(RuntimeSnapshot::default()),
                 child: Mutex::new(None),
+                credential_secret: Mutex::new(None),
                 launch: Mutex::new(None),
                 lifecycle: Mutex::new(()),
                 generation: AtomicU64::new(0),
@@ -326,12 +332,14 @@ impl RuntimeSupervisor {
         self.inner.started.store(false, Ordering::Release);
         self.kill_child(None);
         *lock(&self.inner.launch) = None;
-
-        let mut snapshot = lock(&self.inner.snapshot);
-        snapshot.phase = RuntimePhase::Stopped;
-        snapshot.port = None;
-        snapshot.access_token = None;
-        snapshot.error = None;
+        {
+            let mut snapshot = lock(&self.inner.snapshot);
+            snapshot.phase = RuntimePhase::Stopped;
+            snapshot.port = None;
+            snapshot.access_token = None;
+            snapshot.error = None;
+        }
+        self.replace_credential_secret(None);
     }
 
     fn run_generation(&self, app: DesktopAppHandle, generation: u64, attempt: u8) {
@@ -371,6 +379,12 @@ impl RuntimeSupervisor {
             .ok_or_else(|| "verified managed runtime launch is unavailable".to_owned())?;
         launch.backend.verify_current()?;
         let spec = &launch.backend;
+        // Read the opaque reference on every generation.  Missing, deleted,
+        // unsupported, or malformed credentials fail closed: FastAPI simply
+        // starts without the optional gated-download environment variable.
+        let hf_secret = credential_read(&configured_hugging_face_reference())
+            .ok()
+            .filter(|secret| secret.as_env_value().is_some());
         let ollama_url = launch
             .components
             .endpoint(ComponentName::Ollama)
@@ -399,6 +413,9 @@ impl RuntimeSupervisor {
             &comfyui_url,
         ) {
             command.env(key, value);
+        }
+        if let Some(secret) = hf_secret.as_ref().and_then(CredentialSecret::as_env_value) {
+            command.env("JINX_DESKTOP_HF_TOKEN", secret);
         }
         if let Some(path) = native_dll_search_path(
             &spec.root,
@@ -438,6 +455,7 @@ impl RuntimeSupervisor {
             snapshot.access_token = Some(token);
             snapshot.error = None;
         }
+        self.replace_credential_secret(hf_secret);
         self.append_log(generation, format!("starting managed FastAPI on loopback port {port}"));
         self.emit_status(app);
 
@@ -573,22 +591,37 @@ impl RuntimeSupervisor {
     }
 
     fn set_error(&self, attempt: u8, error: String) {
-        let mut snapshot = lock(&self.inner.snapshot);
-        snapshot.phase = RuntimePhase::Error;
-        snapshot.port = None;
-        snapshot.access_token = None;
-        snapshot.restart_attempts = attempt;
-        snapshot.error = Some(error);
+        let error = {
+            let credential = lock(&self.inner.credential_secret);
+            match credential.as_ref().and_then(CredentialSecret::as_env_value) {
+                Some(secret) => error.replace(secret, "[redacted]"),
+                None => error,
+            }
+        };
+        {
+            let mut snapshot = lock(&self.inner.snapshot);
+            snapshot.phase = RuntimePhase::Error;
+            snapshot.port = None;
+            snapshot.access_token = None;
+            snapshot.restart_attempts = attempt;
+            snapshot.error = Some(error);
+        }
+        self.replace_credential_secret(None);
     }
 
     fn append_log(&self, generation: u64, line: String) {
         if !self.is_active(generation) {
             return;
         }
+        // Keep the native credential lock first, then the status lock. Shutdown
+        // invalidates the generation before clearing either value, so a late
+        // reader cannot append an unredacted line after the endpoint is gone.
+        let credential = lock(&self.inner.credential_secret);
+        let line = match credential.as_ref().and_then(CredentialSecret::as_env_value) {
+            Some(secret) => line.replace(secret, "[redacted]"),
+            None => line,
+        };
         let mut snapshot = lock(&self.inner.snapshot);
-        // Re-check while holding the snapshot lock. Shutdown clears the token
-        // under this same lock, so a late reader cannot append an unredacted
-        // line after the endpoint has been invalidated.
         if !self.is_active(generation) {
             return;
         }
@@ -605,6 +638,10 @@ impl RuntimeSupervisor {
 
     fn emit_status(&self, app: &DesktopAppHandle) {
         let _ = app.emit("runtime-status", self.status());
+    }
+
+    fn replace_credential_secret(&self, secret: Option<CredentialSecret>) {
+        *lock(&self.inner.credential_secret) = secret;
     }
 }
 

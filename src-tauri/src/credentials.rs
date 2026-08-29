@@ -20,6 +20,10 @@ use serde::{de::Visitor, Deserialize, Serialize};
 
 const TARGET_NAMESPACE: &str = "Jinx\\Credentials\\v1\\";
 const TARGET_FILTER: &str = "Jinx\\Credentials\\v1\\*";
+/// The first desktop release has one well-known opaque reference for the
+/// Hugging Face token.  The reference is safe to keep in authored settings;
+/// only its value lives in the OS credential store.
+pub(crate) const DEFAULT_HUGGING_FACE_CREDENTIAL_ID: &str = "default";
 const MAX_REFERENCE_ID_BYTES: usize = 128;
 /// WinCred documents `CRED_MAX_CREDENTIAL_BLOB_SIZE` as 2560 bytes.
 pub(crate) const MAX_SECRET_BYTES: usize = 2_560;
@@ -154,6 +158,16 @@ impl CredentialSecret {
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.0
+    }
+
+    /// Return a value safe to pass as a process environment variable.
+    ///
+    /// Hugging Face tokens are textual.  Refusing invalid UTF-8 or an
+    /// embedded NUL makes the process boundary fail closed without ever
+    /// formatting the secret into an error message.
+    pub(crate) fn as_env_value(&self) -> Option<&str> {
+        let value = std::str::from_utf8(&self.0).ok()?;
+        (!value.is_empty() && !value.contains('\0')).then_some(value)
     }
 }
 
@@ -390,6 +404,16 @@ pub(crate) fn credential_read(
     reference: &CredentialReference,
 ) -> Result<CredentialSecret, CredentialError> {
     CredentialStore::default().read(reference)
+}
+
+/// Return the opaque reference used by the managed model catalog for its
+/// optional Hugging Face credential.  Keeping this in the native module makes
+/// it impossible for a webview to turn the reference into a secret read.
+pub(crate) fn configured_hugging_face_reference() -> CredentialReference {
+    CredentialReference::new(
+        CredentialKind::HuggingFace,
+        DEFAULT_HUGGING_FACE_CREDENTIAL_ID,
+    )
 }
 
 fn validate_reference(reference: &CredentialReference) -> Result<(), CredentialError> {
@@ -970,6 +994,20 @@ mod tests {
         assert!(!serde_json::to_string(&metadata)
             .expect("metadata JSON")
             .contains("another-secret"));
+    }
+
+    #[test]
+    fn configured_hugging_face_reference_is_opaque_and_env_values_are_textual() {
+        let reference = configured_hugging_face_reference();
+        assert_eq!(reference.kind, CredentialKind::HuggingFace);
+        assert_eq!(reference.id, DEFAULT_HUGGING_FACE_CREDENTIAL_ID);
+
+        let secret = CredentialSecret::new(b"hf-example".to_vec());
+        assert_eq!(secret.as_env_value(), Some("hf-example"));
+        let empty = CredentialSecret::new(Vec::new());
+        assert_eq!(empty.as_env_value(), None);
+        let binary = CredentialSecret::new(vec![0xff, 0x00]);
+        assert_eq!(binary.as_env_value(), None);
     }
 
     #[cfg(not(windows))]

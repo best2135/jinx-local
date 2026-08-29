@@ -30,7 +30,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use url::Url;
 use zip::ZipArchive;
 
-use super::{
+use crate::manifest::{
     current_compatibility_target, verify_artifact_bytes, verify_envelope, Artifact, Manifest,
     ManifestError, VerifiedEnvelope,
 };
@@ -40,7 +40,6 @@ const MAX_ATTEMPTS: u8 = 3;
 const RETRY_BACKOFF: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ENVELOPE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
@@ -538,7 +537,6 @@ impl ManifestManager {
         let client = Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
-            .read_timeout(READ_TIMEOUT)
             .redirect(Policy::custom(|attempt| {
                 if attempt.previous().len() >= 3 {
                     attempt.stop()
@@ -945,16 +943,14 @@ fn extract_component(
         files,
     };
     let marker_bytes = serde_json::to_vec(&marker)
-        .map_err(|_| ManifestError::new("could not serialize runtime extraction marker"))?;
+        .map_err(|_| "could not serialize runtime extraction marker".to_owned())?;
     if marker_bytes.len() as u64 > MAX_EXTRACTION_MARKER_BYTES {
-        return Err(ManifestError::new("runtime extraction marker is too large"));
+        return Err("runtime extraction marker is too large".to_owned());
     }
     atomic_replace(&temporary.join(".jinx-extracted.json"), &marker_bytes)
         .map_err(string_error)?;
     if path_exists(&destination).map_err(string_error)? {
-        return Err(ManifestError::new(
-            "runtime extraction destination appeared during staging",
-        ));
+        return Err("runtime extraction destination appeared during staging".to_owned());
     }
     rename_atomically(&temporary, &destination, "runtime extraction").map_err(string_error)?;
     Ok(destination)
@@ -1530,7 +1526,7 @@ fn prepare_state(
                     left.id == right.id
                         && left.component == right.component
                         && left.download_name == right.download_name
-                        && left.total_bytes == right.total_bytes
+                        && left.total_bytes == right.size_bytes
                 })
     });
     let mut artifacts = Vec::with_capacity(manifest.artifacts.len());

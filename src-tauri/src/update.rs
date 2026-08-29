@@ -1857,7 +1857,7 @@ impl UpdateManager {
             if self.cancelled(generation) {
                 return Err(UpdateError::new("update staging cancelled"));
             }
-            let staged = download_artifact(&directory, &spec, &self.inner.cancel, generation)?;
+            let staged = download_artifact(&directory, &spec, &self.inner.cancel)?;
             state.staged_artifacts.retain(|artifact| artifact.kind != spec.kind);
             state.staged_artifacts.push(staged);
             state.downloaded_bytes = state
@@ -2119,7 +2119,6 @@ fn download_artifact(
     directory: &Path,
     spec: &ArtifactSpec,
     cancel: &AtomicBool,
-    generation: u64,
 ) -> Result<StagedArtifact, UpdateError> {
     expect_filename(&spec.filename, "update artifact filename")?;
     let final_path = directory.join(&spec.filename);

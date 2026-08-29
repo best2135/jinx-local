@@ -694,12 +694,19 @@ fn detect_nvidia_driver() -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    let version = String::from_utf8_lossy(&output.stdout)
+    let output_text = String::from_utf8_lossy(&output.stdout);
+    let version = output_text
         .lines()
         .next()
         .map(str::trim)
         .filter(|version| !version.is_empty())?;
     Some(version.to_owned())
+}
+
+fn lock<'a, T>(mutex: &'a Mutex<T>) -> MutexGuard<'a, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(windows)]
