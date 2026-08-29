@@ -1,16 +1,22 @@
 "use client";
 
-import { Activity, Bot, Cpu, Globe2, KeyRound, Loader2, Plus, Search, SlidersHorizontal, Smartphone, Trash2 } from "lucide-react";
+import { Bot, Cpu, Database, Globe2, Info, KeyRound, Loader2, Palette, Plus, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Smartphone, Trash2 } from "lucide-react";
 import QRCode from "qrcode";
 import { useEffect, useMemo, useState } from "react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useJinxClient } from "@/components/JinxClientProvider";
 import { InstalledModelPicker } from "@/components/InstalledModelPicker";
-import { SettingsSystemPanel } from "@/components/SettingsSystemPanel";
 import { ModelLibrary } from "@/components/settings/ModelLibrary";
 import { CharacterSettings } from "./CharacterSettings";
 import { LoraLibrarySettings } from "./LoraLibrarySettings";
+import { SettingsPreferences } from "./SettingsPreferences";
+import {
+  normalizeSettingsSection,
+  SETTINGS_SECTIONS,
+  type CanonicalSettingsSection,
+  type SettingsSection,
+} from "./settings-sections";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -435,29 +441,20 @@ function PairedDevicesSection() {
   );
 }
 
-export type SettingsSection = "general" | "characters" | "internet" | "models" | "devices" | "system";
-type SettingsSectionGroup = "preferences" | "workspace";
+export type { SettingsSection } from "./settings-sections";
 
-const SETTINGS_SECTIONS: Array<{
-  id: SettingsSection;
-  label: string;
-  description: string;
-  group: SettingsSectionGroup;
-  Icon: typeof SlidersHorizontal;
-}> = [
-  { id: "general", label: "General", description: "Assistant identity and behavior", group: "preferences", Icon: SlidersHorizontal },
-  { id: "internet", label: "Privacy & tools", description: "Network permissions and MCP", group: "preferences", Icon: Globe2 },
-  { id: "models", label: "Model Library", description: "Install and choose local models", group: "workspace", Icon: Cpu },
-  { id: "characters", label: "Character Library", description: "Agents, memory, and lore", group: "workspace", Icon: Bot },
-  { id: "devices", label: "Connections", description: "Pairing and access", group: "workspace", Icon: Smartphone },
-  { id: "system", label: "Diagnostics", description: "Services and GPU", group: "workspace", Icon: Activity },
-];
-
-function normalizeSettingsSection(value: string | null): SettingsSection | null {
-  if (value === "assistant" || value === "general") return "general";
-  if (value === "characters" || value === "internet" || value === "models" || value === "devices" || value === "system") return value;
-  return null;
-}
+const SETTINGS_ICONS: Record<CanonicalSettingsSection, typeof SlidersHorizontal> = {
+  general: SlidersHorizontal,
+  appearance: Palette,
+  privacy: Globe2,
+  data: Database,
+  updates: RefreshCw,
+  about: Info,
+  models: Cpu,
+  characters: Bot,
+  devices: Smartphone,
+  diagnostics: ShieldCheck,
+};
 
 export interface SettingsClientProps {
   initialName: string;
@@ -485,6 +482,8 @@ export interface SettingsClientProps {
   onNavigate?: (path: string) => void;
   /** Optional section selected by a desktop navigation item. */
   initialSection?: SettingsSection;
+  /** Render as a normal workspace surface inside the desktop shell. */
+  embedded?: boolean;
 }
 
 function defaultSettingsNavigate(path: string) {
@@ -523,6 +522,7 @@ export function SettingsClient({
   charactersAvailable,
   onNavigate = defaultSettingsNavigate,
   initialSection,
+  embedded = false,
 }: SettingsClientProps) {
   const client = useJinxClient();
   const settingsWritable = settingsAvailable && client.settings.capabilities.credentialStore !== "unavailable";
@@ -568,7 +568,9 @@ export function SettingsClient({
   );
 
   const [urlState, setUrlState] = useState(readSettingsUrl);
-  const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection ?? "general");
+  const [activeSection, setActiveSection] = useState<CanonicalSettingsSection>(
+    normalizeSettingsSection(initialSection) ?? "general",
+  );
   const { downloadKind, downloadKey } = urlState;
 
   const [settingsSearch, setSettingsSearch] = useState("");
@@ -583,7 +585,7 @@ export function SettingsClient({
         ? "models"
         : normalizedQuery
           ? normalizedQuery
-          : initialSection ?? "general";
+          : normalizeSettingsSection(initialSection) ?? "general";
       setActiveSection(nextSection);
     }
 
@@ -654,7 +656,11 @@ export function SettingsClient({
     }
   }
 
-  function selectSection(section: SettingsSection) {
+  function selectSection(section: CanonicalSettingsSection) {
+    if (section === "diagnostics") {
+      onNavigate("/diagnostics");
+      return;
+    }
     setActiveSection(section);
     const url = new URL(window.location.href);
     url.searchParams.set("section", section);
@@ -677,23 +683,8 @@ export function SettingsClient({
   const activeSectionDetails =
     visibleSections.find((section) => section.id === effectiveActiveSection) ?? SETTINGS_SECTIONS[0];
 
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onNavigate("/chat");
-      }}
-    >
-      <DialogContent
-        overlayClassName="bg-black/75 supports-backdrop-filter:backdrop-blur-[2px]"
-        className="flex h-[min(900px,calc(100dvh-2rem))] max-h-[calc(100dvh-2rem)] w-[min(1500px,calc(100vw-2rem))] max-w-none flex-col overflow-hidden rounded-2xl border bg-background p-0 shadow-2xl sm:max-w-[1500px] sm:flex-row"
-      >
-        <DialogTitle className="sr-only">Settings</DialogTitle>
-        <DialogDescription className="sr-only">
-          Configure Jinx behavior, character agents, local models, paired devices, and system status.
-        </DialogDescription>
-
-        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+  const settingsContent = (
+    <div className="flex h-full min-h-0 flex-1 flex-col sm:flex-row">
           <aside className="min-h-0 max-h-[15rem] shrink-0 border-b bg-muted/20 sm:h-full sm:max-h-none sm:w-[240px] sm:border-b-0 sm:border-r">
             <div className="flex h-full flex-col p-4 sm:p-6">
               <div className="mb-5">
@@ -713,17 +704,18 @@ export function SettingsClient({
               </div>
 
               <nav aria-label="Settings sections" className="app-horizontal-scroll mt-5 flex gap-4 overflow-x-auto pb-1 sm:flex-col sm:overflow-visible sm:pb-0">
-                {(["preferences", "workspace"] as const).map((group) => {
+                {(["preferences", "libraries", "system"] as const).map((group) => {
                   const groupSections = visibleSections.filter((section) => section.group === group);
                   if (groupSections.length === 0) return null;
                   return (
                     <div key={group} className="flex shrink-0 flex-col gap-1 sm:gap-1.5">
                       <p className="hidden px-3 pb-1 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground sm:block">
-                        {group === "preferences" ? "Preferences" : "Workspace"}
+                        {group === "preferences" ? "Preferences" : group === "libraries" ? "Libraries" : "System"}
                       </p>
                       <div className="flex gap-1 sm:flex-col">
-                        {groupSections.map(({ id, label, Icon }) => {
+                        {groupSections.map(({ id, label }) => {
                           const active = effectiveActiveSection === id;
+                          const Icon = SETTINGS_ICONS[id];
                           return (
                             <Button
                               key={id}
@@ -779,52 +771,131 @@ export function SettingsClient({
               </div>
             )}
         {effectiveActiveSection === "general" && (
-          <section id="general" aria-labelledby="general-content-heading">
-            <h3 id="general-content-heading" className="mb-3 text-lg font-semibold tracking-[-0.02em]">Behavior</h3>
-            <fieldset disabled={!settingsWritable} className="disabled:opacity-60">
-              <div className="divide-y rounded-xl border">
-                <div className="grid gap-4 px-5 py-6 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] sm:items-start">
-                  <div>
-                    <Label htmlFor="system-prompt" className="text-sm font-semibold">System prompt</Label>
-                    <p id="system-prompt-help" className="mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">
-                      Instructions that shape every new conversation. Leave it blank to use the model&rsquo;s natural behavior.
-                    </p>
-                  </div>
-                  <Textarea
-                    id="system-prompt"
-                    name="system_prompt"
-                    value={systemPrompt}
-                    onChange={(event) => {
-                      setSystemPrompt(event.target.value);
-                      setSaved(false);
-                    }}
-                    rows={9}
-                    autoComplete="off"
-                    spellCheck={false}
-                    aria-describedby="system-prompt-help"
-                    className="min-h-40 font-mono text-sm"
-                  />
+          <section id="general" aria-labelledby="general-content-heading" className="space-y-8">
+            <div>
+              <h3 id="general-content-heading" className="text-lg font-semibold tracking-[-0.02em]">Assistant identity</h3>
+              <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+                Give the local assistant a name and a short description. These values are used throughout the workspace.
+              </p>
+            </div>
+            <fieldset disabled={!settingsWritable} className="divide-y rounded-xl border disabled:opacity-60">
+              <div className="grid gap-4 px-5 py-5 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] sm:items-start">
+                <div>
+                  <Label htmlFor="assistant-name" className="text-sm font-semibold">Assistant name</Label>
+                  <p id="assistant-name-help" className="mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">
+                    The name shown in chat, navigation, and generated replies.
+                  </p>
                 </div>
-
-                <div className="flex flex-col gap-3 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <h4 className="text-sm font-semibold">Prompt status</h4>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      This setting is optional. A blank prompt keeps the selected model&rsquo;s default behavior.
-                    </p>
-                  </div>
-                  <Badge variant="secondary" className="w-fit font-mono text-xs">
-                    {systemPrompt.trim() ? "configured" : "using model default"}
-                  </Badge>
+                <Input
+                  id="assistant-name"
+                  name="assistant_name"
+                  value={name}
+                  onChange={(event) => {
+                    setName(event.target.value);
+                    setSaved(false);
+                  }}
+                  autoComplete="off"
+                  aria-describedby="assistant-name-help"
+                />
+              </div>
+              <div className="grid gap-4 px-5 py-5 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] sm:items-start">
+                <div>
+                  <Label htmlFor="assistant-tagline" className="text-sm font-semibold">Tagline</Label>
+                  <p id="assistant-tagline-help" className="mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">
+                    A quiet one-line description for the assistant identity.
+                  </p>
                 </div>
+                <Input
+                  id="assistant-tagline"
+                  name="assistant_tagline"
+                  value={tagline}
+                  onChange={(event) => {
+                    setTagline(event.target.value);
+                    setSaved(false);
+                  }}
+                  autoComplete="off"
+                  aria-describedby="assistant-tagline-help"
+                />
+              </div>
+              <div className="flex flex-col gap-3 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h4 className="text-sm font-semibold">Default workspace</h4>
+                  <p className="mt-1 max-w-xl text-sm leading-relaxed text-muted-foreground">
+                    Jinx opens in Chat so you can reach a local conversation immediately.
+                  </p>
+                </div>
+                <Badge variant="secondary" className="w-fit shrink-0 font-mono text-xs">Chat</Badge>
+              </div>
+              <div className="flex flex-col gap-3 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h4 className="text-sm font-semibold">Startup behavior</h4>
+                  <p className="mt-1 max-w-xl text-sm leading-relaxed text-muted-foreground">
+                    {embedded
+                      ? "The desktop app starts and manages local services when they are needed."
+                      : "This self-hosted installation uses the local services you configure and start."}
+                  </p>
+                </div>
+                <Badge variant="secondary" className="w-fit shrink-0 font-mono text-xs">
+                  {embedded ? "managed desktop" : "self-hosted"}
+                </Badge>
               </div>
             </fieldset>
+
+            <div>
+              <h3 className="mb-3 text-lg font-semibold tracking-[-0.02em]">Behavior</h3>
+              <fieldset disabled={!settingsWritable} className="disabled:opacity-60">
+                <div className="divide-y rounded-xl border">
+                  <div className="grid gap-4 px-5 py-6 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] sm:items-start">
+                    <div>
+                      <Label htmlFor="system-prompt" className="text-sm font-semibold">System prompt</Label>
+                      <p id="system-prompt-help" className="mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">
+                        Instructions that shape every new conversation. Leave it blank to use the model&rsquo;s natural behavior.
+                      </p>
+                    </div>
+                    <Textarea
+                      id="system-prompt"
+                      name="system_prompt"
+                      value={systemPrompt}
+                      onChange={(event) => {
+                        setSystemPrompt(event.target.value);
+                        setSaved(false);
+                      }}
+                      rows={9}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-describedby="system-prompt-help"
+                      className="min-h-40 font-mono text-sm"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-3 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <h4 className="text-sm font-semibold">Prompt status</h4>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        This setting is optional. A blank prompt keeps the selected model&rsquo;s default behavior.
+                      </p>
+                    </div>
+                    <Badge variant="secondary" className="w-fit font-mono text-xs">
+                      {systemPrompt.trim() ? "configured" : "using model default"}
+                    </Badge>
+                  </div>
+                </div>
+              </fieldset>
+            </div>
           </section>
         )}
 
-        {effectiveActiveSection === "internet" && (
-          <section id="internet" aria-labelledby="internet-content-heading">
-            <h3 id="internet-content-heading" className="mb-3 text-lg font-semibold tracking-[-0.02em]">Connection</h3>
+        {(effectiveActiveSection === "appearance" || effectiveActiveSection === "data" || effectiveActiveSection === "updates" || effectiveActiveSection === "about") && (
+          <SettingsPreferences
+            section={effectiveActiveSection}
+            isDesktop={embedded}
+            onNavigate={onNavigate}
+          />
+        )}
+
+        {effectiveActiveSection === "privacy" && (
+          <section id="privacy" aria-labelledby="privacy-content-heading">
+            <h3 id="privacy-content-heading" className="mb-3 text-lg font-semibold tracking-[-0.02em]">Network permissions</h3>
             <fieldset disabled={!settingsWritable} className="space-y-8 disabled:opacity-60">
               <div className="divide-y rounded-xl border">
                 <div className="flex flex-col gap-4 px-5 py-6 sm:flex-row sm:items-center sm:justify-between">
@@ -1060,22 +1131,52 @@ export function SettingsClient({
             </section>
           )}
 
-          {effectiveActiveSection === "system" && (
-            <section aria-labelledby="system-heading">
-              <h3 id="system-heading" className="sr-only">Local system status</h3>
-              <SettingsSystemPanel
-                installedChatModels={installedChatModels.length}
-                imageModelCount={imageModels.length}
-                installedImageModels={imageModels.filter((model) => model.installed).length}
-                videoModelCount={videoModels.length}
-                installedVideoModels={videoModels.filter((model) => model.installed).length}
-                onNavigate={onNavigate}
-              />
+          {effectiveActiveSection === "diagnostics" && (
+            <section aria-labelledby="diagnostics-heading" className="space-y-6">
+              <div>
+                <h3 id="diagnostics-heading" className="text-lg font-semibold tracking-[-0.02em]">Runtime health and repair</h3>
+                <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+                  Diagnostics is a separate workspace so repairs, logs, and support bundles do not compete with durable preferences.
+                </p>
+              </div>
+              <div className="flex flex-col gap-4 rounded-xl border px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3">
+                  <ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
+                    Open Diagnostics to inspect local services, GPU support, downloads, and repair actions.
+                  </p>
+                </div>
+                <Button type="button" variant="outline" onClick={() => onNavigate("/diagnostics")} className="shrink-0">
+                  Open Diagnostics <RefreshCw aria-hidden="true" />
+                </Button>
+              </div>
             </section>
           )}
               </div>
           </section>
         </div>
+    );
+
+  if (embedded) {
+    return <div className="flex min-h-full w-full flex-col bg-background">{settingsContent}</div>;
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onNavigate("/chat");
+      }}
+    >
+      <DialogContent
+        overlayClassName="bg-black/75 supports-backdrop-filter:backdrop-blur-[2px]"
+        className="flex h-[min(900px,calc(100dvh-2rem))] max-h-[calc(100dvh-2rem)] w-[min(1500px,calc(100vw-2rem))] max-w-none flex-col overflow-hidden rounded-2xl border bg-background p-0 shadow-2xl sm:max-w-[1500px] sm:flex-row"
+      >
+        <DialogTitle className="sr-only">Settings</DialogTitle>
+        <DialogDescription className="sr-only">
+          Configure durable preferences, local libraries, connections, and diagnostics.
+        </DialogDescription>
+        {settingsContent}
       </DialogContent>
     </Dialog>
   );

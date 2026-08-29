@@ -78,7 +78,7 @@ const NAV_ITEMS: Array<{ id: DesktopWorkspace; label: string; description: strin
   { id: "archive", label: "Archive", description: "Browse generated work", Icon: Archive },
   { id: "backup", label: "Data & Backups", description: "Export or import authored state", Icon: ArchiveRestore },
   { id: "downloads", label: "Downloads", description: "Runtime and model transfers", Icon: Download },
-  { id: "settings", label: "Model Library & Settings", description: "Models and preferences", Icon: Library },
+  { id: "settings", label: "Settings", description: "Preferences and local destinations", Icon: Library },
   { id: "diagnostics", label: "Diagnostics", description: "Runtime health and repair", Icon: Activity },
 ];
 
@@ -274,7 +274,7 @@ function DesktopWorkspaceContent({
     return <div className="app-page mx-auto flex w-full max-w-[1400px] flex-1 flex-col"><ImageWorkspace models={bootstrap.imageModels} modelLoadError={bootstrap.imageModelsAvailable ? null : "The local image model service could not be reached. Check Diagnostics and try again."} preferredModelKey={bootstrap.settings.imageModel} loraCatalog={bootstrap.imageLoras} maxLoraStackSize={4} onNavigate={() => onNavigate("/settings?section=models")} />{handshake.capabilities.video.status === "supported" ? <p className="mt-4 border-t pt-3 text-xs text-muted-foreground">Video is installed in this runtime but remains hidden from the beta navigation until its release audit is complete.</p> : null}</div>;
   }
   if (view === "settings") {
-    return <SettingsWorkspace initialName={bootstrap.settings.name} initialTagline={bootstrap.settings.tagline} initialSystemPrompt={bootstrap.settings.systemPrompt} initialHfToken={bootstrap.settings.hfToken} initialChatModel={bootstrap.settings.chatModel || bootstrap.chatModels.find((model) => model.installed)?.key || ""} initialImageModel={bootstrap.settings.imageModel} initialVideoModel="" initialInternetEnabled={bootstrap.settings.internetEnabled} initialMcpServers={bootstrap.settings.mcpServers} initialToolRouterModel={bootstrap.settings.toolRouterModel} initialChatModelInstalled={bootstrap.chatModels.some((model) => model.installed && model.key === bootstrap.settings.chatModel)} installedChatModels={bootstrap.chatModels.filter((model) => model.installed)} settingsAvailable={bootstrap.settingsAvailable} imageModels={bootstrap.imageModels} imageModelsAvailable={bootstrap.imageModelsAvailable} imageLoras={bootstrap.imageLoras} videoModels={[]} videoModelsAvailable={false} initialCharacters={bootstrap.characters} initialDefaultCharacterId={bootstrap.settings.defaultCharacterId} charactersAvailable={bootstrap.charactersAvailable} initialSection={section} onNavigate={onNavigate} />;
+    return <SettingsWorkspace initialName={bootstrap.settings.name} initialTagline={bootstrap.settings.tagline} initialSystemPrompt={bootstrap.settings.systemPrompt} initialHfToken={bootstrap.settings.hfToken} initialChatModel={bootstrap.settings.chatModel || bootstrap.chatModels.find((model) => model.installed)?.key || ""} initialImageModel={bootstrap.settings.imageModel} initialVideoModel="" initialInternetEnabled={bootstrap.settings.internetEnabled} initialMcpServers={bootstrap.settings.mcpServers} initialToolRouterModel={bootstrap.settings.toolRouterModel} initialChatModelInstalled={bootstrap.chatModels.some((model) => model.installed && model.key === bootstrap.settings.chatModel)} installedChatModels={bootstrap.chatModels.filter((model) => model.installed)} settingsAvailable={bootstrap.settingsAvailable} imageModels={bootstrap.imageModels} imageModelsAvailable={bootstrap.imageModelsAvailable} imageLoras={bootstrap.imageLoras} videoModels={[]} videoModelsAvailable={false} initialCharacters={bootstrap.characters} initialDefaultCharacterId={bootstrap.settings.defaultCharacterId} charactersAvailable={bootstrap.charactersAvailable} initialSection={section} onNavigate={onNavigate} embedded />;
   }
   return <ChatWorkspace userName="you" assistantName={bootstrap.settings.name || "Jinx"} initialModels={bootstrap.chatModels} defaultModel={bootstrap.settings.chatModel || bootstrap.chatModels.find((model) => model.installed)?.key || ""} modelsError={bootstrap.chatModels.length ? null : "No installed chat model is available. Open Model Library to install one."} initialImageModels={bootstrap.imageModels} defaultImageModel={bootstrap.settings.imageModel || bootstrap.imageModels.find((model) => model.installed)?.key || ""} imageModelsError={bootstrap.imageModelsAvailable ? null : "The local image model service could not be reached."} internetEnabledByDefault={bootstrap.settings.internetEnabled} initialCharacters={bootstrap.characters} defaultCharacterId={bootstrap.settings.defaultCharacterId} onNavigate={(path) => onNavigate(path)} />;
 }
@@ -317,7 +317,7 @@ export function DesktopWorkspaceHost({ client, handshake, runtimeState, runtimeD
 
   const navigateView = useCallback((next: DesktopWorkspace) => {
     setView(next);
-    if (next === "settings" && settingsSection === "general") setSettingsSection("models");
+    if (next === "settings" && settingsSection === "system") setSettingsSection("general");
   }, [settingsSection]);
 
   const content = useMemo(() => {
