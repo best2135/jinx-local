@@ -21,7 +21,7 @@ import json
 import random
 from pathlib import Path
 
-from api import db, image_loras, job_runner, job_states, prompt_enhancer
+from api import db, image_loras, job_runner, job_states, prompt_enhancer, storage
 from api.config import COMFYUI_CKPT, COMFYUI_TIMEOUT
 from api.model_registry import load_registry
 from api.providers.comfyui import ComfyUIProvider
@@ -37,7 +37,7 @@ _NEGATIVE_PROMPT = "worst quality, low quality, blurry, deformed, extra limbs, w
 # segments rather than hard-truncating, so this cap exists to bound job/DB
 # storage size, not to match a text-encoder limit.
 _MAX_PROMPT_LEN = 2_000
-IMAGE_DIR = Path(__file__).resolve().parent / "data" / "images"
+IMAGE_DIR = storage.initial_media_dir("image")
 
 _comfy = ComfyUIProvider()
 
@@ -444,6 +444,7 @@ def start_job(
     skips prompt_enhancer.py entirely and sends `prompt` to ComfyUI verbatim —
     the plain /image endpoint's opt-out for a caller who wants their exact
     wording, not the local model's rewrite of it."""
+    storage.ensure_generation_storage()
     if model_key not in MODEL_CHOICES:
         model_key = DEFAULT_MODEL
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
@@ -526,6 +527,7 @@ def start_upscale_job(
     the same lifecycle. `parent_id` is the source generation's id, so the
     resulting artifact is provenance-linked to it (see ARCHITECTURE.md,
     "Generation and operations")."""
+    storage.ensure_generation_storage()
     if model_key not in MODEL_CHOICES:
         raise ValueError(f"unknown image model: {model_key}")
     if MODEL_CHOICES[model_key]["type"] != "sdxl":
@@ -577,6 +579,7 @@ def start_edit_job(
     reuses this for reference-based scene continuity with a different
     `operation` tag, the stricter "image_scene" enhancer kind, and a lower
     `denoise` so identity/appearance/style survive the pass."""
+    storage.ensure_generation_storage()
     if model_key not in MODEL_CHOICES:
         raise ValueError(f"unknown image model: {model_key}")
     if "image_to_image" not in MODEL_CHOICES[model_key].get("capabilities", []):

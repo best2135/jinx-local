@@ -34,7 +34,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from api import db, job_runner, job_states, prompt_enhancer
+from api import db, job_runner, job_states, prompt_enhancer, storage
 from api.model_registry import load_registry
 from api.providers.comfyui import ComfyUIProvider
 
@@ -61,7 +61,7 @@ _TEACACHE_REL_L1_THRESH = 0.2  # conservative — ~1.5-2x speedup, small quality
 _VIDEO_TIMEOUT = 2700  # seconds — a two-expert 14B (or unquantized 5B) model exceeds most consumer GPUs'
 # VRAM once the text encoder is loaded too, forcing slow CPU<->GPU weight streaming; a single clip can
 # legitimately take >15min on a 16GB card, so 900s was killing clean, still-progressing jobs prematurely
-VIDEO_DIR = Path(__file__).resolve().parent / "data" / "videos"
+VIDEO_DIR = storage.initial_media_dir("video")
 
 def _png_size(data: bytes) -> tuple[int, int] | None:
     """Width/height straight from a PNG's IHDR chunk — every start image here
@@ -357,6 +357,7 @@ def start_job(
     `enhance=False` skips prompt_enhancer.py entirely and sends `prompt` to
     ComfyUI verbatim — the plain /video endpoint's opt-out for a caller who
     wants their exact wording, not the local model's rewrite of it."""
+    storage.ensure_generation_storage()
     if model_key not in MODEL_CHOICES:
         model_key = DEFAULT_MODEL
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
@@ -519,6 +520,7 @@ def start_chain_job(
     start_image_bytes: bytes | None, t2v_key: str | None, i2v_key: str, enhance: bool = True,
     negative_prompt: str | None = None,
 ) -> str:
+    storage.ensure_generation_storage()
     prompt = prompt.strip()[:_MAX_PROMPT_LEN]
     job_id = db.create_job(user_id, "video", i2v_key)
     _run_chain_job(

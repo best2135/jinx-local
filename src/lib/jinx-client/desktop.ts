@@ -26,6 +26,7 @@ import {
   type JinxCharacterInput,
   type JinxCharacterInfo,
   type JinxCharacterNote,
+  type JinxLibraryValidation,
   type JinxImageLoraInfo,
   type JinxImageJob,
   type JinxImageJobStatus,
@@ -34,6 +35,8 @@ import {
   type JinxModelKind,
   type JinxModelInfo,
   type JinxSettingsUpdate,
+  type JinxStorageMoveStatus,
+  type JinxStorageStatus,
   type JinxSystemHealth,
   type ModelCatalogAcceptance,
   type ModelCatalogDownloadStatus,
@@ -690,6 +693,65 @@ export function createDesktopJinxClient(
             );
           }
         }
+      },
+    },
+    storage: {
+      async get() {
+        return requestJson<JinxStorageStatus>("/desktop/storage", undefined, "couldn't read Library storage");
+      },
+      async validate(path: string) {
+        return requestJson<JinxLibraryValidation>(
+          "/desktop/storage/validate",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path }),
+          },
+          "couldn't validate that Library folder",
+        );
+      },
+      async move(targetRoot: string) {
+        return requestJson<{ job_id: string }>(
+          "/desktop/storage/move",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ target_root: targetRoot }),
+          },
+          "couldn't move the Jinx Library",
+        );
+      },
+      async resume(targetRoot: string) {
+        return requestJson<{ job_id: string }>(
+          "/desktop/storage/move/resume",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ target_root: targetRoot }),
+          },
+          "couldn't resume the Jinx Library move",
+        );
+      },
+      async getMoveStatus(jobId: string) {
+        return requestJson<JinxStorageMoveStatus>(
+          `/desktop/storage/move/status/${encodeURIComponent(jobId)}`,
+          undefined,
+          "couldn't check the Jinx Library move",
+        );
+      },
+      async cancelMove(jobId: string) {
+        return requestJson<{ ok: boolean }>(
+          `/desktop/storage/move/${encodeURIComponent(jobId)}/cancel`,
+          { method: "POST" },
+          "couldn't cancel the Jinx Library move",
+        );
+      },
+      async rollbackMove() {
+        return requestJson<{ status: string; move_id: string | null }>(
+          "/desktop/storage/move/rollback",
+          { method: "POST" },
+          "couldn't roll back the Jinx Library move",
+        );
       },
     },
     chat: {

@@ -26,7 +26,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel, Field
 
-from api import db
+from api import db, storage
 
 BACKUP_FORMAT = "jinx-backup"
 BACKUP_VERSION = 1
@@ -196,14 +196,11 @@ def _safe_media_path(kind: str, file_name: object) -> Path | None:
     ):
         return None
 
-    from api import image_models, video_models
-
     try:
-        root = (image_models.IMAGE_DIR if kind == "image" else video_models.VIDEO_DIR).resolve()
-        candidate = (root / parsed.name).resolve()
-    except OSError:
-        return None
-    if root not in candidate.parents:
+        from api import artifacts
+
+        candidate = artifacts.path_for(kind, parsed.name)
+    except (OSError, ValueError):
         return None
     return candidate
 
@@ -358,6 +355,11 @@ def _build_media(tables: dict[str, list[dict]], include_media: bool) -> tuple[li
 def export_backup(include_media: bool = False) -> tuple[bytes, str]:
     if not isinstance(include_media, bool):
         raise BackupError("backup media option is invalid")
+    if include_media and storage.desktop_mode():
+        try:
+            storage.ensure_generation_storage()
+        except storage.StorageError as exc:
+            raise BackupError(str(exc)) from exc
     tables, settings, schema_version = _read_database()
     media_metadata, media_entries, missing_media = _build_media(tables, include_media)
     state = {
@@ -844,10 +846,16 @@ def _copy_media(media: Iterable[_MediaEntry]) -> tuple[int, int, list[Path]]:
 
 
 def import_backup(payload: bytes) -> BackupImportResult:
+    if storage.desktop_mode():
+        try:
+            storage.ensure_generation_storage()
+        except storage.StorageError as exc:
+            raise BackupError(str(exc)) from exc
     parsed = _parse_backup(payload)
     state = parsed.state
     snapshot: sqlite3.Connection | None = None
     created_media: list[Path] = []
+    created_metadata: list[Path] = []
     media_imported = 0
     media_skipped = 0
     inserted: dict[str, int] = {}
@@ -869,15 +877,30 @@ def import_backup(payload: bytes) -> BackupImportResult:
                 for row in state["settings"]:
                     conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (row["key"], row["value"]))
                 media_imported, media_skipped, created_media = _copy_media(parsed.media)
+                if storage.desktop_mode():
+                    for row in _generation_order(state["tables"].get("generations", [])):
+                        metadata_path = storage.artifact_metadata_path(str(row["id"]))
+                        existed = metadata_path.exists()
+                        storage.write_artifact_metadata(row)
+                        if not existed:
+                            created_metadata.append(metadata_path)
                 conn.commit()
             except BackupError:
                 conn.rollback()
                 raise
+            except storage.StorageError as exc:
+                conn.rollback()
+                raise BackupError(str(exc)) from exc
             except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
                 conn.rollback()
                 raise BackupError("import failed; no changes were applied") from exc
     except BackupError:
         for path in created_media:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for path in created_metadata:
             try:
                 path.unlink(missing_ok=True)
             except OSError:

@@ -32,6 +32,9 @@ import type {
   ModelCatalogDownloadStatus,
   ModelCatalogSnapshot,
   DiagnosticsSnapshot,
+  JinxLibraryValidation,
+  JinxStorageMoveStatus,
+  JinxStorageStatus,
 } from "./types";
 
 export type ArchiveOperationName = "upscale_image" | "image_to_video";
@@ -48,6 +51,16 @@ export interface ArchivePort {
   list(): Promise<ArchiveGeneration[]>;
   readArtifact(id: string): Promise<Blob>;
   runOperation(input: RunArchiveOperationInput): Promise<void>;
+}
+
+export interface StoragePort {
+  get(): Promise<JinxStorageStatus>;
+  validate(path: string): Promise<JinxLibraryValidation>;
+  move(targetRoot: string): Promise<{ job_id: string }>;
+  resume(targetRoot: string): Promise<{ job_id: string }>;
+  getMoveStatus(jobId: string): Promise<JinxStorageMoveStatus>;
+  cancelMove(jobId: string): Promise<{ ok: boolean }>;
+  rollbackMove(): Promise<{ status: string; move_id: string | null }>;
 }
 
 export interface DiagnosticsPort {
@@ -157,6 +170,7 @@ export interface ModelDownloadPort {
 export interface JinxClient {
   handshake(): Promise<DesktopHandshake>;
   archive: ArchivePort;
+  storage: StoragePort;
   settings: SettingsPort;
   characters: CharacterPort;
   loras: LoraPort;

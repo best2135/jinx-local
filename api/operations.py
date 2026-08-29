@@ -18,7 +18,7 @@ genuinely need input-artifact resolution belong in this table.
 """
 from dataclasses import dataclass
 
-from api import db, image_models, video_models
+from api import artifacts, db, image_models, video_models
 from api.capabilities import Capability, installed_models_for
 
 
@@ -49,8 +49,10 @@ def _resolve_input(spec: OperationSpec, input_artifact_id: str | None, user_id: 
     if artifact["kind"] != spec.input_kind:
         raise OperationError(f"input artifact must be a {spec.input_kind}, got {artifact['kind']}")
 
-    directory = image_models.IMAGE_DIR if spec.input_kind == "image" else video_models.VIDEO_DIR
-    path = directory / str(artifact["file_name"])
+    try:
+        path = artifacts.path_for(spec.input_kind, artifact["file_name"])
+    except ValueError as exc:
+        raise OperationError("input artifact's source file is invalid") from exc
     if not path.exists():
         raise OperationError("input artifact's source file is missing on disk")
     return artifact, path.read_bytes()

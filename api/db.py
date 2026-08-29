@@ -1770,15 +1770,45 @@ def record_generation(
     artifact (e.g. an upscale) needs: a self-referential FK to the
     `generations` row it came from."""
     gen_id = gen_id or uuid.uuid4().hex
+    generation = {
+        "id": gen_id,
+        "user_id": user_id,
+        "kind": kind,
+        "model": model,
+        "prompt": prompt,
+        "file_name": file_name,
+        "created_at": _now(),
+        "job_id": job_id,
+        "parent_id": parent_id,
+        "operation": operation,
+        "params_json": params_json,
+        "session_id": session_id,
+    }
     with _connect() as conn:
         conn.execute(
             "INSERT INTO generations "
             "(id, user_id, kind, model, prompt, file_name, created_at, "
             "job_id, parent_id, operation, params_json, session_id) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (gen_id, user_id, kind, model, prompt, file_name, _now(),
+            (gen_id, user_id, kind, model, prompt, file_name, generation["created_at"],
              job_id, parent_id, operation, params_json, session_id),
         )
+        # Desktop archive rows have a portable sidecar beside their media.
+        # Keep the write inside this transaction: if the selected Library is
+        # unavailable or unsafe, do not report a successful generation with
+        # missing provenance.  Self-hosted mode is intentionally a no-op.
+        try:
+            from api import artifacts
+
+            artifacts.write_provenance(generation)
+        except Exception:
+            try:
+                from api import artifacts
+
+                artifacts.metadata_path(gen_id).unlink(missing_ok=True)
+            except Exception:
+                pass
+            raise
     return gen_id
 
 
@@ -1791,6 +1821,22 @@ def list_generations(user_id: str) -> list[dict]:
     with _connect() as conn:
         rows = conn.execute(
             f"SELECT {_GENERATION_FIELDS} FROM generations WHERE user_id = ? ORDER BY created_at DESC",
+            (user_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_generation_files(user_id: str) -> list[dict]:
+    """List archive rows including their media filename for storage moves.
+
+    The browser-facing archive contract deliberately omits this filesystem
+    detail; the explicit Library migration needs it to copy only files
+    referenced by durable provenance rows.
+    """
+
+    with _connect() as conn:
+        rows = conn.execute(
+            f"SELECT {_GENERATION_FIELDS}, file_name FROM generations WHERE user_id = ? ORDER BY created_at DESC",
             (user_id,),
         ).fetchall()
     return [dict(r) for r in rows]

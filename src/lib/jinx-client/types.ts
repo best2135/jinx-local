@@ -9,6 +9,48 @@ export interface ArchiveGeneration {
   operation?: string | null;
 }
 
+export type JinxStorageMode = "desktop" | "self-hosted";
+export type JinxLibraryLayout = "unconfigured" | "new" | "empty" | "ready" | "self-hosted" | "invalid";
+
+export interface JinxLibraryValidation {
+  valid: boolean;
+  path: string | null;
+  status: string;
+  detail: string;
+  exists: boolean;
+  marker_valid: boolean;
+  writable: boolean;
+}
+
+export interface JinxStorageMove {
+  status: "idle" | "interrupted" | "resumable";
+  move_id: string | null;
+  target_root: string | null;
+  phase: string | null;
+}
+
+export interface JinxStorageStatus {
+  mode: JinxStorageMode;
+  configured: boolean;
+  root: string | null;
+  layout: JinxLibraryLayout;
+  validation?: JinxLibraryValidation;
+  image_count: number;
+  video_count: number;
+  media_bytes: number;
+  free_bytes: number | null;
+  required_bytes: number;
+  move: JinxStorageMove;
+}
+
+export interface JinxStorageMoveStatus {
+  status: "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
+  progress: number | null;
+  status_text: string | null;
+  error: string | null;
+  move: JinxStorageMove;
+}
+
 export const DESKTOP_HANDSHAKE_CONTRACT_VERSION = 1 as const;
 
 export type DesktopComponentName = "api" | "ollama" | "comfyui";

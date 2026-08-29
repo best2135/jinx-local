@@ -27,6 +27,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api import (
+    artifacts,
     backup,
     character_avatars,
     character_memory,
@@ -40,6 +41,7 @@ from api import (
     git_service,
     image_loras,
     image_models,
+    job_runner,
     job_states,
     language_services,
     model_catalog,
@@ -47,6 +49,7 @@ from api import (
     operations,
     project_tasks,
     settings_store,
+    storage,
     system_health,
     terminal_sessions,
     video_models,
@@ -448,6 +451,26 @@ class ArchiveListResponse(BaseModel):
     generations: list[GenerationInfo]
 
 
+class LibraryPathRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=storage.MAX_PATH_LENGTH)
+
+
+class LibraryMoveRequest(BaseModel):
+    target_root: str = Field(min_length=1, max_length=storage.MAX_PATH_LENGTH)
+
+
+class LibraryMoveJobResponse(BaseModel):
+    job_id: str
+
+
+class LibraryMoveStatusResponse(BaseModel):
+    status: str
+    progress: float | None = None
+    status_text: str | None = None
+    error: str | None = None
+    move: dict = Field(default_factory=dict)
+
+
 class SettingsResponse(BaseModel):
     name: str
     tagline: str
@@ -846,6 +869,15 @@ class SystemHealthResponse(BaseModel):
 @app.on_event("startup")
 async def _startup():
     await asyncio.to_thread(db.init_db)
+    if storage.desktop_mode():
+        try:
+            validation = await asyncio.to_thread(storage.initialize)
+            if validation is not None and not validation.valid:
+                print(f"[api/storage] Jinx Library is not ready: {validation.detail}")
+        except storage.StorageError as exc:
+            # Keep the shell available for onboarding/repair. Generation
+            # entry points fail closed until the user selects a valid Library.
+            print(f"[api/storage] Jinx Library is not ready: {exc}")
     await settings_store.ensure_defaults()
     try:
         await asyncio.to_thread(workspace_fs.ensure_root)
@@ -1585,6 +1617,118 @@ async def desktop_handshake_route(x_internal_secret: str | None = Header(default
     """Authenticated, versioned startup contract for desktop-capable clients."""
     _require_internal_secret(x_internal_secret)
     return await asyncio.to_thread(desktop_handshake.get_handshake)
+
+
+@app.get("/desktop/storage")
+async def desktop_storage_status(x_internal_secret: str | None = Header(default=None)):
+    """Read the explicit Library selection and its known layout/space state."""
+
+    _require_internal_secret(x_internal_secret)
+    return await asyncio.to_thread(storage.status)
+
+
+@app.post("/desktop/storage/validate")
+async def desktop_storage_validate(
+    req: LibraryPathRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    """Validate a path selected by the native folder picker without moving data."""
+
+    _require_internal_secret(x_internal_secret)
+    return await asyncio.to_thread(storage.validate_library_path, req.path)
+
+
+def _start_library_move(target_root: str) -> str:
+    if not storage.desktop_mode():
+        raise storage.StorageError("Jinx Library moves require desktop mode")
+    validation = storage.validate_library_path(target_root)
+    if not validation.valid:
+        raise storage.StorageError(validation.detail)
+    job_id = db.create_job("local", "library_move")
+    db.update_job(
+        job_id,
+        operation="move_library",
+        provider="filesystem",
+        params_json=json.dumps({"target_root": target_root}, separators=(",", ":")),
+    )
+    job_runner.run_job(
+        job_id,
+        lambda: storage.move_library(target_root, job_id=job_id),
+        label="Jinx Library move",
+    )
+    return job_id
+
+
+@app.post("/desktop/storage/move", response_model=LibraryMoveJobResponse)
+async def desktop_storage_move(
+    req: LibraryMoveRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    """Start an explicit, resumable copy/verify/switch Library move."""
+
+    _require_internal_secret(x_internal_secret)
+    try:
+        job_id = await asyncio.to_thread(_start_library_move, req.target_root)
+    except storage.StorageError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return LibraryMoveJobResponse(job_id=job_id)
+
+
+@app.post("/desktop/storage/move/resume", response_model=LibraryMoveJobResponse)
+async def desktop_storage_move_resume(
+    req: LibraryMoveRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    """Resume the journal left by an interrupted explicit Library move."""
+
+    _require_internal_secret(x_internal_secret)
+    try:
+        job_id = await asyncio.to_thread(_start_library_move, req.target_root)
+    except storage.StorageError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return LibraryMoveJobResponse(job_id=job_id)
+
+
+@app.get("/desktop/storage/move/status/{job_id}", response_model=LibraryMoveStatusResponse)
+async def desktop_storage_move_status(
+    job_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    job = await asyncio.to_thread(db.get_job, job_id, "local")
+    if job is None or job.get("kind") != "library_move":
+        raise HTTPException(status_code=404, detail="unknown Library move job")
+    return LibraryMoveStatusResponse(
+        status=job["status"],
+        progress=job.get("progress"),
+        status_text=job.get("status_text"),
+        error=job.get("error"),
+        move=await asyncio.to_thread(storage.move_status),
+    )
+
+
+@app.post("/desktop/storage/move/{job_id}/cancel", response_model=JobCancelResponse)
+async def desktop_storage_move_cancel(
+    job_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    job = await asyncio.to_thread(db.get_job, job_id, "local")
+    if job is None or job.get("kind") != "library_move":
+        raise HTTPException(status_code=404, detail="unknown Library move job")
+    status = await asyncio.to_thread(db.request_job_cancel, job_id, "local")
+    return JobCancelResponse(ok=status in job_states.ACTIVE_STATUSES if status else False)
+
+
+@app.post("/desktop/storage/move/rollback")
+async def desktop_storage_move_rollback(x_internal_secret: str | None = Header(default=None)):
+    """Discard a staged, not-yet-switched move after an interruption."""
+
+    _require_internal_secret(x_internal_secret)
+    try:
+        return await asyncio.to_thread(storage.rollback_library_move)
+    except storage.StorageError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get("/desktop/model-catalog")
@@ -3747,18 +3891,27 @@ async def archive_file(gen_id: str, user_id: str, x_internal_secret: str | None 
     if generation is None:
         raise HTTPException(status_code=404, detail="unknown generation")
 
-    directory = image_models.IMAGE_DIR if generation["kind"] == "image" else video_models.VIDEO_DIR
     media_type = "image/png" if generation["kind"] == "image" else "video/mp4"
-    path = directory / generation["file_name"]
+    try:
+        path = artifacts.path_for(generation["kind"], generation["file_name"])
+    except storage.StorageError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not path.exists():
         raise HTTPException(status_code=404, detail="result file missing")
     return FileResponse(path, media_type=media_type, filename=generation["file_name"])
 
 
 def _remove_archive_file(generation: dict) -> None:
-    directory = image_models.IMAGE_DIR if generation["kind"] == "image" else video_models.VIDEO_DIR
-    path = directory / generation["file_name"]
+    try:
+        path = artifacts.path_for(generation["kind"], generation["file_name"])
+    except storage.StorageError:
+        return
     path.unlink(missing_ok=True)
+    if storage.desktop_mode():
+        try:
+            artifacts.metadata_path(str(generation["id"])).unlink(missing_ok=True)
+        except storage.StorageError:
+            pass
     if generation["kind"] == "image" and generation.get("params_json"):
         try:
             params = json.loads(generation["params_json"])
