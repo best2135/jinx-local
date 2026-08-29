@@ -13,6 +13,7 @@ import {
 
 import { Logomark } from "@/components/Logomark";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 const SELF_HOST_URL = "https://github.com/best2135/jinx-local#install-the-self-hosted-edition";
 
@@ -88,7 +89,7 @@ function ProductImage({
   className?: string;
 }) {
   return (
-    <div className={`relative overflow-hidden rounded-[1.25rem] border border-border bg-muted ${className}`}>
+    <div className={cn("relative overflow-hidden rounded-[1.25rem] border border-border bg-muted", className)}>
       <Image src={src} alt={alt} fill sizes={sizes} className="object-cover" />
     </div>
   );
