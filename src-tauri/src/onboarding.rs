@@ -1,9 +1,10 @@
 //! Durable, non-secret state for the first-run desktop flow.
 //!
-//! Onboarding owns only the user's selected Jinx Library location and the
-//! stage they reached. Runtime downloads and authentication remain owned by
-//! their respective managers. This module deliberately performs no recursive
-//! filesystem scan and never installs a driver or model.
+//! Onboarding owns the user's selected Jinx Library location, the stage they
+//! reached, and opaque model/job references needed to resume setup. Runtime
+//! downloads and authentication remain owned by their respective managers.
+//! This module deliberately performs no recursive filesystem scan and never
+//! installs a driver or model.
 
 use std::{
     fs::{self, OpenOptions},
@@ -36,6 +37,10 @@ pub(crate) struct OnboardingState {
     pub(crate) stage: String,
     pub(crate) library_path: Option<String>,
     pub(crate) preflight_completed: bool,
+    #[serde(default)]
+    pub(crate) starter_model_key: Option<String>,
+    #[serde(default)]
+    pub(crate) starter_download_job_id: Option<String>,
 }
 
 impl Default for OnboardingState {
@@ -45,6 +50,8 @@ impl Default for OnboardingState {
             stage: "welcome".to_owned(),
             library_path: None,
             preflight_completed: false,
+            starter_model_key: None,
+            starter_download_job_id: None,
         }
     }
 }
@@ -138,8 +145,13 @@ impl OnboardingManager {
             return Ok((read_state(app).map_err(to_string)?, validation));
         }
         let mut state = read_state(app).map_err(to_string)?;
+        let changed = state.library_path.as_deref() != Some(validation.path.as_str());
         state.library_path = Some(validation.path.clone());
         state.preflight_completed = false;
+        if changed {
+            state.starter_model_key = None;
+            state.starter_download_job_id = None;
+        }
         if stage_index(&state.stage).is_some_and(|index| index > stage_index("library").unwrap_or(2)) {
             state.stage = "library".to_owned();
         }
@@ -159,8 +171,13 @@ impl OnboardingManager {
             if !validation.valid {
                 return Ok(report_with_library_error(Some(path), validation.detail));
             }
+            let changed = state.library_path.as_deref() != Some(validation.path.as_str());
             state.library_path = Some(validation.path);
             state.preflight_completed = false;
+            if changed {
+                state.starter_model_key = None;
+                state.starter_download_job_id = None;
+            }
             state.library_path.clone()
         } else {
             state.library_path.clone()
@@ -172,6 +189,73 @@ impl OnboardingManager {
         }
         Ok(report)
     }
+
+    pub(crate) fn record_starter_model(
+        &self,
+        app: &AppHandle,
+        key: String,
+    ) -> Result<OnboardingState, String> {
+        let _guard = lock(&self.lock);
+        let key = key.trim();
+        if key.is_empty()
+            || key.len() > 64
+            || !key.chars().all(|character| {
+                character.is_ascii_alphanumeric()
+                    || matches!(character, '.' | '_' | ':' | '-')
+            })
+        {
+            return Err("starter model reference is invalid".to_owned());
+        }
+        let mut state = read_state(app).map_err(to_string)?;
+        if stage_index(&state.stage).unwrap_or(usize::MAX) < stage_index("starter").unwrap_or(4) {
+            return Err("reach the starter-model step before recording a model".to_owned());
+        }
+        if state.library_path.is_none() || !state.preflight_completed {
+            return Err("complete the Library and hardware preflight before choosing a starter model".to_owned());
+        }
+        state.starter_model_key = Some(key.to_owned());
+        state.starter_download_job_id = None;
+        state.stage = "workspace".to_owned();
+        write_state(app, &state).map_err(to_string)?;
+        Ok(state)
+    }
+
+    pub(crate) fn set_starter_download_job(
+        &self,
+        app: &AppHandle,
+        job_id: String,
+        model_key: String,
+    ) -> Result<OnboardingState, String> {
+        let _guard = lock(&self.lock);
+        let job_id = job_id.trim();
+        if job_id.is_empty()
+            || job_id.len() > 128
+            || !job_id.chars().all(|character| character.is_ascii_hexdigit())
+        {
+            return Err("starter download job reference is invalid".to_owned());
+        }
+        let model_key = model_key.trim();
+        if model_key.is_empty()
+            || model_key.len() > 64
+            || !model_key.chars().all(|character| {
+                character.is_ascii_alphanumeric()
+                    || matches!(character, '.' | '_' | ':' | '-')
+            })
+        {
+            return Err("starter model reference is invalid".to_owned());
+        }
+        let mut state = read_state(app).map_err(to_string)?;
+        if stage_index(&state.stage).unwrap_or(usize::MAX) < stage_index("starter").unwrap_or(4) {
+            return Err("reach the starter-model step before starting a model download".to_owned());
+        }
+        if state.library_path.is_none() || !state.preflight_completed {
+            return Err("complete the Library and hardware preflight before starting a model download".to_owned());
+        }
+        state.starter_model_key = Some(model_key.to_owned());
+        state.starter_download_job_id = Some(job_id.to_owned());
+        write_state(app, &state).map_err(to_string)?;
+        Ok(state)
+    }
 }
 
 pub(crate) fn starter_model_status() -> StarterModelStatus {
@@ -180,7 +264,7 @@ pub(crate) fn starter_model_status() -> StarterModelStatus {
         capability: "chat".to_owned(),
         installed: false,
         model_id: None,
-        detail: "The signed Model Library catalog is not available in this build yet. No starter model is installed.".to_owned(),
+        detail: "Choose a verified chat entry from the authenticated Model Library catalog.".to_owned(),
     }
 }
 

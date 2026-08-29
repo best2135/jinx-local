@@ -120,6 +120,25 @@ fn onboarding_starter_model_status() -> StarterModelStatus {
     onboarding::starter_model_status()
 }
 
+#[tauri::command(rename_all = "camelCase")]
+fn onboarding_record_starter_model(
+    manager: State<'_, OnboardingManager>,
+    app: tauri::AppHandle,
+    model_key: String,
+) -> Result<OnboardingState, String> {
+    manager.record_starter_model(&app, model_key)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn onboarding_set_starter_download_job(
+    manager: State<'_, OnboardingManager>,
+    app: tauri::AppHandle,
+    job_id: String,
+    model_key: String,
+) -> Result<OnboardingState, String> {
+    manager.set_starter_download_job(&app, job_id, model_key)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -150,7 +169,9 @@ fn main() {
             onboarding_validate_library,
             onboarding_set_library,
             onboarding_preflight,
-            onboarding_starter_model_status
+            onboarding_starter_model_status,
+            onboarding_record_starter_model,
+            onboarding_set_starter_download_job
         ])
         .build(tauri::generate_context!())
         .expect("error while building Jinx desktop shell")

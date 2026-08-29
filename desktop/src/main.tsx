@@ -18,6 +18,15 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import {
+  isSafeCatalogUrl,
+  parseModelCatalogDownloadStatus,
+  parseModelCatalogSnapshot,
+  starterCompatibility,
+  type ModelCatalogEntry,
+  type ModelCatalogSnapshot,
+  type ModelCatalogDownloadStatus,
+} from "./catalog";
 import "./styles.css";
 
 type ShellState = "starting" | "ready" | "degraded" | "incompatible" | "failed";
@@ -77,6 +86,8 @@ interface OnboardingState {
   stage: Stage;
   libraryPath: string | null;
   preflightCompleted: boolean;
+  starterModelKey: string | null;
+  starterDownloadJobId: string | null;
 }
 
 interface LibraryValidation {
@@ -160,11 +171,18 @@ interface StartupProblem {
   message: string;
 }
 
+interface CatalogDownloadState extends ModelCatalogDownloadStatus {
+  key: string;
+  jobId: string;
+}
+
 const DEFAULT_ONBOARDING: OnboardingState = {
   version: 1,
   stage: "welcome",
   libraryPath: null,
   preflightCompleted: false,
+  starterModelKey: null,
+  starterDownloadJobId: null,
 };
 
 const STAGE_ORDER: Stage[] = ["welcome", "preflight", "library", "runtime", "starter", "workspace"];
@@ -203,6 +221,44 @@ function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> 
     return Promise.reject(new Error("The Jinx desktop bridge is unavailable. Open this page from the desktop app."));
   }
   return bridge.core.invoke<T>(command, args);
+}
+
+async function catalogFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  let secret = "";
+  try {
+    const endpoint = await invoke<RuntimeEndpoint>("desktop_runtime_endpoint");
+    validateEndpoint(endpoint);
+    secret = endpoint.accessToken;
+    const headers = new Headers(init?.headers);
+    headers.set("X-Internal-Secret", secret);
+    const response = await fetch(`${endpoint.baseUrl}${path}`, {
+      ...init,
+      headers,
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+    });
+    const raw = await response.text();
+    let payload: unknown = null;
+    if (raw) {
+      try {
+        payload = JSON.parse(raw) as unknown;
+      } catch {
+        throw new Error("The local model catalog returned invalid JSON.");
+      }
+    }
+    if (!response.ok) {
+      const detail = isRecord(payload) && typeof payload.detail === "string"
+        ? payload.detail
+        : isRecord(payload) && typeof payload.error === "string"
+          ? payload.error
+          : `The local model catalog returned HTTP ${response.status}.`;
+      throw new Error(detail);
+    }
+    return payload as T;
+  } catch (cause) {
+    throw new Error(safeMessage(cause, secret));
+  }
 }
 
 function stageToView(stage: Stage): View {
@@ -298,6 +354,14 @@ function App() {
   const [manifestPlan, setManifestPlan] = useState<ManifestPlan | null>(null);
   const [manifestStatus, setManifestStatus] = useState<ManifestStatus | null>(null);
   const [manifestError, setManifestError] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<ModelCatalogSnapshot | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogRefreshing, setCatalogRefreshing] = useState(false);
+  const [acceptanceConfirmed, setAcceptanceConfirmed] = useState<Record<string, boolean>>({});
+  const [acceptingModelKey, setAcceptingModelKey] = useState<string | null>(null);
+  const [selectedStarterKey, setSelectedStarterKey] = useState<string | null>(null);
+  const [modelDownload, setModelDownload] = useState<CatalogDownloadState | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -327,6 +391,8 @@ function App() {
       const response = await fetch(`${endpoint.baseUrl}/desktop/handshake/v1`, {
         headers: { "X-Internal-Secret": secret },
         cache: "no-store",
+        credentials: "omit",
+        redirect: "error",
       });
       if (!response.ok) throw new Error(`The local runtime returned HTTP ${response.status}.`);
       const payload: unknown = await response.json();
@@ -402,6 +468,17 @@ function App() {
           setOnboarding(state);
           setView(stageToView(state.stage));
           setLibraryPath(state.libraryPath ?? "");
+          setSelectedStarterKey(state.starterModelKey);
+          if (state.starterDownloadJobId && state.starterModelKey) {
+            setModelDownload({
+              key: state.starterModelKey,
+              jobId: state.starterDownloadJobId,
+              status: "queued",
+              progress: null,
+              status_text: "Reconnecting to the durable download…",
+              error: null,
+            });
+          }
         }
       } catch (cause) {
         if (mounted.current) setError(safeMessage(cause));
@@ -587,6 +664,172 @@ function App() {
     });
   }, [perform]);
 
+  const loadCatalog = useCallback(async (refresh = false) => {
+    if (refresh) setCatalogRefreshing(true);
+    else setCatalogLoading(true);
+    setCatalogError(null);
+    try {
+      const payload = await catalogFetch<unknown>(refresh ? "/desktop/model-catalog/refresh" : "/desktop/model-catalog");
+      const snapshot = parseModelCatalogSnapshot(payload);
+      setCatalog(snapshot);
+      if (snapshot.status !== "verified") {
+        setCatalogError(snapshot.error ?? "The signed model catalog is not available for this desktop.");
+      }
+    } catch (cause) {
+      setCatalog(null);
+      setSelectedStarterKey(null);
+      setCatalogError(safeMessage(cause));
+    } finally {
+      setCatalogLoading(false);
+      setCatalogRefreshing(false);
+    }
+  }, []);
+
+  const refreshStarterPreflight = useCallback(async () => {
+    try {
+      const report = await invoke<PreflightReport>("onboarding_preflight", {
+        libraryPath: onboarding.libraryPath,
+      });
+      if (mounted.current) setPreflight(report);
+    } catch {
+      // The catalog remains review-only until the local preflight can be read.
+    }
+  }, [onboarding.libraryPath]);
+
+  const acceptStarterTerms = useCallback(async (entry: ModelCatalogEntry) => {
+    if (!acceptanceConfirmed[entry.key]) {
+      setCatalogError("Review the source and license, then confirm the acceptance fingerprint before continuing.");
+      return;
+    }
+    setAcceptingModelKey(entry.key);
+    setCatalogError(null);
+    try {
+      const accepted = await catalogFetch<unknown>(`/desktop/model-catalog/entries/${encodeURIComponent(entry.key)}/accept`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accepted: true }),
+      });
+      if (!isRecord(accepted) || accepted.key !== entry.key || accepted.accepted !== true || accepted.fingerprint !== entry.acceptance.fingerprint) {
+        throw new Error("The model terms acceptance response was invalid.");
+      }
+      setAcceptanceConfirmed((current) => ({ ...current, [entry.key]: false }));
+      await loadCatalog(true);
+    } catch (cause) {
+      setCatalogError(safeMessage(cause));
+    } finally {
+      setAcceptingModelKey(null);
+    }
+  }, [acceptanceConfirmed, loadCatalog]);
+
+  const startStarterDownload = useCallback(async (entry: ModelCatalogEntry) => {
+    const compatibility = starterCompatibility(entry, preflight);
+    if (!compatibility.compatible) {
+      setCatalogError(compatibility.detail);
+      return;
+    }
+    if (entry.action !== "download" || !entry.downloadable || !entry.acceptance.accepted && entry.acceptance.required) {
+      setCatalogError("This catalog entry is not authorized for download yet.");
+      return;
+    }
+    await perform(`starter:download:${entry.key}`, async () => {
+      const payload = await catalogFetch<unknown>("/desktop/model-catalog/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: entry.key }),
+      });
+      if (!isRecord(payload) || typeof payload.job_id !== "string" || !payload.job_id) {
+        throw new Error("The model download did not return a valid job id.");
+      }
+      const next = await invoke<OnboardingState>("onboarding_set_starter_download_job", { jobId: payload.job_id, modelKey: entry.key });
+      setOnboarding(next);
+      setSelectedStarterKey(entry.key);
+      setModelDownload({ key: entry.key, jobId: payload.job_id, status: "queued", progress: null, status_text: null, error: null });
+    });
+  }, [perform, preflight]);
+
+  const cancelStarterDownload = useCallback(async () => {
+    if (!modelDownload?.jobId) return;
+    await perform("starter:cancel", async () => {
+      const payload = await catalogFetch<unknown>(`/desktop/model-catalog/download/${encodeURIComponent(modelDownload.jobId)}/cancel`, { method: "POST" });
+      if (!isRecord(payload) || payload.ok !== true) throw new Error("The model download could not be cancelled.");
+      setModelDownload((current) => current ? { ...current, status: "cancelled", status_text: "Cancellation requested" } : current);
+    });
+  }, [modelDownload, perform]);
+
+  const openStarterSource = useCallback((entry: ModelCatalogEntry) => {
+    const url = entry.source?.url ?? entry.license?.url ?? entry.rights?.terms_url ?? null;
+    if (!isSafeCatalogUrl(url)) {
+      setCatalogError("This catalog entry has no safe HTTPS source to open.");
+      return;
+    }
+    const opened = window.open(url, "_blank", "noopener,noreferrer");
+    if (!opened) setCatalogError("Your browser blocked the source window. Allow pop-ups to review it manually.");
+  }, []);
+
+  const recordStarterModel = useCallback(async () => {
+    const entry = catalog?.entries.find((candidate) => candidate.key === selectedStarterKey);
+    if (!entry || !entry.installed) {
+      setCatalogError("Jinx has not verified this model on disk yet. Refresh the catalog after the download completes.");
+      return;
+    }
+    const compatibility = starterCompatibility(entry, preflight);
+    if (!compatibility.compatible || handshake?.capabilities.chat.status !== "supported") {
+      setCatalogError("A verified chat capability and a compatible local preflight are required before the first chat.");
+      return;
+    }
+    await perform("starter:record", async () => {
+      const next = await invoke<OnboardingState>("onboarding_record_starter_model", { modelKey: entry.key });
+      setOnboarding(next);
+      setView("workspace");
+      setNotice("A verified starter model is ready for the first local chat.");
+    });
+  }, [catalog, handshake, perform, preflight, selectedStarterKey]);
+
+  useEffect(() => {
+    if (view !== "starter") return;
+    const timer = window.setTimeout(() => {
+      void Promise.all([loadCatalog(), refreshStarterPreflight()]);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadCatalog, refreshStarterPreflight, view]);
+
+  const activeModelJobId = modelDownload?.jobId ?? null;
+  const activeModelJobStatus = modelDownload?.status ?? null;
+
+  useEffect(() => {
+    if (
+      view !== "starter" ||
+      !activeModelJobId ||
+      !activeModelJobStatus ||
+      ["done", "error", "cancelled", "interrupted"].includes(activeModelJobStatus)
+    ) return;
+
+    let stopped = false;
+    let refreshIssued = false;
+    const poll = async () => {
+      try {
+        const payload = await catalogFetch<unknown>(`/desktop/model-catalog/download/status/${encodeURIComponent(activeModelJobId)}`);
+        const status = parseModelCatalogDownloadStatus(payload);
+        if (stopped || !mounted.current) return;
+        setModelDownload((current) => current && current.jobId === activeModelJobId ? { ...current, ...status } : current);
+        if (status.status === "error") setCatalogError(status.error ?? "The model download failed.");
+        if (status.status === "done" && !refreshIssued) {
+          refreshIssued = true;
+          await loadCatalog(true);
+        }
+      } catch (cause) {
+        if (!stopped && mounted.current) setCatalogError(safeMessage(cause));
+      }
+    };
+
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [activeModelJobId, activeModelJobStatus, loadCatalog, view]);
+
   const restartRuntime = useCallback(async () => {
     await perform("runtime:restart", async () => {
       setHandshake(null);
@@ -607,9 +850,30 @@ function App() {
 
   const isBusy = busyAction !== null;
   const chatAvailable = handshake?.capabilities.chat.status === "supported";
+  const starterEntries = useMemo(
+    () => (catalog?.status === "verified"
+      ? catalog.entries.filter((entry) => entry.kind === "chat" && entry.capabilities.includes("chat"))
+      : []),
+    [catalog],
+  );
+  const recommendedStarterEntry = useMemo(
+    () => (preflight
+      ? starterEntries.find((entry) => entry.action !== "unavailable" && starterCompatibility(entry, preflight).compatible) ?? null
+      : null),
+    [preflight, starterEntries],
+  );
+  const selectedStarterEntry = starterEntries.find((entry) => entry.key === selectedStarterKey) ?? null;
+  const selectedStarterCompatibility = selectedStarterEntry ? starterCompatibility(selectedStarterEntry, preflight) : null;
+  const verifiedStarterReady = Boolean(selectedStarterEntry?.installed && selectedStarterCompatibility?.compatible && chatAvailable);
   const manifestProgress = manifestStatus && manifestStatus.totalBytes > 0
     ? Math.min(100, Math.round((manifestStatus.downloadedBytes / manifestStatus.totalBytes) * 100))
     : 0;
+
+  useEffect(() => {
+    if (view !== "starter" || catalog?.status !== "verified" || !recommendedStarterEntry) return;
+    const selectedIsKnown = selectedStarterKey !== null && starterEntries.some((entry) => entry.key === selectedStarterKey);
+    if (!selectedIsKnown) setSelectedStarterKey(recommendedStarterEntry.key);
+  }, [catalog?.status, recommendedStarterEntry, selectedStarterKey, starterEntries, view]);
 
   const renderWelcome = () => (
     <>
@@ -693,16 +957,44 @@ function App() {
   };
 
   const renderStarter = () => {
-    const pending = !starter || starter.status === "pending";
-    const unavailable = !chatAvailable;
+    const catalogPending = (catalogLoading || catalogRefreshing) && !catalog;
+    const catalogVerified = catalog?.status === "verified";
+    const canContinueWithoutModel = chatAvailable && preflight?.overall === "ready" && onboarding.preflightCompleted && Boolean(onboarding.libraryPath);
     return (
       <>
         <p className="eyebrow">Step 4 of 4 · model readiness</p>
         <h1>Choose a first local model.</h1>
-        <p className="lede">Models are separate from the runtime. Jinx will only show a download after the signed Model Library catalog and license terms are available.</p>
-        <div className="model-readiness"><span className={`status-mark ${unavailable ? "unavailable" : pending ? "pending" : "ready"}`}>{statusIcon(unavailable ? "unavailable" : pending ? "pending" : "installed")}</span><div><strong>{unavailable ? "Chat capability is not ready yet" : pending ? "Starter model catalog pending" : "Starter model ready"}</strong><p>{unavailable ? "The authenticated handshake does not report a chat-capable local component." : starter?.detail ?? "No model has been verified yet."}</p></div></div>
-        {pending ? <Callout tone="neutral" title="No model is installed by this step" detail="The catalog integration is still pending in this build. Jinx will not invent a model, mirror a gated weight, or claim installation before verification." /> : null}
-        <div className="action-row split-actions"><button className="quiet-button" type="button" onClick={() => setView("diagnostics")}>Open diagnostics</button><button className="primary-button" type="button" disabled={isBusy || unavailable} onClick={() => void moveTo("workspace")}>Open ready workspace <ArrowRight size={17} /></button></div>
+        <p className="lede">Models are separate from the runtime. Jinx only enables a download from a verified catalog entry, after its source, license, hardware hints, and exact files pass the policy checks.</p>
+        <div className="model-readiness"><span className={`status-mark ${!chatAvailable ? "unavailable" : verifiedStarterReady ? "ready" : catalogPending ? "pending" : "attention"}`}>{statusIcon(!chatAvailable ? "unavailable" : verifiedStarterReady ? "installed" : catalogPending ? "pending" : "attention")}</span><div><strong>{!chatAvailable ? "Chat capability is not ready yet" : verifiedStarterReady ? "Verified starter model ready" : catalogPending ? "Checking the signed model catalog" : catalogVerified ? "Choose a verified chat model" : "Model catalog unavailable"}</strong><p>{!chatAvailable ? "The authenticated handshake does not report a chat-capable local component." : verifiedStarterReady ? `${selectedStarterEntry?.label} is installed and re-verified from its catalog hashes.` : catalog?.error ?? starter?.detail ?? "No model has been verified yet."}</p></div></div>
+        {catalog ? <div className="runtime-summary catalog-summary"><div><span className="summary-label">Catalog status</span><strong>{catalog.status[0].toUpperCase() + catalog.status.slice(1)}</strong><small>{catalog.catalog_id ?? "No catalog id"}{catalog.catalog_version ? ` · v${catalog.catalog_version}` : ""}</small></div><div><span className="summary-label">Last checked</span><strong>{formatCatalogTimestamp(catalog.verified_at)}</strong><button className="text-button" type="button" disabled={isBusy || catalogRefreshing} onClick={() => void loadCatalog(true)}>{catalogRefreshing ? "Refreshing…" : "Refresh catalog"}</button></div></div> : null}
+        {catalogError ? <Callout tone="warning" title={catalog?.status === "stale" ? "Catalog is stale" : catalog?.status === "invalid" ? "Catalog signature or schema failed" : "Catalog is unavailable"} detail={`${catalogError} No model download actions are enabled until a trusted, fresh catalog is available.`} /> : null}
+        {!chatAvailable ? <Callout tone="warning" title="Chat capability required" detail="The first local chat is gated on the authenticated handshake reporting a supported chat component." /> : null}
+        {catalogPending ? <div className="empty-check" role="status"><LoaderCircle className="spin" size={19} /><span>Reading the verified catalog from the local runtime…</span></div> : null}
+        {catalogVerified && starterEntries.length > 0 ? <div className="starter-catalog-list">{starterEntries.map((entry) => {
+          const fit = starterCompatibility(entry, preflight);
+          const selected = selectedStarterKey === entry.key;
+          const active = modelDownload?.key === entry.key ? modelDownload : null;
+          const activeDownload = active && ["queued", "running"].includes(active.status);
+          const requiresTerms = entry.action === "review-terms" || (entry.action === "download" && entry.acceptance.required && !entry.acceptance.accepted);
+          const sourceUrl = entry.source?.url ?? entry.license?.url ?? entry.rights?.terms_url ?? null;
+          const manualSourceUrl = entry.source?.url ?? null;
+          const devOnly = entry.provenance.status === "example-only";
+          const recommended = recommendedStarterEntry?.key === entry.key;
+          const canDownload = fit.compatible && chatAvailable && !devOnly && entry.action === "download" && entry.downloadable && (!entry.acceptance.required || entry.acceptance.accepted);
+          const canUseInstalled = fit.compatible && chatAvailable && !devOnly;
+          return <article className={`starter-model ${selected ? "selected" : ""}`} key={entry.key}>
+            <button className="model-select" type="button" aria-pressed={selected} onClick={() => setSelectedStarterKey(entry.key)}><span><strong>{entry.label}</strong><small>{entry.key} · v{entry.version ?? "unversioned"}</small></span><span className={`catalog-badge ${entry.action}`}>{recommended ? "Recommended · " : ""}{entry.action === "review-terms" ? "Review terms" : entry.action === "import-manually" ? "Import manually" : entry.action === "unavailable" ? "Unavailable" : entry.installed ? "Verified on disk" : "Downloadable"}</span></button>
+            <div className="starter-meta"><span><strong>Source</strong><small>{entry.source?.provider ?? "Not supplied"}{entry.source?.revision ? ` · ${entry.source.revision}` : ""}</small></span><span><strong>License / rights</strong><small>{entry.license?.identifier ?? "Not supplied"} · {entry.rights?.commercial_use ?? "unknown"}</small></span><span><strong>Hardware</strong><small>{entry.hardware.gpu_vendor} · {entry.hardware.architectures.join(" / ")} · {entry.hardware.min_vram_gb == null ? "VRAM not specified" : `${entry.hardware.min_vram_gb} GB VRAM min`}</small></span><span><strong>Storage</strong><small>{formatBytes(entry.storage.download_size_bytes)} download · {entry.storage.library_subfolder ?? "model folder"}</small></span></div>
+            <p className={`model-fit ${fit.compatible ? "compatible" : "not-compatible"}`}><span className="status-mark">{statusIcon(fit.compatible ? "ready" : "attention")}</span>{fit.detail}</p>
+            {devOnly ? <p className="model-policy">Development-only metadata. This entry cannot be downloaded by the desktop onboarding flow.</p> : null}
+            {entry.action === "unavailable" ? <p className="model-policy">Unavailable: {entry.blocked_reasons.join(", ") || "the catalog did not authorize acquisition"}.</p> : null}
+            {requiresTerms ? <div className="terms-gate"><div><strong>Explicit terms acceptance required</strong><p>Review the declared source and license before Jinx can ask the runtime to download this model.</p><code>Acceptance fingerprint: {entry.acceptance.fingerprint}</code></div><div className="terms-actions">{sourceUrl && isSafeCatalogUrl(sourceUrl) ? <button className="quiet-button" type="button" onClick={() => openStarterSource(entry)}>Open source / terms</button> : <span className="field-help">No safe HTTPS source was supplied.</span>}<label className="acceptance-check"><input type="checkbox" disabled={!sourceUrl || !isSafeCatalogUrl(sourceUrl)} checked={Boolean(acceptanceConfirmed[entry.key])} onChange={(event) => setAcceptanceConfirmed((current) => ({ ...current, [entry.key]: event.target.checked }))} /> <span>I reviewed the source and license for this entry.</span></label><button className="secondary-button" type="button" disabled={isBusy || acceptingModelKey === entry.key || !acceptanceConfirmed[entry.key] || !sourceUrl || !isSafeCatalogUrl(sourceUrl)} onClick={() => void acceptStarterTerms(entry)}>{acceptingModelKey === entry.key ? "Saving…" : "Accept terms"}</button></div></div> : null}
+            <div className="starter-actions">{manualSourceUrl && entry.action === "import-manually" ? <button className="secondary-button" type="button" onClick={() => openStarterSource(entry)} disabled={!isSafeCatalogUrl(manualSourceUrl)}>Open upstream source</button> : null}{entry.action === "unavailable" || devOnly ? <span className="field-help">No install action available.</span> : null}{entry.installed ? <button className="primary-button" type="button" disabled={isBusy || !canUseInstalled} onClick={() => { setSelectedStarterKey(entry.key); if (selected) void recordStarterModel(); }}>{selected ? "Use verified model" : "Select this model first"} <Check size={16} /></button> : null}{!entry.installed && entry.action === "download" ? activeDownload ? <button className="secondary-button" type="button" disabled={isBusy} onClick={() => void cancelStarterDownload()}><X size={16} /> Pause</button> : <button className="primary-button" type="button" disabled={isBusy || !canDownload} onClick={() => void startStarterDownload(entry)}>{active?.status === "cancelled" || active?.status === "interrupted" || active?.status === "error" ? "Resume download" : "Download starter"} <Download size={16} /></button> : null}</div>
+            {active && active.status !== "done" ? <div className="model-download-status" role="status" aria-live="polite"><div className="progress-track"><span style={{ width: `${Math.round(Math.max(0, Math.min(1, active.progress ?? 0)) * 100)}%` }} /></div><small>{active.status_text ?? (active.status === "queued" ? "Queued…" : `${Math.round((active.progress ?? 0) * 100)}% downloaded`)}{active.error ? ` · ${active.error}` : ""}</small></div> : null}
+          </article>;
+        })}</div> : null}
+        {catalogVerified && starterEntries.length === 0 ? <Callout tone="neutral" title="No chat model is available in this catalog" detail="The verified catalog contains no chat entry authorized for onboarding. Image/video entries are intentionally not substituted for a first chat." /> : null}
+        <div className="action-row split-actions"><button className="quiet-button" type="button" onClick={() => setView("diagnostics")}>Open diagnostics</button><div className="button-cluster">{verifiedStarterReady ? <button className="primary-button" type="button" disabled={isBusy} onClick={() => void recordStarterModel()}>Open ready workspace <ArrowRight size={17} /></button> : canContinueWithoutModel ? <button className="secondary-button" type="button" disabled={isBusy} onClick={() => void moveTo("workspace")}>Continue without a starter model <ArrowRight size={17} /></button> : <button className="primary-button" type="button" disabled>Chat capability required <ArrowRight size={17} /></button>}</div></div>
       </>
     );
   };
@@ -808,8 +1100,8 @@ function isStartupProblem(value: unknown): value is StartupProblem {
   return isRecord(value) && (value.kind === "failed" || value.kind === "incompatible") && typeof value.message === "string";
 }
 
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+function formatBytes(bytes: number | null): string {
+  if (bytes === null || !Number.isFinite(bytes) || bytes < 0) return "—";
   if (bytes < 1024) return `${bytes} B`;
   const units = ["KB", "MB", "GB", "TB"];
   let value = bytes;
@@ -819,6 +1111,13 @@ function formatBytes(bytes: number): string {
     unit += 1;
   }
   return `${value.toFixed(value >= 10 || unit < 1 ? 0 : 1)} ${units[unit]}`;
+}
+
+function formatCatalogTimestamp(value: string | null): string {
+  if (!value) return "Not available";
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return value.slice(0, 32);
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(timestamp);
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

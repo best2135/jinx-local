@@ -827,6 +827,225 @@ h2 {
   background: var(--surface);
 }
 
+.starter-catalog-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 22px;
+}
+
+.starter-model {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.starter-model.selected {
+  border-color: rgb(46 86 199 / 55%);
+  box-shadow: 0 0 0 3px rgb(46 86 199 / 8%);
+}
+
+.model-select {
+  display: flex;
+  width: 100%;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+}
+
+.model-select > span:first-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.model-select strong {
+  font-size: 13px;
+}
+
+.model-select small {
+  overflow: hidden;
+  color: var(--muted);
+  font: 10px ui-monospace, SFMono-Regular, Consolas, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.catalog-badge {
+  flex: 0 0 auto;
+  padding: 5px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.catalog-badge.download,
+.catalog-badge.review-terms {
+  border-color: rgb(46 86 199 / 32%);
+  color: var(--accent);
+}
+
+.catalog-badge.import-manually {
+  border-color: rgb(154 100 28 / 32%);
+  color: var(--warning);
+}
+
+.catalog-badge.unavailable {
+  border-color: rgb(162 58 53 / 28%);
+  color: var(--danger);
+}
+
+.starter-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 11px;
+  margin-top: 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.starter-meta > span {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.starter-meta strong {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.starter-meta small {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 10px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+}
+
+.model-fit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 13px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.model-fit.compatible {
+  color: var(--success);
+}
+
+.model-fit.not-compatible {
+  color: var(--warning);
+}
+
+.model-policy {
+  margin: 12px 0 0;
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.terms-gate {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid rgb(154 100 28 / 24%);
+  border-radius: 6px;
+  background: rgb(154 100 28 / 5%);
+}
+
+.terms-gate > div:first-child,
+.terms-actions {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.terms-gate > div:first-child {
+  flex: 1;
+}
+
+.terms-gate strong {
+  font-size: 11px;
+}
+
+.terms-gate p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.terms-gate code {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font: 9px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.terms-actions {
+  align-items: flex-end;
+  flex: 0 0 170px;
+}
+
+.acceptance-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.35;
+  text-align: right;
+}
+
+.acceptance-check input {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.starter-actions {
+  display: flex;
+  min-height: 43px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+  margin-top: 14px;
+}
+
+.model-download-status {
+  display: grid;
+  gap: 5px;
+  margin-top: 11px;
+}
+
+.model-download-status small {
+  color: var(--muted);
+  font-size: 10px;
+}
+
 .model-readiness > div,
 .workspace-handoff > div:last-child,
 .diagnostic-summary > div {
@@ -1107,8 +1326,28 @@ h2 {
   }
 
   .capability-grid,
-  .diagnostic-grid {
+  .diagnostic-grid,
+  .starter-meta {
     grid-template-columns: 1fr;
+  }
+
+  .terms-gate {
+    flex-direction: column;
+  }
+
+  .terms-actions {
+    width: 100%;
+    flex-basis: auto;
+    align-items: stretch;
+  }
+
+  .acceptance-check {
+    text-align: left;
+  }
+
+  .starter-actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
   }
 }
 
