@@ -117,6 +117,8 @@ jobs:
       - name: Verify protected release inputs are present
         shell: pwsh
         env:
+          JINX_UPDATE_PUBLIC_KEY: ${{ secrets.JINX_UPDATE_PUBLIC_KEY }}
+          JINX_UPDATE_KEY_ID: ${{ secrets.JINX_UPDATE_KEY_ID }}
           JINX_RUNTIME_MANIFEST_PUBLIC_KEY: ${{ secrets.JINX_RUNTIME_MANIFEST_PUBLIC_KEY }}
           JINX_RUNTIME_MANIFEST_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_KEY_ID }}
           JINX_MODEL_CATALOG_PUBLIC_KEY: ${{ secrets.JINX_MODEL_CATALOG_PUBLIC_KEY }}
@@ -135,6 +137,8 @@ jobs:
           WINDOWS_CODESIGN_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_CERTIFICATE_PASSWORD }}
         run: |
           $required = @{
+            "JINX_UPDATE_PUBLIC_KEY" = $env:JINX_UPDATE_PUBLIC_KEY
+            "JINX_UPDATE_KEY_ID" = $env:JINX_UPDATE_KEY_ID
             "JINX_RUNTIME_MANIFEST_PUBLIC_KEY" = $env:JINX_RUNTIME_MANIFEST_PUBLIC_KEY
             "JINX_RUNTIME_MANIFEST_KEY_ID" = $env:JINX_RUNTIME_MANIFEST_KEY_ID
             "JINX_MODEL_CATALOG_PUBLIC_KEY" = $env:JINX_MODEL_CATALOG_PUBLIC_KEY
@@ -156,18 +160,6 @@ jobs:
             if ([string]::IsNullOrWhiteSpace([string]$entry.Value)) {
               throw "protected release secret is missing: $($entry.Key)"
             }
-          }
-          if ($env:JINX_RUNTIME_MANIFEST_PUBLIC_KEY -match "example.invalid|dev-example") {
-            throw "development runtime trust material cannot authorize a signed release"
-          }
-          if ($env:JINX_RUNTIME_MANIFEST_KEY_ID -match "^(dev|example)[-_.]") {
-            throw "development runtime key ID cannot authorize a signed release"
-          }
-          if ($env:JINX_MODEL_CATALOG_PUBLIC_KEY -match "example.invalid|dev-catalog") {
-            throw "development model-catalog trust material cannot authorize a signed release"
-          }
-          if ($env:JINX_MODEL_CATALOG_KEY_ID -match "^(dev|example)[-_.]") {
-            throw "development model-catalog key ID cannot authorize a signed release"
           }
           foreach ($name in @(
             "JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL",
@@ -246,6 +238,13 @@ jobs:
 
       - name: Verify immutable first-run bootstrap pins
         shell: pwsh
+        env:
+          JINX_UPDATE_PUBLIC_KEY: ${{ secrets.JINX_UPDATE_PUBLIC_KEY }}
+          JINX_UPDATE_KEY_ID: ${{ secrets.JINX_UPDATE_KEY_ID }}
+          JINX_RUNTIME_MANIFEST_PUBLIC_KEY: ${{ secrets.JINX_RUNTIME_MANIFEST_PUBLIC_KEY }}
+          JINX_RUNTIME_MANIFEST_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_KEY_ID }}
+          JINX_MODEL_CATALOG_PUBLIC_KEY: ${{ secrets.JINX_MODEL_CATALOG_PUBLIC_KEY }}
+          JINX_MODEL_CATALOG_KEY_ID: ${{ secrets.JINX_MODEL_CATALOG_KEY_ID }}
         run: |
           $bootstrap = Join-Path $env:RUNNER_TEMP "jinx-desktop-bootstrap-preflight.json"
           python scripts/desktop_bootstrap_preflight.py `
@@ -257,6 +256,14 @@ jobs:
           "JINX_DESKTOP_BOOTSTRAP_PREFLIGHT=$bootstrap" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build the release candidate NSIS installer
+        env:
+          JINX_DESKTOP_TRUST_MODE: production
+          JINX_UPDATE_PUBLIC_KEY: ${{ secrets.JINX_UPDATE_PUBLIC_KEY }}
+          JINX_UPDATE_KEY_ID: ${{ secrets.JINX_UPDATE_KEY_ID }}
+          JINX_RUNTIME_MANIFEST_PUBLIC_KEY: ${{ secrets.JINX_RUNTIME_MANIFEST_PUBLIC_KEY }}
+          JINX_RUNTIME_MANIFEST_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_KEY_ID }}
+          JINX_MODEL_CATALOG_PUBLIC_KEY: ${{ secrets.JINX_MODEL_CATALOG_PUBLIC_KEY }}
+          JINX_MODEL_CATALOG_KEY_ID: ${{ secrets.JINX_MODEL_CATALOG_KEY_ID }}
         run: npm run desktop:build
 
       - name: Verify installer exists before signing

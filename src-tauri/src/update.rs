@@ -61,6 +61,13 @@ const CATALOG_BOOTSTRAP_VERSION_ENV: &str = "JINX_MODEL_CATALOG_BOOTSTRAP_VERSIO
 const CATALOG_BOOTSTRAP_KEY_ID_ENV: &str = "JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID";
 const CATALOG_BOOTSTRAP_CACHE_NAME: &str = "bootstrap-catalog-envelope.json";
 
+// build.rs validates protected release keys and emits this module under
+// OUT_DIR. The update verifier and nested runtime/catalog verifiers consume
+// the same generated IDs and key bytes as the first-run bootstrap pin gate.
+mod generated_trust {
+    include!(concat!(env!("OUT_DIR"), "/jinx_trust_keys.rs"));
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CatalogBootstrapPins {
     url: Url,
@@ -116,13 +123,6 @@ impl CatalogBootstrapPins {
 // falling back to an older schema number.
 const AUTHORITATIVE_DB_SOURCE: &str = include_str!("../../api/db.py");
 
-// Release engineering must replace this placeholder before a production
-// build.  A zero key is intentionally rejected instead of silently trusting
-// an unreviewed key.  Development fixtures are debug-only and use the public
-// key committed under update-manifests/development.
-const RELEASE_UPDATE_PUBLIC_KEY: [u8; 32] = [0; 32];
-const RELEASE_RUNTIME_PUBLIC_KEY: [u8; 32] = [0; 32];
-const RELEASE_CATALOG_PUBLIC_KEY: [u8; 32] = [0; 32];
 #[cfg(debug_assertions)]
 const DEVELOPMENT_UPDATE_PUBLIC_KEY: [u8; 32] = [
     0x48, 0xcf, 0x74, 0xe4, 0x4e, 0xfc, 0x2f, 0x85, 0x9a, 0x49, 0x12, 0x42, 0xea, 0xc7, 0x1b, 0x91,
@@ -135,8 +135,8 @@ const DEVELOPMENT_RUNTIME_PUBLIC_KEY: [u8; 32] = [
 ];
 #[cfg(debug_assertions)]
 const DEVELOPMENT_CATALOG_PUBLIC_KEY: [u8; 32] = [
-    0x1f, 0x36, 0x28, 0x87, 0xbc, 0x27, 0x6d, 0x6c, 0x68, 0x6a, 0x38, 0x3e, 0x66, 0x2d, 0xd9, 0xcd,
-    0x24, 0x60, 0x6e, 0xc0, 0x97, 0x1b, 0xb8, 0x01, 0xef, 0xe0, 0x60, 0x76, 0x0d, 0xc5, 0x7d, 0x1d,
+    0x1f, 0x36, 0x2a, 0x84, 0xbc, 0x27, 0x6d, 0x2c, 0x68, 0x6a, 0x38, 0x3e, 0x66, 0x2d, 0xd9, 0xcd,
+    0x74, 0x81, 0x91, 0xbb, 0x02, 0x5c, 0x6e, 0xe0, 0x07, 0xbf, 0x87, 0x81, 0xd8, 0x37, 0x15, 0xde,
 ];
 
 #[derive(Debug, Clone)]
@@ -841,28 +841,25 @@ fn decode_signature(value: &str) -> Result<Signature, UpdateError> {
 }
 
 fn trusted_update_key(key_id: &str, allow_development: bool) -> Result<VerifyingKey, UpdateError> {
-    let bytes = if key_id == "updates-2026" {
-        &RELEASE_UPDATE_PUBLIC_KEY
-    } else {
-        #[cfg(debug_assertions)]
-        if allow_development && key_id == "dev-updates-2026" {
-            &DEVELOPMENT_UPDATE_PUBLIC_KEY
-        } else {
-            return Err(UpdateError::new("update envelope key id is not trusted"));
-        }
-        #[cfg(not(debug_assertions))]
-        {
-            let _ = allow_development;
-            return Err(UpdateError::new("update envelope key id is not trusted"));
-        }
-    };
-    if bytes.iter().all(|byte| *byte == 0) {
+    if generated_trust::PRODUCTION_TRUST_READY && key_id == generated_trust::UPDATE_KEY_ID {
+        return VerifyingKey::from_bytes(&generated_trust::UPDATE_PUBLIC_KEY).map_err(|error| {
+            UpdateError::new(format!("embedded update signing key is invalid: {error}"))
+        });
+    }
+    #[cfg(debug_assertions)]
+    if allow_development && key_id == "dev-updates-2026" {
+        return VerifyingKey::from_bytes(&DEVELOPMENT_UPDATE_PUBLIC_KEY).map_err(|error| {
+            UpdateError::new(format!("embedded development update signing key is invalid: {error}"))
+        });
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = allow_development;
+    if !generated_trust::PRODUCTION_TRUST_READY {
         return Err(UpdateError::new(
             "production update signing key is not configured; release is blocked",
         ));
     }
-    VerifyingKey::from_bytes(bytes)
-        .map_err(|error| UpdateError::new(format!("embedded update signing key is invalid: {error}")))
+    Err(UpdateError::new("update envelope key id is not trusted"))
 }
 
 fn trusted_nested_key_bytes(
@@ -870,19 +867,27 @@ fn trusted_nested_key_bytes(
     catalog: bool,
     allow_development: bool,
 ) -> Result<[u8; 32], UpdateError> {
-    let release_id = if catalog { "catalog-2026" } else { "runtime-2026" };
-    let release_key = if catalog {
-        &RELEASE_CATALOG_PUBLIC_KEY
+    let release_id = if catalog {
+        generated_trust::CATALOG_KEY_ID
     } else {
-        &RELEASE_RUNTIME_PUBLIC_KEY
+        generated_trust::RUNTIME_KEY_ID
     };
-    if key_id == release_id {
-        if release_key.iter().all(|byte| *byte == 0) {
+    let release_key = if catalog {
+        &generated_trust::CATALOG_PUBLIC_KEY
+    } else {
+        &generated_trust::RUNTIME_PUBLIC_KEY
+    };
+    if generated_trust::PRODUCTION_TRUST_READY && key_id == release_id {
+        return Ok(*release_key);
+    }
+    if !generated_trust::PRODUCTION_TRUST_READY {
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = (key_id, catalog);
             return Err(UpdateError::new(
                 "production component signing key is not configured; release is blocked",
             ));
         }
-        return Ok(*release_key);
     }
     #[cfg(debug_assertions)]
     {
@@ -1556,7 +1561,8 @@ impl UpdateManager {
             path: canonical_catalog_path,
             public_key_path,
             key_id: entry.catalog.key_id.clone(),
-            allow_development: cfg!(debug_assertions) && entry.catalog.key_id != "catalog-2026",
+            allow_development: cfg!(debug_assertions)
+                && entry.catalog.key_id != generated_trust::CATALOG_KEY_ID,
         }))
     }
 
@@ -2971,9 +2977,7 @@ struct RollbackMetadata {
 }
 
 fn status_from_state(state: &PersistedState) -> UpdateStatus {
-    let production_trust_ready = RELEASE_UPDATE_PUBLIC_KEY.iter().any(|byte| *byte != 0)
-        && RELEASE_RUNTIME_PUBLIC_KEY.iter().any(|byte| *byte != 0)
-        && RELEASE_CATALOG_PUBLIC_KEY.iter().any(|byte| *byte != 0);
+    let production_trust_ready = generated_trust::PRODUCTION_TRUST_READY;
     UpdateStatus {
         phase: state.phase.clone(),
         channel: state.channel.clone(),
@@ -3207,7 +3211,7 @@ mod tests {
             format!("{:x}", Sha256::digest(&verified.canonical_payload)),
             "4b6f72f755fa1dcb0c7baa45ac3088ad7f837f89f0fd46af7b6a80a366a521cf"
         );
-        assert!(RELEASE_UPDATE_PUBLIC_KEY.iter().all(|byte| *byte == 0));
+        assert!(!generated_trust::PRODUCTION_TRUST_READY);
         assert!(!status_from_state(&default_persisted_state()).production_trust_ready);
     }
 

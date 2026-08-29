@@ -35,15 +35,21 @@ const COMPONENT_STRATEGIES: [(&str, &str); 4] = [
 ];
 const MAX_ARTIFACT_SIZE: u64 = i64::MAX as u64;
 
+// build.rs validates the protected release key and key ID, then emits this
+// module under OUT_DIR. Keeping the generated module private prevents a
+// manifest envelope from supplying its own trust anchor.
+mod generated_trust {
+    include!(concat!(env!("OUT_DIR"), "/jinx_trust_keys.rs"));
+}
+
 /// The release key map is intentionally compiled into the desktop binary.
 /// The private half is never stored in this repository. Release engineering
-/// must rotate this value with an explicit key-id change before publishing.
-const RELEASE_PUBLIC_KEY: [u8; 32] = [
-    0xf9, 0x82, 0x1a, 0xc3, 0x17, 0xd7, 0x9a, 0xf0, 0xdd, 0xb1, 0xf0, 0xe3, 0xe7, 0x7c, 0x4d, 0x73,
-    0x68, 0xe9, 0x70, 0x21, 0xbf, 0x30, 0x2d, 0x06, 0x99, 0x9e, 0x17, 0xa1, 0x57, 0x3c, 0x0d, 0x43,
-];
-
-const TRUSTED_RELEASE_KEYS: &[(&str, [u8; 32])] = &[("release-2026", RELEASE_PUBLIC_KEY)];
+/// rotates this bounded map by changing the protected key ID and public key
+/// inputs in one signed build.
+const TRUSTED_RELEASE_KEYS: &[(&str, [u8; 32])] = &[(
+    generated_trust::RUNTIME_KEY_ID,
+    generated_trust::RUNTIME_PUBLIC_KEY,
+)];
 
 #[cfg(debug_assertions)]
 const DEVELOPMENT_PUBLIC_KEY: [u8; 32] = [
@@ -1162,10 +1168,12 @@ pub(crate) fn check_compatibility(
 }
 
 fn trusted_key(key_id: &str, allow_development: bool) -> Result<VerifyingKey, ManifestError> {
-    if let Some((_, bytes)) = TRUSTED_RELEASE_KEYS.iter().find(|(id, _)| *id == key_id) {
-        return VerifyingKey::from_bytes(bytes).map_err(|error| {
-            ManifestError::new(format!("embedded Ed25519 key is invalid: {error}"))
-        });
+    if generated_trust::PRODUCTION_TRUST_READY {
+        if let Some((_, bytes)) = TRUSTED_RELEASE_KEYS.iter().find(|(id, _)| *id == key_id) {
+            return VerifyingKey::from_bytes(bytes).map_err(|error| {
+                ManifestError::new(format!("embedded Ed25519 key is invalid: {error}"))
+            });
+        }
     }
     #[cfg(debug_assertions)]
     if allow_development && key_id == "dev-example-2026" {
@@ -1438,9 +1446,12 @@ mod tests {
         assert!(parse_strict_json("{\"é\":1}".as_bytes()).is_err());
     }
 
+    #[cfg(not(debug_assertions))]
     #[test]
     fn release_trust_anchor_is_embedded_and_well_formed() {
-        trusted_key("release-2026", false).expect("release trust anchor must be valid");
+        assert!(generated_trust::PRODUCTION_TRUST_READY);
+        trusted_key(generated_trust::RUNTIME_KEY_ID, false)
+            .expect("release trust anchor must be valid");
     }
 
     #[test]

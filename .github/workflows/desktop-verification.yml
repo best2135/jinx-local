@@ -136,6 +136,11 @@ jobs:
             --development
 
       - name: Build the unsigned current-user NSIS installer
+        env:
+          # This release-profile build is deliberately fixture-backed. The
+          # generated trust module marks production trust unavailable and is
+          # never acceptable to the signed release workflow.
+          JINX_DESKTOP_TRUST_MODE: development
         run: npm run desktop:build
 
       - name: Verify installer files and payload policy

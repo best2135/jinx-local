@@ -141,3 +141,13 @@ development-only public key, `.invalid` URLs, one-byte placeholder sizes, and
 `example-only` provenance. There is no installer, runtime, catalog, or model
 file in this repository. The fixture demonstrates parser and planner behavior;
 it is not a release, a trust anchor, or an artifact audit.
+
+The desktop shell compiles the update trust anchor from the protected
+`JINX_UPDATE_PUBLIC_KEY` and `JINX_UPDATE_KEY_ID` inputs. Runtime-manifest and
+model-catalog anchors are compiled in the same generated trust module, so an
+update set cannot select a different component key map. Production builds
+reject missing, zero-valued, malformed, development, or mismatched key
+inputs. Rotation remains bounded to the one explicitly supplied key ID per
+trust domain; changing it requires a new protected build and matching signed
+envelopes. The unsigned verification workflow opts into development fixtures
+explicitly and is not a release artifact.

@@ -157,3 +157,12 @@ as the wire contract:
 The fixture's PEM public key is for parser tests only. Production Tauri code
 must embed a separately managed release key and rotate it by an explicit,
 versioned trust policy.
+
+The signed build receives that trust anchor through the protected
+`JINX_RUNTIME_MANIFEST_PUBLIC_KEY` and `JINX_RUNTIME_MANIFEST_KEY_ID` inputs.
+`src-tauri/build.rs` validates the 32-byte Ed25519 key, requires its ID to
+match `JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID`, and compiles the anchor into
+the shell. Missing, zero-valued, development, malformed, or mismatched
+production inputs stop the build. The unsigned verification workflow selects
+`JINX_DESKTOP_TRUST_MODE=development` explicitly; that fixture-backed binary
+is never production-trusted.

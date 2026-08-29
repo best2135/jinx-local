@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Validate the signed desktop bootstrap pins supplied to a release build.
 
-The Tauri shell reads these values at compile time.  This gate intentionally
+The Tauri shell reads these values at compile time. This gate intentionally
 requires the release URL, trust key ID, exact envelope digest, and contract
-identity for both the runtime manifest and the model catalog.  It never
-downloads or signs anything and it does not provide fallback production
-values.  Missing or development-only inputs therefore stop a release before
-the installer is built.
+identity for both the runtime manifest and the model catalog, plus all three
+32-byte Ed25519 public keys used by the shell. It never downloads or signs
+anything and it does not provide fallback production values. Missing,
+zero-valued, mismatched, or development-only inputs therefore stop a release
+before the installer is built.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -32,8 +35,20 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,127}$")
 KEY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$")
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 
-RUNTIME_KEY_ID = "release-2026"
-CATALOG_KEY_ID = "catalog-2026"
+RUNTIME_PUBLIC_KEY_ENV = "JINX_RUNTIME_MANIFEST_PUBLIC_KEY"
+RUNTIME_KEY_ID_ENV = "JINX_RUNTIME_MANIFEST_KEY_ID"
+CATALOG_PUBLIC_KEY_ENV = "JINX_MODEL_CATALOG_PUBLIC_KEY"
+CATALOG_KEY_ID_ENV = "JINX_MODEL_CATALOG_KEY_ID"
+UPDATE_PUBLIC_KEY_ENV = "JINX_UPDATE_PUBLIC_KEY"
+UPDATE_KEY_ID_ENV = "JINX_UPDATE_KEY_ID"
+
+ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+_DEVELOPMENT_PUBLIC_KEY_PATHS = {
+    RUNTIME_PUBLIC_KEY_ENV: _REPOSITORY_ROOT / "runtime-manifests" / "development" / "public-key.pub",
+    CATALOG_PUBLIC_KEY_ENV: _REPOSITORY_ROOT / "model-catalog" / "development" / "public-key.pub",
+    UPDATE_PUBLIC_KEY_ENV: _REPOSITORY_ROOT / "update-manifests" / "development" / "public-key.pub",
+}
 
 
 def _duplicate_key_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -91,6 +106,17 @@ def _required(environment: Mapping[str, str], name: str) -> str:
     return value
 
 
+def _required_public_key(environment: Mapping[str, str], name: str) -> str:
+    value = environment.get(name)
+    if value is None or not value.strip():
+        raise BootstrapPreflightError(f"{name} is required for a production desktop build")
+    if not value.isascii():
+        raise BootstrapPreflightError(f"{name} contains invalid text")
+    normalized = value.strip()
+    _reject_development(normalized, name)
+    return normalized
+
+
 def _validate_url(value: str, name: str) -> str:
     parsed = urlparse(value)
     try:
@@ -124,14 +150,68 @@ def _validate_id(value: str, name: str) -> str:
     return value
 
 
-def _validate_key_id(value: str, name: str, expected: str) -> str:
+def _validate_key_id(value: str, name: str, expected: str | None = None) -> str:
     if KEY_ID_RE.fullmatch(value) is None:
         raise BootstrapPreflightError(f"{name} is invalid")
-    if value != expected:
+    if expected is not None and value != expected:
         raise BootstrapPreflightError(
             f"{name} must be the embedded trust key ID {expected!r}; rotate the app trust map explicitly"
         )
     return value
+
+
+def _decode_public_key(value: str, name: str) -> bytes:
+    """Decode a raw, hex, or Ed25519 SubjectPublicKeyInfo public key."""
+
+    candidate = value.strip()
+    if not candidate or not candidate.isascii():
+        raise BootstrapPreflightError(f"{name} must be ASCII public-key text")
+    if candidate.startswith("-----BEGIN PUBLIC KEY-----"):
+        if not candidate.endswith("-----END PUBLIC KEY-----"):
+            raise BootstrapPreflightError(f"{name} has an incomplete PEM public key")
+        encoded = "".join(
+            line.strip()
+            for line in candidate.splitlines()
+            if not line.strip().startswith("-----")
+        )
+    elif "-----" in candidate:
+        raise BootstrapPreflightError(f"{name} uses an unsupported public-key PEM header")
+    else:
+        encoded = "".join(candidate.split())
+
+    try:
+        if len(encoded) == 64 and re.fullmatch(r"[0-9A-Fa-f]{64}", encoded):
+            decoded = bytes.fromhex(encoded)
+        else:
+            padded = encoded + "=" * (-len(encoded) % 4)
+            decoded = base64.b64decode(padded, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise BootstrapPreflightError(f"{name} is not valid public-key encoding") from exc
+
+    if len(decoded) == 44 and decoded.startswith(ED25519_SPKI_PREFIX):
+        decoded = decoded[len(ED25519_SPKI_PREFIX) :]
+    if len(decoded) != 32:
+        raise BootstrapPreflightError(
+            f"{name} must decode to a 32-byte Ed25519 public key"
+        )
+    if not any(decoded):
+        raise BootstrapPreflightError(f"{name} must not be an all-zero public key")
+    return decoded
+
+
+def _validate_public_key(value: str, name: str) -> str:
+    decoded = _decode_public_key(value, name)
+    fixture_path = _DEVELOPMENT_PUBLIC_KEY_PATHS.get(name)
+    if fixture_path is not None:
+        try:
+            fixture = _decode_public_key(fixture_path.read_text(encoding="ascii"), name)
+        except (OSError, UnicodeError, BootstrapPreflightError):
+            fixture = None
+        if fixture is not None and decoded == fixture:
+            raise BootstrapPreflightError(
+                f"{name} contains development-only trust material"
+            )
+    return hashlib.sha256(decoded).hexdigest()
 
 
 def _validate_version(value: str, name: str) -> str:
@@ -176,7 +256,20 @@ def inspect_bootstrap_environment(
     """Validate compile-time production pins and optionally bind them to files."""
 
     values = os.environ if environment is None else environment
+    runtime_key_id = _validate_key_id(
+        _required(values, RUNTIME_KEY_ID_ENV), RUNTIME_KEY_ID_ENV
+    )
+    catalog_key_id = _validate_key_id(
+        _required(values, CATALOG_KEY_ID_ENV), CATALOG_KEY_ID_ENV
+    )
+    update_key_id = _validate_key_id(
+        _required(values, UPDATE_KEY_ID_ENV), UPDATE_KEY_ID_ENV
+    )
     runtime = {
+        "public_key_sha256": _validate_public_key(
+            _required_public_key(values, RUNTIME_PUBLIC_KEY_ENV), RUNTIME_PUBLIC_KEY_ENV
+        ),
+        "trust_key_id": runtime_key_id,
         "url": _validate_url(
             _required(values, "JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL"),
             "JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL",
@@ -196,10 +289,14 @@ def inspect_bootstrap_environment(
         "key_id": _validate_key_id(
             _required(values, "JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID"),
             "JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID",
-            RUNTIME_KEY_ID,
+            runtime_key_id,
         ),
     }
     catalog = {
+        "public_key_sha256": _validate_public_key(
+            _required_public_key(values, CATALOG_PUBLIC_KEY_ENV), CATALOG_PUBLIC_KEY_ENV
+        ),
+        "trust_key_id": catalog_key_id,
         "url": _validate_url(
             _required(values, "JINX_MODEL_CATALOG_BOOTSTRAP_URL"),
             "JINX_MODEL_CATALOG_BOOTSTRAP_URL",
@@ -219,8 +316,14 @@ def inspect_bootstrap_environment(
         "key_id": _validate_key_id(
             _required(values, "JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID"),
             "JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID",
-            CATALOG_KEY_ID,
+            catalog_key_id,
         ),
+    }
+    update = {
+        "public_key_sha256": _validate_public_key(
+            _required_public_key(values, UPDATE_PUBLIC_KEY_ENV), UPDATE_PUBLIC_KEY_ENV
+        ),
+        "trust_key_id": update_key_id,
     }
 
     for label, configured, path, is_catalog in (
@@ -240,7 +343,7 @@ def inspect_bootstrap_environment(
             raise BootstrapPreflightError(
                 f"{label} bootstrap pins do not match the selected signed envelope {path}"
             )
-    return {"runtime": runtime, "catalog": catalog}
+    return {"runtime": runtime, "catalog": catalog, "update": update}
 
 
 def build_parser() -> argparse.ArgumentParser:

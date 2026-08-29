@@ -128,3 +128,12 @@ fingerprint replaces Download with Review terms until the user accepts again.
 
 The development fixture demonstrates these states from the current registry
 shapes without including any copyrighted weight or real artifact claim.
+
+The signed build receives the catalog trust anchor through the protected
+`JINX_MODEL_CATALOG_PUBLIC_KEY` and `JINX_MODEL_CATALOG_KEY_ID` inputs.
+`src-tauri/build.rs` validates the 32-byte Ed25519 key, requires its ID to
+match `JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID`, and compiles the same key used by
+the first-run bootstrap verifier. Missing, zero-valued, development,
+malformed, or mismatched production inputs stop the build. Development keys
+are available only when the unsigned workflow explicitly selects its
+fixture-backed trust mode.
