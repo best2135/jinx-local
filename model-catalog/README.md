@@ -76,6 +76,18 @@ command emits deterministic JSON with each effective status and blocked reason.
 
 ## Later integration contract
 
+### First-run bootstrap
+
+The desktop does not ship model weights or a catalog fixture. A production
+build must compile all five `JINX_MODEL_CATALOG_BOOTSTRAP_*` values into the
+signed shell: HTTPS URL, exact envelope SHA-256, catalog ID, catalog version,
+and embedded key ID. Preflight rejects missing, development, or placeholder
+values and binds the pins to the selected envelope. If no update set is
+staged, Tauri fetches and verifies this catalog before onboarding, atomically
+caches it in the managed update directory, and writes only its embedded trust
+key for the API. A previously verified cache is usable offline; an invalid,
+unhashed, wrong-version, or wrong-key envelope never becomes a runtime config.
+
 ### Tauri
 
 1. Fetch the catalog as an explicit network operation and parse strict JSON.

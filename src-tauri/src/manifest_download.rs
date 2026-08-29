@@ -48,6 +48,78 @@ const COPY_BUFFER_SIZE: usize = 1024 * 1024;
 const EXTRACTION_MARKER_VERSION: u64 = 1;
 const MAX_EXTRACTION_MARKER_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES: u64 = 512 * 1024 * 1024 * 1024;
+const RUNTIME_BOOTSTRAP_URL_ENV: &str = "JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL";
+const RUNTIME_BOOTSTRAP_SHA256_ENV: &str = "JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256";
+const RUNTIME_BOOTSTRAP_ID_ENV: &str = "JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID";
+const RUNTIME_BOOTSTRAP_VERSION_ENV: &str = "JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION";
+const RUNTIME_BOOTSTRAP_KEY_ID_ENV: &str = "JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RuntimeBootstrapPins {
+    url: Url,
+    envelope_sha256: String,
+    manifest_id: String,
+    runtime_version: String,
+    key_id: String,
+}
+
+impl RuntimeBootstrapPins {
+    fn from_values(
+        url: Option<&str>,
+        envelope_sha256: Option<&str>,
+        manifest_id: Option<&str>,
+        runtime_version: Option<&str>,
+        key_id: Option<&str>,
+    ) -> Result<Self, ManifestError> {
+        let url = required_bootstrap_value(url, RUNTIME_BOOTSTRAP_URL_ENV)?;
+        let url = Url::parse(&url)
+            .map_err(|_| ManifestError::new("runtime bootstrap URL is malformed"))?;
+        if !is_secure_resource_url(&url) {
+            return Err(ManifestError::new(
+                "runtime bootstrap URL must be an HTTPS resource without credentials",
+            ));
+        }
+        let envelope_sha256 = required_bootstrap_value(
+            envelope_sha256,
+            RUNTIME_BOOTSTRAP_SHA256_ENV,
+        )?;
+        if envelope_sha256.len() != 64
+            || !envelope_sha256
+                .chars()
+                .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase())
+        {
+            return Err(ManifestError::new(
+                "runtime bootstrap SHA-256 must be a lowercase 64-character digest",
+            ));
+        }
+        let manifest_id = required_bootstrap_value(manifest_id, RUNTIME_BOOTSTRAP_ID_ENV)?;
+        if !is_manifest_id(&manifest_id) {
+            return Err(ManifestError::new(
+                "runtime bootstrap manifest ID is invalid",
+            ));
+        }
+        let runtime_version = required_bootstrap_value(
+            runtime_version,
+            RUNTIME_BOOTSTRAP_VERSION_ENV,
+        )?;
+        if !is_runtime_version(&runtime_version) {
+            return Err(ManifestError::new(
+                "runtime bootstrap version is invalid",
+            ));
+        }
+        let key_id = required_bootstrap_value(key_id, RUNTIME_BOOTSTRAP_KEY_ID_ENV)?;
+        if !is_key_id(&key_id) {
+            return Err(ManifestError::new("runtime bootstrap key ID is invalid"));
+        }
+        Ok(Self {
+            url,
+            envelope_sha256,
+            manifest_id,
+            runtime_version,
+            key_id,
+        })
+    }
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -449,16 +521,25 @@ impl ManifestManager {
     fn load_verified_manifest(&self, app: &AppHandle) -> Result<VerifiedEnvelope, String> {
         let root = storage_root(app)?;
         let envelope_path = root.join("current-envelope.json");
-        reject_non_regular(&envelope_path).map_err(string_error)?;
-        if let Ok(metadata) = fs::metadata(&envelope_path) {
-            if metadata.len() > MAX_ENVELOPE_BYTES {
-                return Err("signed runtime manifest is too large".to_owned());
+        let target = current_compatibility_target().map_err(string_error)?;
+
+        // A verified cache is the offline path.  If this build carries a
+        // bootstrap pin, it also binds the cache to the exact release that
+        // was compiled into the installer; an older signed runtime must not
+        // silently satisfy a newer desktop build.
+        let pins = runtime_bootstrap_pins().map_err(string_error)?;
+        if envelope_path.exists() {
+            if let Ok(verified) = read_cached_manifest(&envelope_path, &target) {
+                if bootstrap_manifest_matches(&verified, &pins) {
+                    return Ok(verified);
+                }
             }
         }
-        let raw = fs::read(&envelope_path)
-            .map_err(|error| format!("could not read the signed runtime manifest: {error}"))?;
-        let target = current_compatibility_target().map_err(string_error)?;
-        verify_envelope(&raw, Some(&target), false).map_err(string_error)
+
+        let raw = download_bootstrap_envelope(&pins.url).map_err(string_error)?;
+        let verified = verify_bootstrap_manifest(&raw, &target, &pins).map_err(string_error)?;
+        atomic_replace(&envelope_path, &raw).map_err(string_error)?;
+        Ok(verified)
     }
 
     fn run(
@@ -1452,6 +1533,154 @@ fn storage_root(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| format!("could not locate Jinx runtime data: {error}"))
 }
 
+fn runtime_bootstrap_pins() -> Result<RuntimeBootstrapPins, ManifestError> {
+    RuntimeBootstrapPins::from_values(
+        option_env!("JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL"),
+        option_env!("JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256"),
+        option_env!("JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID"),
+        option_env!("JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION"),
+        option_env!("JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID"),
+    )
+}
+
+fn required_bootstrap_value(value: Option<&str>, name: &str) -> Result<String, ManifestError> {
+    let value = value
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ManifestError::new(format!("{name} is not configured; release is blocked")))?;
+    if value.trim() != value || !value.is_ascii() {
+        return Err(ManifestError::new(format!("{name} contains invalid text")));
+    }
+    let lower = value.to_ascii_lowercase();
+    if lower.contains("development")
+        || lower.contains("placeholder")
+        || lower.contains("example.invalid")
+        || lower.starts_with("dev-")
+    {
+        return Err(ManifestError::new(format!(
+            "{name} contains development-only trust material"
+        )));
+    }
+    Ok(value.to_owned())
+}
+
+fn is_manifest_id(value: &str) -> bool {
+    let mut chars = value.chars();
+    value.len() >= 3
+        && value.len() <= 128
+        && chars
+            .next()
+            .is_some_and(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
+        && chars.all(|character| {
+            character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || matches!(character, '.' | '_' | '-')
+        })
+}
+
+fn is_runtime_version(value: &str) -> bool {
+    let boundary = value
+        .find(|character| matches!(character, '-' | '+'))
+        .unwrap_or(value.len());
+    let core = &value[..boundary];
+    let parts: Vec<&str> = core.split('.').collect();
+    (parts.len() == 3 || parts.len() == 4)
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|character| character.is_ascii_digit()))
+}
+
+fn is_key_id(value: &str) -> bool {
+    let mut chars = value.chars();
+    value.len() >= 3
+        && value.len() <= 64
+        && chars
+            .next()
+            .is_some_and(|character| character.is_ascii_alphanumeric())
+        && chars.all(|character| {
+            character.is_ascii_alphanumeric()
+                || matches!(character, '.' | '_' | '-')
+        })
+}
+
+fn read_cached_manifest(
+    path: &Path,
+    target: &crate::manifest::CompatibilityTarget,
+) -> Result<VerifiedEnvelope, ManifestError> {
+    reject_non_regular(path)?;
+    if let Ok(metadata) = fs::metadata(path) {
+        if metadata.len() > MAX_ENVELOPE_BYTES {
+            return Err(ManifestError::new("signed runtime manifest is too large"));
+        }
+    }
+    let raw = fs::read(path)
+        .map_err(|error| ManifestError::new(format!("could not read the signed runtime manifest: {error}")))?;
+    verify_envelope(&raw, Some(target), false)
+}
+
+fn bootstrap_manifest_matches(
+    verified: &VerifiedEnvelope,
+    pins: &RuntimeBootstrapPins,
+) -> bool {
+    format!("{:x}", Sha256::digest(&verified.raw_envelope)) == pins.envelope_sha256
+        && verified.envelope.key_id == pins.key_id
+        && verified.envelope.payload.manifest_id == pins.manifest_id
+        && verified.envelope.payload.release.runtime_version == pins.runtime_version
+}
+
+fn verify_bootstrap_manifest(
+    raw: &[u8],
+    target: &crate::manifest::CompatibilityTarget,
+    pins: &RuntimeBootstrapPins,
+) -> Result<VerifiedEnvelope, ManifestError> {
+    let verified = verify_envelope(raw, Some(target), false)?;
+    if !bootstrap_manifest_matches(&verified, pins) {
+        return Err(ManifestError::new(
+            "runtime bootstrap envelope does not match its pinned key, version, ID, or SHA-256",
+        ));
+    }
+    Ok(verified)
+}
+
+fn download_bootstrap_envelope(url: &Url) -> Result<Vec<u8>, ManifestError> {
+    let client = Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(Policy::custom(|attempt| {
+            if attempt.previous().len() >= 3 {
+                attempt.stop()
+            } else if is_secure_resource_url(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .build()
+        .map_err(|_| ManifestError::new("could not initialize the secure runtime bootstrap downloader"))?;
+    let mut response = client
+        .get(url.clone())
+        .send()
+        .map_err(|_| ManifestError::new("runtime manifest bootstrap request failed"))?;
+    if response.status() != StatusCode::OK || !is_secure_resource_url(response.url()) {
+        return Err(ManifestError::new(
+            "runtime manifest bootstrap response was unsafe or unexpected",
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_ENVELOPE_BYTES)
+    {
+        return Err(ManifestError::new("signed runtime bootstrap envelope is too large"));
+    }
+    let mut bytes = Vec::new();
+    response
+        .read_to_end(&mut bytes)
+        .map_err(|_| ManifestError::new("could not read the signed runtime bootstrap envelope"))?;
+    if bytes.len() as u64 > MAX_ENVELOPE_BYTES {
+        return Err(ManifestError::new("signed runtime bootstrap envelope is too large"));
+    }
+    Ok(bytes)
+}
+
 fn state_path(root: &Path) -> PathBuf {
     root.join("state.json")
 }
@@ -2005,6 +2234,52 @@ mod tests {
         ] {
             assert!(!is_secure_resource_url(&Url::parse(value).expect("URL parses")));
         }
+    }
+
+    #[test]
+    fn runtime_bootstrap_pins_require_all_production_values() {
+        let error = RuntimeBootstrapPins::from_values(
+            None,
+            Some(&"a".repeat(64)),
+            Some("jinx-runtime-2026"),
+            Some("2026.8.0"),
+            Some("release-2026"),
+        )
+        .expect_err("a missing URL must block bootstrap");
+        assert!(error.to_string().contains(RUNTIME_BOOTSTRAP_URL_ENV));
+
+        let error = RuntimeBootstrapPins::from_values(
+            Some("https://example.invalid/development/envelope.json"),
+            Some(&"a".repeat(64)),
+            Some("jinx-runtime-2026"),
+            Some("2026.8.0"),
+            Some("release-2026"),
+        )
+        .expect_err("development URL must block bootstrap");
+        assert!(error.to_string().contains("development-only"));
+    }
+
+    #[test]
+    fn runtime_bootstrap_pins_reject_bad_digest_and_version() {
+        let error = RuntimeBootstrapPins::from_values(
+            Some("https://downloads.example.com/runtime/envelope.json"),
+            Some(&"A".repeat(64)),
+            Some("jinx-runtime-2026"),
+            Some("2026.8.0"),
+            Some("release-2026"),
+        )
+        .expect_err("uppercase digest must block bootstrap");
+        assert!(error.to_string().contains("SHA-256"));
+
+        let error = RuntimeBootstrapPins::from_values(
+            Some("https://downloads.example.com/runtime/envelope.json"),
+            Some(&"a".repeat(64)),
+            Some("jinx-runtime-2026"),
+            Some("not-a-version"),
+            Some("release-2026"),
+        )
+        .expect_err("non-semver version must block bootstrap");
+        assert!(error.to_string().contains("version"));
     }
 
     #[test]

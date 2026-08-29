@@ -123,6 +123,18 @@ anchor.
 
 ## Tauri integration contract
 
+### First-run bootstrap
+
+The desktop does not ship runtime archives or a manifest fixture. A production
+build must compile all five `JINX_RUNTIME_MANIFEST_BOOTSTRAP_*` values into the
+signed shell: HTTPS URL, exact envelope SHA-256, manifest ID, runtime version,
+and embedded key ID. The release preflight rejects missing, development, or
+placeholder values and binds the pins to the selected envelope. On first run,
+Tauri fetches that URL with HTTPS-only redirects, verifies the embedded
+Ed25519 key plus every pin, and atomically caches the envelope under its
+Jinx-owned app-data directory. Later starts use only that verified cache when
+offline; a failed or mismatched cache is never promoted or executed.
+
 The future verifier should treat the Python implementation and this document
 as the wire contract:
 

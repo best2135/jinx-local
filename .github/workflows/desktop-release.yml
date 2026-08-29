@@ -121,6 +121,16 @@ jobs:
           JINX_RUNTIME_MANIFEST_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_KEY_ID }}
           JINX_MODEL_CATALOG_PUBLIC_KEY: ${{ secrets.JINX_MODEL_CATALOG_PUBLIC_KEY }}
           JINX_MODEL_CATALOG_KEY_ID: ${{ secrets.JINX_MODEL_CATALOG_KEY_ID }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256 }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_URL: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_URL }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_SHA256: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_SHA256 }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_ID: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_ID }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_VERSION: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_VERSION }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID }}
           WINDOWS_CODESIGN_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CODESIGN_CERTIFICATE_BASE64 }}
           WINDOWS_CODESIGN_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_CERTIFICATE_PASSWORD }}
         run: |
@@ -129,6 +139,16 @@ jobs:
             "JINX_RUNTIME_MANIFEST_KEY_ID" = $env:JINX_RUNTIME_MANIFEST_KEY_ID
             "JINX_MODEL_CATALOG_PUBLIC_KEY" = $env:JINX_MODEL_CATALOG_PUBLIC_KEY
             "JINX_MODEL_CATALOG_KEY_ID" = $env:JINX_MODEL_CATALOG_KEY_ID
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL" = $env:JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256" = $env:JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID" = $env:JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION" = $env:JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID" = $env:JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID
+            "JINX_MODEL_CATALOG_BOOTSTRAP_URL" = $env:JINX_MODEL_CATALOG_BOOTSTRAP_URL
+            "JINX_MODEL_CATALOG_BOOTSTRAP_SHA256" = $env:JINX_MODEL_CATALOG_BOOTSTRAP_SHA256
+            "JINX_MODEL_CATALOG_BOOTSTRAP_ID" = $env:JINX_MODEL_CATALOG_BOOTSTRAP_ID
+            "JINX_MODEL_CATALOG_BOOTSTRAP_VERSION" = $env:JINX_MODEL_CATALOG_BOOTSTRAP_VERSION
+            "JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID" = $env:JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID
             "WINDOWS_CODESIGN_CERTIFICATE_BASE64" = $env:WINDOWS_CODESIGN_CERTIFICATE_BASE64
             "WINDOWS_CODESIGN_CERTIFICATE_PASSWORD" = $env:WINDOWS_CODESIGN_CERTIFICATE_PASSWORD
           }
@@ -148,6 +168,20 @@ jobs:
           }
           if ($env:JINX_MODEL_CATALOG_KEY_ID -match "^(dev|example)[-_.]") {
             throw "development model-catalog key ID cannot authorize a signed release"
+          }
+          foreach ($name in @(
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL",
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256",
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID",
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION",
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID",
+            "JINX_MODEL_CATALOG_BOOTSTRAP_URL",
+            "JINX_MODEL_CATALOG_BOOTSTRAP_SHA256",
+            "JINX_MODEL_CATALOG_BOOTSTRAP_ID",
+            "JINX_MODEL_CATALOG_BOOTSTRAP_VERSION",
+            "JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID"
+          )) {
+            "$name=$([Environment]::GetEnvironmentVariable($name))" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
 
       - name: Write protected public trust keys without logging them
@@ -173,9 +207,9 @@ jobs:
           npx tsc --noEmit --pretty false
           npm run lint
           npm run test:unit
-          python -m ruff check api scripts/desktop_release.py
+          python -m ruff check api scripts/desktop_release.py scripts/desktop_bootstrap_preflight.py
           python -m compileall -q api scripts
-          python -m unittest api.tests.test_desktop_release api.tests.test_runtime_manifests api.tests.test_model_catalog api.tests.test_release_compliance -v
+          python -m unittest api.tests.test_desktop_release api.tests.test_desktop_bootstrap_preflight api.tests.test_runtime_manifests api.tests.test_model_catalog api.tests.test_release_compliance -v
           cargo fmt --all -- --check
           cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
 
@@ -209,6 +243,18 @@ jobs:
           "JINX_RUNTIME_MANIFEST_PATH=$manifest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "JINX_CATALOG_ENVELOPE_PATH=$catalog" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "JINX_COMPLIANCE_INVENTORY_PATH=$inventory" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify immutable first-run bootstrap pins
+        shell: pwsh
+        run: |
+          $bootstrap = Join-Path $env:RUNNER_TEMP "jinx-desktop-bootstrap-preflight.json"
+          python scripts/desktop_bootstrap_preflight.py `
+            --runtime-envelope $env:JINX_RUNTIME_MANIFEST_PATH `
+            --catalog-envelope $env:JINX_CATALOG_ENVELOPE_PATH | Out-File -FilePath $bootstrap -Encoding utf8
+          if ($LASTEXITCODE -ne 0) {
+            throw "production bootstrap preflight failed; URL, embedded key ID, exact hash, and contract version/ID must be configured"
+          }
+          "JINX_DESKTOP_BOOTSTRAP_PREFLIGHT=$bootstrap" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build the release candidate NSIS installer
         run: npm run desktop:build
@@ -381,6 +427,7 @@ jobs:
             ${{ github.workspace }}/src-tauri/target/release/bundle/nsis
             ${{ github.workspace }}/src-tauri/target/release/jinx-desktop.exe
             ${{ runner.temp }}/jinx-desktop-preflight.json
+            ${{ runner.temp }}/jinx-desktop-bootstrap-preflight.json
             ${{ runner.temp }}/jinx-api-handshake.*.log
             ${{ runner.temp }}/jinx-compliance-release
 

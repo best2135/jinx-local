@@ -54,6 +54,61 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const COPY_BUFFER_SIZE: usize = 1024 * 1024;
 const STATE_VERSION: u64 = 1;
 const MAX_INTEGER: u64 = i64::MAX as u64;
+const CATALOG_BOOTSTRAP_URL_ENV: &str = "JINX_MODEL_CATALOG_BOOTSTRAP_URL";
+const CATALOG_BOOTSTRAP_SHA256_ENV: &str = "JINX_MODEL_CATALOG_BOOTSTRAP_SHA256";
+const CATALOG_BOOTSTRAP_ID_ENV: &str = "JINX_MODEL_CATALOG_BOOTSTRAP_ID";
+const CATALOG_BOOTSTRAP_VERSION_ENV: &str = "JINX_MODEL_CATALOG_BOOTSTRAP_VERSION";
+const CATALOG_BOOTSTRAP_KEY_ID_ENV: &str = "JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID";
+const CATALOG_BOOTSTRAP_CACHE_NAME: &str = "bootstrap-catalog-envelope.json";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CatalogBootstrapPins {
+    url: Url,
+    envelope_sha256: String,
+    catalog_id: String,
+    catalog_version: String,
+    key_id: String,
+}
+
+impl CatalogBootstrapPins {
+    fn from_values(
+        url: Option<&str>,
+        envelope_sha256: Option<&str>,
+        catalog_id: Option<&str>,
+        catalog_version: Option<&str>,
+        key_id: Option<&str>,
+    ) -> Result<Self, UpdateError> {
+        let url = required_catalog_bootstrap_value(url, CATALOG_BOOTSTRAP_URL_ENV)?;
+        expect_url(&url, CATALOG_BOOTSTRAP_URL_ENV, false)?;
+        let url = Url::parse(&url)
+            .map_err(|_| UpdateError::new("model-catalog bootstrap URL is malformed"))?;
+
+        let envelope_sha256 = required_catalog_bootstrap_value(
+            envelope_sha256,
+            CATALOG_BOOTSTRAP_SHA256_ENV,
+        )?;
+        expect_sha256(&envelope_sha256, CATALOG_BOOTSTRAP_SHA256_ENV)?;
+
+        let catalog_id = required_catalog_bootstrap_value(catalog_id, CATALOG_BOOTSTRAP_ID_ENV)?;
+        expect_id(&catalog_id, CATALOG_BOOTSTRAP_ID_ENV, 3, 128)?;
+
+        let catalog_version = required_catalog_bootstrap_value(
+            catalog_version,
+            CATALOG_BOOTSTRAP_VERSION_ENV,
+        )?;
+        expect_version(&catalog_version, CATALOG_BOOTSTRAP_VERSION_ENV)?;
+
+        let key_id = required_catalog_bootstrap_value(key_id, CATALOG_BOOTSTRAP_KEY_ID_ENV)?;
+        expect_key_id(&key_id, CATALOG_BOOTSTRAP_KEY_ID_ENV)?;
+        Ok(Self {
+            url,
+            envelope_sha256,
+            catalog_id,
+            catalog_version,
+            key_id,
+        })
+    }
+}
 
 // Keep the native update planner tied to the schema that the managed API
 // actually applies.  This source is compiled into the desktop shell so a
@@ -1437,11 +1492,16 @@ impl UpdateManager {
             return Ok(None);
         }
         let root = storage_root(app)?;
+        ensure_directory(&root).map_err(string_error)?;
         let Some(state) = load_state(&root).map_err(string_error)? else {
-            return Ok(None);
+            return load_bootstrap_catalog(&root).map_err(string_error);
         };
         if state.phase != "staged" && state.phase != "applied" {
-            return Ok(None);
+            // Update checks persist an idle/available/up-to-date state before
+            // the first runtime launch.  Those states do not own a catalog;
+            // use the immutable first-run bootstrap until a verified update
+            // set takes over.
+            return load_bootstrap_catalog(&root).map_err(string_error);
         }
         let Some(entry_id) = state.entry_id.as_deref() else {
             return Ok(None);
@@ -2117,6 +2177,165 @@ fn storage_root(app: &AppHandle) -> Result<PathBuf, String> {
         .app_data_dir()
         .map(|path| path.join("updates"))
         .map_err(|error| format!("could not locate Jinx update data: {error}"))
+}
+
+fn catalog_bootstrap_pins() -> Result<Option<CatalogBootstrapPins>, UpdateError> {
+    let values = [
+        option_env!("JINX_MODEL_CATALOG_BOOTSTRAP_URL"),
+        option_env!("JINX_MODEL_CATALOG_BOOTSTRAP_SHA256"),
+        option_env!("JINX_MODEL_CATALOG_BOOTSTRAP_ID"),
+        option_env!("JINX_MODEL_CATALOG_BOOTSTRAP_VERSION"),
+        option_env!("JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID"),
+    ];
+    if values.iter().all(|value| value.is_none()) {
+        return Ok(None);
+    }
+    CatalogBootstrapPins::from_values(
+        values[0], values[1], values[2], values[3], values[4],
+    )
+    .map(Some)
+}
+
+fn required_catalog_bootstrap_value(
+    value: Option<&str>,
+    name: &str,
+) -> Result<String, UpdateError> {
+    let value = value
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| UpdateError::new(format!("{name} is not configured; release is blocked")))?;
+    if value.trim() != value || !value.is_ascii() {
+        return Err(UpdateError::new(format!("{name} contains invalid text")));
+    }
+    let lower = value.to_ascii_lowercase();
+    if lower.contains("development")
+        || lower.contains("placeholder")
+        || lower.contains("example.invalid")
+        || lower.starts_with("dev-")
+    {
+        return Err(UpdateError::new(format!(
+            "{name} contains development-only trust material"
+        )));
+    }
+    Ok(value.to_owned())
+}
+
+fn load_bootstrap_catalog(root: &Path) -> Result<Option<CatalogRuntimeConfig>, UpdateError> {
+    ensure_directory(root)?;
+    let path = root.join(CATALOG_BOOTSTRAP_CACHE_NAME);
+    let pins = catalog_bootstrap_pins()?;
+    if path.exists() {
+        let Some(pins) = pins.as_ref() else {
+            if cfg!(debug_assertions) {
+                return Ok(None);
+            }
+            return Err(UpdateError::new(
+                "model-catalog bootstrap cache exists but its production pins are not configured",
+            ));
+        };
+        let bytes = read_bootstrap_catalog(&path)?;
+        verify_bootstrap_catalog(&bytes, pins)?;
+        return write_bootstrap_catalog_key(root, &path, pins).map(Some);
+    }
+
+    let Some(pins) = pins else {
+        if cfg!(debug_assertions) {
+            return Ok(None);
+        }
+        return Err(UpdateError::new(
+            "no production model-catalog bootstrap is configured",
+        ));
+    };
+    let bytes = download_bootstrap_catalog(&pins.url)?;
+    verify_bootstrap_catalog(&bytes, &pins)?;
+    write_atomic(&path, &bytes)?;
+    write_bootstrap_catalog_key(root, &path, &pins).map(Some)
+}
+
+fn read_bootstrap_catalog(path: &Path) -> Result<Vec<u8>, UpdateError> {
+    reject_non_regular(path)?;
+    if let Ok(metadata) = fs::metadata(path) {
+        if metadata.len() > MAX_ENVELOPE_BYTES {
+            return Err(UpdateError::new("signed model-catalog bootstrap envelope is too large"));
+        }
+    }
+    let bytes = fs::read(path)
+        .map_err(|error| UpdateError::new(format!("could not read model-catalog bootstrap envelope: {error}")))?;
+    if bytes.len() as u64 > MAX_ENVELOPE_BYTES {
+        return Err(UpdateError::new("signed model-catalog bootstrap envelope is too large"));
+    }
+    Ok(bytes)
+}
+
+fn verify_bootstrap_catalog(
+    bytes: &[u8],
+    pins: &CatalogBootstrapPins,
+) -> Result<(), UpdateError> {
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    if digest != pins.envelope_sha256 {
+        return Err(UpdateError::new(
+            "model-catalog bootstrap envelope SHA-256 does not match its pinned digest",
+        ));
+    }
+    verify_signed_component(
+        bytes,
+        "jinx.model-catalog",
+        &pins.catalog_id,
+        &pins.catalog_version,
+        &pins.key_id,
+        true,
+        false,
+    )
+}
+
+fn download_bootstrap_catalog(url: &Url) -> Result<Vec<u8>, UpdateError> {
+    let mut response = secure_client()?
+        .get(url.clone())
+        .send()
+        .map_err(|_| UpdateError::new("model-catalog bootstrap request failed"))?;
+    if response.status() != StatusCode::OK || !is_secure_url(response.url()) {
+        return Err(UpdateError::new(
+            "model-catalog bootstrap response was unsafe or unexpected",
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_ENVELOPE_BYTES)
+    {
+        return Err(UpdateError::new("signed model-catalog bootstrap envelope is too large"));
+    }
+    let mut bytes = Vec::new();
+    response
+        .read_to_end(&mut bytes)
+        .map_err(|_| UpdateError::new("could not read signed model-catalog bootstrap envelope"))?;
+    if bytes.len() as u64 > MAX_ENVELOPE_BYTES {
+        return Err(UpdateError::new("signed model-catalog bootstrap envelope is too large"));
+    }
+    Ok(bytes)
+}
+
+fn write_bootstrap_catalog_key(
+    root: &Path,
+    catalog_path: &Path,
+    pins: &CatalogBootstrapPins,
+) -> Result<CatalogRuntimeConfig, UpdateError> {
+    let public_key = trusted_nested_key_bytes(&pins.key_id, true, false)?;
+    let public_key_path = root.join("catalog-public-key.bin");
+    write_atomic(&public_key_path, &public_key)?;
+    verify_file(
+        &public_key_path,
+        public_key.len() as u64,
+        &format!("{:x}", Sha256::digest(public_key)),
+    )?;
+    let canonical_catalog_path = fs::canonicalize(catalog_path)
+        .map_err(|_| UpdateError::new("managed model-catalog bootstrap cache is unavailable"))?;
+    let canonical_key_path = fs::canonicalize(&public_key_path)
+        .map_err(|_| UpdateError::new("managed model-catalog trust key is unavailable"))?;
+    Ok(CatalogRuntimeConfig {
+        path: canonical_catalog_path,
+        public_key_path: canonical_key_path,
+        key_id: pins.key_id.clone(),
+        allow_development: false,
+    })
 }
 
 fn state_path(root: &Path) -> PathBuf {
@@ -3005,6 +3224,52 @@ mod tests {
         assert!(expect_key_id("Release-2026", "key").is_ok());
         assert!(expect_utc_timestamp("2026-02-29T00:00:00Z", "timestamp").is_err());
         assert!(expect_utc_timestamp("2024-02-29T00:00:00Z", "timestamp").is_ok());
+    }
+
+    #[test]
+    fn catalog_bootstrap_pins_require_complete_production_identity() {
+        let error = CatalogBootstrapPins::from_values(
+            None,
+            Some(&"a".repeat(64)),
+            Some("jinx-catalog-2026"),
+            Some("2026.8.0"),
+            Some("catalog-2026"),
+        )
+        .expect_err("a missing URL must block catalog bootstrap");
+        assert!(error.to_string().contains(CATALOG_BOOTSTRAP_URL_ENV));
+
+        let error = CatalogBootstrapPins::from_values(
+            Some("https://downloads.example.com/catalog/envelope.json"),
+            Some(&"a".repeat(64)),
+            Some("jinx-catalog-2026"),
+            Some("2026.8.0"),
+            Some("dev-catalog-2026"),
+        )
+        .expect_err("development key IDs must block catalog bootstrap");
+        assert!(error.to_string().contains("development-only"));
+    }
+
+    #[test]
+    fn catalog_bootstrap_pins_reject_bad_hash_and_version() {
+        let error = CatalogBootstrapPins::from_values(
+            Some("https://downloads.example.com/catalog/envelope.json"),
+            Some(&"A".repeat(64)),
+            Some("jinx-catalog-2026"),
+            Some("2026.8.0"),
+            Some("catalog-2026"),
+        )
+        .expect_err("uppercase digest must block catalog bootstrap");
+        assert!(error.to_string().contains("SHA-256"));
+
+        let error = CatalogBootstrapPins::from_values(
+            Some("https://downloads.example.com/catalog/envelope.json"),
+            Some(&"a".repeat(64)),
+            Some("jinx-catalog-2026"),
+            Some("not-a-version"),
+            Some("catalog-2026"),
+        )
+        .expect_err("malformed versions must block catalog bootstrap");
+        assert!(error.to_string().contains("version"));
     }
 
     #[test]

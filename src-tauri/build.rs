@@ -1,3 +1,17 @@
 fn main() {
+    for variable in [
+        "JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL",
+        "JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256",
+        "JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID",
+        "JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION",
+        "JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID",
+        "JINX_MODEL_CATALOG_BOOTSTRAP_URL",
+        "JINX_MODEL_CATALOG_BOOTSTRAP_SHA256",
+        "JINX_MODEL_CATALOG_BOOTSTRAP_ID",
+        "JINX_MODEL_CATALOG_BOOTSTRAP_VERSION",
+        "JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID",
+    ] {
+        println!("cargo:rerun-if-env-changed={variable}");
+    }
     tauri_build::build()
 }
