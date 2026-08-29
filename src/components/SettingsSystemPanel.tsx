@@ -7,25 +7,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-
-interface GpuInfo {
-  index: number;
-  name: string;
-  utilization_pct: number;
-  vram_used_mb: number;
-  vram_total_mb: number;
-  temp_c: number;
-}
-
-interface ContainerInfo {
-  name: string;
-  status: "healthy" | "down";
-}
-
-interface SystemHealth {
-  gpu: GpuInfo[];
-  containers: ContainerInfo[];
-}
+import { useJinxClient } from "@/components/JinxClientProvider";
+import type { JinxSystemHealth } from "@/lib/jinx-client/types";
 
 interface SettingsSystemPanelProps {
   installedChatModels: number;
@@ -50,17 +33,15 @@ export function SettingsSystemPanel({
   videoModelCount,
   installedVideoModels,
 }: SettingsSystemPanelProps) {
-  const [health, setHealth] = useState<SystemHealth | null>(null);
+  const client = useJinxClient();
+  const [health, setHealth] = useState<JinxSystemHealth | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await fetch("/api/system/health/web", { cache: "no-store" });
-      const payload = (await response.json().catch(() => null)) as SystemHealth | { error?: string } | null;
-      if (!response.ok) throw new Error(payload && "error" in payload ? payload.error : "local services unavailable");
-      setHealth(payload as SystemHealth);
+      setHealth(await client.system.get());
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "local services unavailable");
@@ -68,7 +49,7 @@ export function SettingsSystemPanel({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [client]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void refresh(), 0);

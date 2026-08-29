@@ -261,6 +261,101 @@ export interface JinxImageLoraList {
   max_stack_size: number;
 }
 
+export interface JinxMcpServerConfig {
+  name: string;
+  url: string;
+  enabled: boolean;
+}
+
+/** Product-facing settings shape shared by web and desktop workspaces. */
+export interface JinxSettings {
+  name: string;
+  tagline: string;
+  systemPrompt: string;
+  /** Empty in desktop mode until Windows Credential Manager commands exist. */
+  hfToken: string;
+  chatModel: string;
+  imageModel: string;
+  videoModel: string;
+  internetEnabled: boolean;
+  mcpServers: JinxMcpServerConfig[];
+  toolRouterModel: string;
+  defaultCharacterId: string | null;
+}
+
+export type JinxCredentialStore = "self-hosted" | "windows-credential-manager" | "unavailable";
+
+export interface JinxSettingsCapabilities {
+  /** Mobile pairing is intentionally unavailable in the desktop beta. */
+  mobilePairing: boolean;
+  /** Credential writes are blocked until the native secure store exists. */
+  credentialStore: JinxCredentialStore;
+  mcpCredentialStore: JinxCredentialStore;
+}
+
+export interface JinxSettingsUpdate {
+  name: string;
+  tagline: string;
+  systemPrompt: string;
+  hfToken: string;
+  chatModel: string;
+  imageModel: string;
+  videoModel: string;
+  internetEnabled: boolean;
+  mcpServers: JinxMcpServerConfig[];
+  toolRouterModel: string;
+}
+
+export interface JinxCharacterInput {
+  name: string;
+  role: string;
+  goal: string;
+  backstory?: string;
+  style_instructions?: string;
+  model_override?: string | null;
+  allow_web_search?: boolean;
+  allow_web_fetch?: boolean;
+  allowed_mcp_urls?: string[];
+  lora_defaults?: Record<string, JinxLoraSelection[]>;
+}
+
+export interface JinxCharacterNote {
+  id: string;
+  character_id: string;
+  type: "memory" | "lore";
+  title: string;
+  keywords: string;
+  content: string;
+  normalized_hash: string;
+  source_session_id: string | null;
+  auto_generated: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface JinxSystemHealth {
+  gpu: DiagnosticGpu[];
+  containers: Array<{
+    name: string;
+    status: "healthy" | "down";
+  }>;
+}
+
+export interface JinxDeviceInfo {
+  id: string;
+  name: string;
+  created_at: string;
+  last_seen_at: string;
+  revoked: boolean;
+}
+
+export interface JinxPairingStart {
+  code: string;
+  expires_at: string;
+  /** Present only for self-hosted LAN/Tailscale pairing. */
+  host?: string | null;
+}
+
 export type JinxModelKind = "image" | "video" | "chat";
 
 export interface JinxModelDownloadStatus {

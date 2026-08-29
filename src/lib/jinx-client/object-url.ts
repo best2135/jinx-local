@@ -145,8 +145,8 @@ export function useCharacterAvatarObjectUrl(
       registry.clear();
     };
 
-    void client.chat
-      .readCharacterAvatar(characterId, updatedAt)
+    void client.characters
+      .readAvatar(characterId, updatedAt)
       .then((blob) => {
         const objectUrl = registry.create(blob);
         if (cancelled) {

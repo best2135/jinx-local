@@ -6,6 +6,7 @@ import QRCode from "qrcode";
 import { useEffect, useMemo, useState } from "react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useJinxClient } from "@/components/JinxClientProvider";
 import { InstalledModelPicker } from "@/components/InstalledModelPicker";
 import { SettingsSystemPanel } from "@/components/SettingsSystemPanel";
 import { ModelLibrary } from "@/components/settings/ModelLibrary";
@@ -21,19 +22,19 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import type { CharacterInfo, ImageLoraInfo, McpServerConfig, ModelInfo, ModelKind } from "@/lib/api";
-
-interface DeviceInfo {
-  id: string;
-  name: string;
-  created_at: string;
-  last_seen_at: string;
-  revoked: boolean;
-}
+import type {
+  JinxCharacterInfo as CharacterInfo,
+  JinxDeviceInfo as DeviceInfo,
+  JinxImageLoraInfo as ImageLoraInfo,
+  JinxMcpServerConfig as McpServerConfig,
+  JinxModelInfo as ModelInfo,
+  JinxModelKind as ModelKind,
+} from "@/lib/jinx-client/types";
 
 const DEVICE_POLL_MS = 3000;
 
 function PairedDevicesSection() {
+  const client = useJinxClient();
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
   const [pairing, setPairing] = useState<{ code: string; expiresAt: string; qrDataUrl: string } | null>(null);
   const [pairingNetwork, setPairingNetwork] = useState<"lan" | "tailscale">("lan");
@@ -45,11 +46,9 @@ function PairedDevicesSection() {
 
   async function refreshDevices(): Promise<DeviceInfo[] | null> {
     try {
-      const res = await fetch("/api/devices");
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "couldn't load devices");
+      const data = await client.connections.list();
       setDevices(data.devices);
-      return data.devices as DeviceInfo[];
+      return data.devices;
     } catch (err) {
       setError(err instanceof Error ? err.message : "couldn't load devices");
       setDevices((current) => current ?? []);
@@ -61,9 +60,7 @@ function PairedDevicesSection() {
     let cancelled = false;
     async function loadDevices() {
       try {
-        const res = await fetch("/api/devices");
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error ?? "couldn't load devices");
+        const data = await client.connections.list();
         if (!cancelled) setDevices(data.devices);
       } catch (err) {
         if (!cancelled) {
@@ -76,7 +73,7 @@ function PairedDevicesSection() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [client]);
 
   // While a QR code is showing, poll for the moment a new device shows up
   // (the phone completing /api/pairing/complete) and dismiss the code once
@@ -104,13 +101,7 @@ function PairedDevicesSection() {
     setError(null);
     setPairingPending(true);
     try {
-      const res = await fetch("/api/pairing/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ network: pairingNetwork }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "couldn't start pairing");
+      const data = await client.connections.startPairing(pairingNetwork);
       const payload = JSON.stringify({ host: data.host ?? window.location.origin, code: data.code });
       const qrDataUrl = await QRCode.toDataURL(payload, { margin: 1, width: 220 });
       setPairing({ code: data.code, expiresAt: data.expires_at, qrDataUrl });
@@ -125,11 +116,7 @@ function PairedDevicesSection() {
     setError(null);
     setRevokingId(id);
     try {
-      const res = await fetch(`/api/devices/${id}`, { method: "DELETE" });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? "couldn't revoke device");
-      }
+      await client.connections.revoke(id);
       await refreshDevices();
       setRevokeTarget(null);
     } catch (err) {
@@ -330,6 +317,30 @@ function normalizeSettingsSection(value: string | null): SettingsSection | null 
   return null;
 }
 
+export interface SettingsClientProps {
+  initialName: string;
+  initialTagline: string;
+  initialSystemPrompt: string;
+  initialHfToken: string;
+  initialChatModel: string;
+  initialImageModel: string;
+  initialVideoModel: string;
+  initialInternetEnabled: boolean;
+  initialMcpServers: McpServerConfig[];
+  initialToolRouterModel: string;
+  initialChatModelInstalled: boolean;
+  installedChatModels: ModelInfo[];
+  settingsAvailable: boolean;
+  imageModels: ModelInfo[];
+  imageModelsAvailable: boolean;
+  imageLoras: ImageLoraInfo[];
+  videoModels: ModelInfo[];
+  videoModelsAvailable: boolean;
+  initialCharacters: CharacterInfo[];
+  initialDefaultCharacterId: string | null;
+  charactersAvailable: boolean;
+}
+
 export function SettingsClient({
   initialName,
   initialTagline,
@@ -352,29 +363,9 @@ export function SettingsClient({
   initialCharacters,
   initialDefaultCharacterId,
   charactersAvailable,
-}: {
-  initialName: string;
-  initialTagline: string;
-  initialSystemPrompt: string;
-  initialHfToken: string;
-  initialChatModel: string;
-  initialImageModel: string;
-  initialVideoModel: string;
-  initialInternetEnabled: boolean;
-  initialMcpServers: McpServerConfig[];
-  initialToolRouterModel: string;
-  initialChatModelInstalled: boolean;
-  installedChatModels: ModelInfo[];
-  settingsAvailable: boolean;
-  imageModels: ModelInfo[];
-  imageModelsAvailable: boolean;
-  imageLoras: ImageLoraInfo[];
-  videoModels: ModelInfo[];
-  videoModelsAvailable: boolean;
-  initialCharacters: CharacterInfo[];
-  initialDefaultCharacterId: string | null;
-  charactersAvailable: boolean;
-}) {
+}: SettingsClientProps) {
+  const client = useJinxClient();
+  const settingsWritable = settingsAvailable && client.settings.capabilities.credentialStore !== "unavailable";
   const [name, setName] = useState(initialName);
   const [tagline, setTagline] = useState(initialTagline);
   const [systemPrompt, setSystemPrompt] = useState(initialSystemPrompt);
@@ -470,50 +461,44 @@ export function SettingsClient({
   }, [isDirty]);
 
   async function save() {
-    if (!settingsAvailable) return;
+    if (!settingsWritable) return;
     setPending(true);
     setError(null);
     setSaved(false);
     try {
-      const res = await fetch("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name,
-          tagline,
-          system_prompt: systemPrompt,
-          hf_token: hfToken,
-          chat_model: chatModel,
-          image_model: imageModel,
-          video_model: videoModel,
-          internet_enabled: internetEnabled,
-          mcp_servers: mcpServers,
-          tool_router_model: toolRouterModel,
-        }),
+      const data = await client.settings.update({
+        name,
+        tagline,
+        systemPrompt,
+        hfToken,
+        chatModel,
+        imageModel,
+        videoModel,
+        internetEnabled,
+        mcpServers,
+        toolRouterModel,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "save failed");
       setName(data.name);
       setTagline(data.tagline);
-      setSystemPrompt(data.system_prompt);
-      setHfToken(data.hf_token);
-      setChatModel(data.chat_model);
-      setImageModel(data.image_model ?? imageModel);
-      setVideoModel(data.video_model ?? videoModel);
-      setInternetEnabled(data.internet_enabled === true);
-      setMcpServers(Array.isArray(data.mcp_servers) ? data.mcp_servers : mcpServers);
-      setToolRouterModel(data.tool_router_model ?? toolRouterModel);
+      setSystemPrompt(data.systemPrompt);
+      setHfToken(data.hfToken);
+      setChatModel(data.chatModel);
+      setImageModel(data.imageModel);
+      setVideoModel(data.videoModel);
+      setInternetEnabled(data.internetEnabled);
+      setMcpServers(data.mcpServers);
+      setToolRouterModel(data.toolRouterModel);
       setPersisted({
         name: data.name,
         tagline: data.tagline,
-        systemPrompt: data.system_prompt,
-        hfToken: data.hf_token,
-        chatModel: data.chat_model,
-        imageModel: data.image_model ?? imageModel,
-        videoModel: data.video_model ?? videoModel,
-        internetEnabled: data.internet_enabled === true,
-        mcpServers: Array.isArray(data.mcp_servers) ? data.mcp_servers : mcpServers,
-        toolRouterModel: data.tool_router_model ?? toolRouterModel,
+        systemPrompt: data.systemPrompt,
+        hfToken: data.hfToken,
+        chatModel: data.chatModel,
+        imageModel: data.imageModel,
+        videoModel: data.videoModel,
+        internetEnabled: data.internetEnabled,
+        mcpServers: data.mcpServers,
+        toolRouterModel: data.toolRouterModel,
       });
       setSaved(true);
     } catch (err) {
@@ -533,12 +518,18 @@ export function SettingsClient({
 
   const visibleSections = useMemo(() => {
     const query = settingsSearch.trim().toLowerCase();
-    if (!query) return SETTINGS_SECTIONS;
-    return SETTINGS_SECTIONS.filter(
+    const availableSections = SETTINGS_SECTIONS.filter(
+      (section) => section.id !== "devices" || client.connections.mobilePairing,
+    );
+    if (!query) return availableSections;
+    return availableSections.filter(
       (section) => `${section.label} ${section.description}`.toLowerCase().includes(query),
     );
-  }, [settingsSearch]);
-  const activeSectionDetails = SETTINGS_SECTIONS.find((section) => section.id === activeSection) ?? SETTINGS_SECTIONS[0];
+  }, [client.connections.mobilePairing, settingsSearch]);
+  const effectiveActiveSection =
+    !client.connections.mobilePairing && activeSection === "devices" ? "general" : activeSection;
+  const activeSectionDetails =
+    visibleSections.find((section) => section.id === effectiveActiveSection) ?? SETTINGS_SECTIONS[0];
 
   return (
     <Dialog
@@ -586,7 +577,7 @@ export function SettingsClient({
                       </p>
                       <div className="flex gap-1 sm:flex-col">
                         {groupSections.map(({ id, label, Icon }) => {
-                          const active = activeSection === id;
+                          const active = effectiveActiveSection === id;
                           return (
                             <Button
                               key={id}
@@ -636,10 +627,15 @@ export function SettingsClient({
                 Couldn&rsquo;t load saved settings. Check that the local API is running, then refresh this page. Editing is disabled so blank fallback values cannot overwrite your configuration.
               </div>
             )}
-        {activeSection === "general" && (
+            {settingsAvailable && !settingsWritable && (
+              <div role="status" className="mb-6 rounded-lg border bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
+                Secure credential storage is not available in this desktop build yet. Settings that could overwrite credentials are read-only until Windows Credential Manager integration is installed.
+              </div>
+            )}
+        {effectiveActiveSection === "general" && (
           <section id="general" aria-labelledby="general-content-heading">
             <h3 id="general-content-heading" className="mb-3 text-lg font-semibold tracking-[-0.02em]">Behavior</h3>
-            <fieldset disabled={!settingsAvailable} className="disabled:opacity-60">
+            <fieldset disabled={!settingsWritable} className="disabled:opacity-60">
               <div className="divide-y rounded-xl border">
                 <div className="grid gap-4 px-5 py-6 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] sm:items-start">
                   <div>
@@ -680,10 +676,10 @@ export function SettingsClient({
           </section>
         )}
 
-        {activeSection === "internet" && (
+        {effectiveActiveSection === "internet" && (
           <section id="internet" aria-labelledby="internet-content-heading">
             <h3 id="internet-content-heading" className="mb-3 text-lg font-semibold tracking-[-0.02em]">Connection</h3>
-            <fieldset disabled={!settingsAvailable} className="space-y-8 disabled:opacity-60">
+            <fieldset disabled={!settingsWritable} className="space-y-8 disabled:opacity-60">
               <div className="divide-y rounded-xl border">
                 <div className="flex flex-col gap-4 px-5 py-6 sm:flex-row sm:items-center sm:justify-between">
                   <div>
@@ -726,7 +722,7 @@ export function SettingsClient({
                     helperText="Only installed Ollama models with native tool support appear here."
                     loadError={null}
                     emptyMessage="No installed model supports tool calling."
-                    disabled={!settingsAvailable}
+                    disabled={!settingsWritable}
                     menuPlacement="below"
                   />
                 </div>
@@ -816,7 +812,7 @@ export function SettingsClient({
           </section>
         )}
 
-        {activeSection === "models" && (
+        {effectiveActiveSection === "models" && (
           <section id="models" aria-labelledby="model-library-heading">
             <ModelLibrary
               chatModel={chatModel}
@@ -846,7 +842,7 @@ export function SettingsClient({
                 setHfToken(value);
                 setSaved(false);
               }}
-              settingsAvailable={settingsAvailable}
+              settingsAvailable={settingsWritable}
               downloadKind={downloadKind}
               downloadKey={downloadKey}
             />
@@ -869,14 +865,14 @@ export function SettingsClient({
                 <p role="status">You have unsaved changes.</p>
               )}
             </div>
-            <Button type="submit" disabled={pending || !settingsAvailable || !isDirty} className="shrink-0">
+            <Button type="submit" disabled={pending || !settingsWritable || !isDirty} className="shrink-0">
               {pending ? "Saving…" : "Save changes"}
             </Button>
           </div>
         )}
           </form>
 
-          {activeSection === "characters" && (
+          {effectiveActiveSection === "characters" && (
             <section id="characters" aria-label="Character agents">
               <CharacterSettings
                 initialCharacters={initialCharacters}
@@ -891,14 +887,14 @@ export function SettingsClient({
             </section>
           )}
 
-          {activeSection === "devices" && (
+          {effectiveActiveSection === "devices" && client.connections.mobilePairing && (
             <section id="devices" aria-labelledby="devices-heading" className="flex flex-col gap-5">
               <h3 id="devices-heading" className="sr-only">Paired devices</h3>
             <PairedDevicesSection />
             </section>
           )}
 
-          {activeSection === "system" && (
+          {effectiveActiveSection === "system" && (
             <section aria-labelledby="system-heading">
               <h3 id="system-heading" className="sr-only">Local system status</h3>
               <SettingsSystemPanel

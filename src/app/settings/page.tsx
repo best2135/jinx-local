@@ -5,7 +5,7 @@ import { Suspense } from "react";
 import { getAssistantSettings, getChatModels, getChatModelStatus, getImageLoras, getImageModels, getVideoModels, listCharacters } from "@/lib/api";
 import { LOCAL_USER_ID } from "@/lib/current-user";
 
-import { SettingsClient } from "./SettingsClient";
+import { SettingsWorkspace } from "@/components/workspaces/SettingsWorkspace";
 
 export const metadata: Metadata = {
   title: "Settings - Jinx AI",
@@ -89,7 +89,7 @@ export default async function SettingsPage() {
         </div>
       }
     >
-      <SettingsClient
+      <SettingsWorkspace
         initialName={settings.name}
         initialTagline={settings.tagline}
         initialSystemPrompt={settings.system_prompt}

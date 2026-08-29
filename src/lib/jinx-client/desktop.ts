@@ -1,6 +1,7 @@
 import { consumeChatStream } from "./chat-stream";
 import { JinxClientError } from "./errors";
 import type { ArchiveOperationName, JinxClient } from "./port";
+import { fromSettingsWire, type SettingsWireResponse } from "./settings-contract";
 import {
   type ArchiveGeneration,
   type BackupImportResult,
@@ -22,13 +23,18 @@ import {
   type DesktopComponentStatus,
   type DesktopHandshake,
   type DiagnosticsSnapshot,
+  type JinxCharacterInput,
   type JinxCharacterInfo,
+  type JinxCharacterNote,
+  type JinxImageLoraInfo,
   type JinxImageJob,
   type JinxImageJobStatus,
   type JinxImageLoraList,
   type JinxModelDownloadStatus,
   type JinxModelKind,
   type JinxModelInfo,
+  type JinxSettingsUpdate,
+  type JinxSystemHealth,
   type ModelCatalogAcceptance,
   type ModelCatalogDownloadStatus,
   type ModelCatalogEntryAction,
@@ -424,6 +430,208 @@ export function createDesktopJinxClient(
         "couldn't read the local startup handshake",
       );
       return parseDesktopHandshake(payload);
+    },
+    settings: {
+      capabilities: {
+        mobilePairing: false,
+        credentialStore: "unavailable",
+        mcpCredentialStore: "unavailable",
+      },
+      async get() {
+        const payload = await requestJson<SettingsWireResponse>("/settings", undefined, "couldn't load settings");
+        // FastAPI's legacy response includes the secret for the self-hosted
+        // UI. Desktop intentionally discards it at the adapter boundary until
+        // a Tauri Credential Manager command can own that exchange.
+        return fromSettingsWire(payload, "");
+      },
+      async update(_input: JinxSettingsUpdate) {
+        void _input;
+        // Sending a full legacy settings payload would either persist a new HF
+        // token through SQLite or clear an existing one. Fail closed until the
+        // native secure-store command and a partial settings endpoint exist.
+        throw new JinxClientError(
+          "desktop credential storage is unavailable until Windows Credential Manager integration is installed",
+          501,
+        );
+      },
+    },
+    characters: {
+      async list(includeArchived = false) {
+        return requestJson<{ characters: JinxCharacterInfo[]; default_character_id: string | null }>(
+          withQuery("/characters", { user_id: DESKTOP_USER_ID, include_archived: includeArchived }),
+          undefined,
+          "character service is unavailable",
+        );
+      },
+      async create(input: JinxCharacterInput) {
+        return requestJson<JinxCharacterInfo>(
+          "/characters",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ user_id: DESKTOP_USER_ID, ...input }),
+          },
+          "character service is unavailable",
+        );
+      },
+      async update(id: string, input: Partial<JinxCharacterInput>) {
+        return requestJson<JinxCharacterInfo>(
+          `/characters/${encodeURIComponent(id)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              user_id: DESKTOP_USER_ID,
+              ...input,
+              ...(Object.prototype.hasOwnProperty.call(input, "model_override")
+                ? { update_model_override: true }
+                : {}),
+            }),
+          },
+          "character service is unavailable",
+        );
+      },
+      async setDefault(id: string | null) {
+        return requestJson<{ character_id: string | null }>(
+          "/characters/default",
+          {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ user_id: DESKTOP_USER_ID, character_id: id }),
+          },
+          "couldn't update the default character",
+        );
+      },
+      async listNotes(id: string) {
+        return requestJson<{ notes: JinxCharacterNote[] }>(
+          withQuery(`/characters/${encodeURIComponent(id)}/notes`, { user_id: DESKTOP_USER_ID }),
+          undefined,
+          "couldn't load character notes",
+        );
+      },
+      async createNote(id: string, input) {
+        return requestJson<JinxCharacterNote>(
+          `/characters/${encodeURIComponent(id)}/notes`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ user_id: DESKTOP_USER_ID, ...input }),
+          },
+          "couldn't save character note",
+        );
+      },
+      async updateNote(id: string, noteId: string, input) {
+        return requestJson<JinxCharacterNote>(
+          `/characters/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ user_id: DESKTOP_USER_ID, ...input }),
+          },
+          "couldn't save character note",
+        );
+      },
+      async deleteNote(id: string, noteId: string) {
+        return requestJson<{ ok: boolean }>(
+          withQuery(`/characters/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`, { user_id: DESKTOP_USER_ID }),
+          { method: "DELETE" },
+          "couldn't delete character note",
+        );
+      },
+      async archive(id: string) {
+        return requestJson<JinxCharacterInfo>(
+          `/characters/${encodeURIComponent(id)}/archive`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ user_id: DESKTOP_USER_ID }),
+          },
+          "couldn't archive character",
+        );
+      },
+      async restore(id: string) {
+        return requestJson<JinxCharacterInfo>(
+          `/characters/${encodeURIComponent(id)}/restore`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ user_id: DESKTOP_USER_ID }),
+          },
+          "couldn't restore character",
+        );
+      },
+      async delete(id: string) {
+        return requestJson<{ ok: boolean }>(
+          withQuery(`/characters/${encodeURIComponent(id)}`, { user_id: DESKTOP_USER_ID }),
+          { method: "DELETE" },
+          "couldn't delete character",
+        );
+      },
+      async importContext(input) {
+        return requestJson<CharacterImportContextResult>(
+          "/characters/import-context",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ user_id: DESKTOP_USER_ID, ...input }),
+          },
+          "couldn't import saved Context",
+        );
+      },
+      async readAvatar(id: string) {
+        return requestBlob(
+          withQuery(`/characters/${encodeURIComponent(id)}/avatar`, { user_id: DESKTOP_USER_ID }),
+          undefined,
+          "profile picture not found",
+        );
+      },
+      async updateAvatar(id: string, data: Blob, contentType: string) {
+        return requestJson<JinxCharacterInfo>(
+          withQuery(`/characters/${encodeURIComponent(id)}/avatar`, { user_id: DESKTOP_USER_ID }),
+          { method: "PUT", headers: { "Content-Type": contentType }, body: data },
+          "couldn't update profile picture",
+        );
+      },
+      async deleteAvatar(id: string) {
+        return requestJson<JinxCharacterInfo>(
+          withQuery(`/characters/${encodeURIComponent(id)}/avatar`, { user_id: DESKTOP_USER_ID }),
+          { method: "DELETE" },
+          "couldn't remove profile picture",
+        );
+      },
+    },
+    loras: {
+      async list() {
+        return requestJson<JinxImageLoraList>("/image/loras", undefined, "couldn't load image LoRAs");
+      },
+      async update(id, input) {
+        return requestJson<JinxImageLoraInfo>(
+          `/image/loras/${encodeURIComponent(id)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(input),
+          },
+          "couldn't update LoRA metadata",
+        );
+      },
+    },
+    system: {
+      async get() {
+        return requestJson<JinxSystemHealth>("/system/health", undefined, "local services unavailable");
+      },
+    },
+    connections: {
+      mobilePairing: false,
+      async list() {
+        throw new JinxClientError("mobile pairing is unavailable in the desktop edition", 501);
+      },
+      async startPairing() {
+        throw new JinxClientError("mobile pairing is unavailable in the desktop edition", 501);
+      },
+      async revoke() {
+        throw new JinxClientError("mobile pairing is unavailable in the desktop edition", 501);
+      },
     },
     archive: {
       async clear() {

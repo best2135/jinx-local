@@ -1,6 +1,7 @@
 import { JinxClientError } from "./errors";
 import { consumeChatStream } from "./chat-stream";
 import type { ArchiveOperationName, JinxClient } from "./port";
+import { fromSettingsWire, toSettingsWire, type SettingsWireResponse } from "./settings-contract";
 import {
   type CharacterImportContextInput,
   type CharacterImportContextResult,
@@ -28,12 +29,18 @@ import {
   type ModelCatalogStatus,
   type DiagnosticsSnapshot,
   type JinxCharacterInfo,
+  type JinxCharacterInput,
+  type JinxCharacterNote,
+  type JinxDeviceInfo,
   type JinxImageJob,
+  type JinxImageLoraInfo,
   type JinxImageJobStatus,
   type JinxImageLoraList,
   type JinxModelDownloadStatus,
   type JinxModelKind,
   type JinxModelInfo,
+  type JinxSettingsUpdate,
+  type JinxSystemHealth,
 } from "./types";
 
 type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -281,6 +288,204 @@ export function createSelfHostedJinxClient({
         "couldn't read the local startup handshake",
       );
       return parseDesktopHandshake(payload);
+    },
+    settings: {
+      capabilities: {
+        mobilePairing: true,
+        credentialStore: "self-hosted",
+        mcpCredentialStore: "self-hosted",
+      },
+      async get() {
+        const payload = await requestJson<SettingsWireResponse>("/api/settings", undefined, "couldn't load settings");
+        return fromSettingsWire(payload);
+      },
+      async update(input: JinxSettingsUpdate) {
+        const payload = await requestJson<SettingsWireResponse>(
+          "/api/settings",
+          {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(toSettingsWire(input)),
+          },
+          "couldn't save settings",
+        );
+        return fromSettingsWire(payload);
+      },
+    },
+    characters: {
+      async list(includeArchived = false) {
+        const query = includeArchived ? "?includeArchived=true" : "";
+        return requestJson<{ characters: JinxCharacterInfo[]; default_character_id: string | null }>(
+          `/api/characters${query}`,
+          undefined,
+          "character service is unavailable",
+        );
+      },
+      async create(input: JinxCharacterInput) {
+        return requestJson<JinxCharacterInfo>(
+          "/api/characters",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(input),
+          },
+          "character service is unavailable",
+        );
+      },
+      async update(id: string, input: Partial<JinxCharacterInput>) {
+        return requestJson<JinxCharacterInfo>(
+          `/api/characters/${encodeURIComponent(id)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(input),
+          },
+          "character service is unavailable",
+        );
+      },
+      async setDefault(id: string | null) {
+        return requestJson<{ character_id: string | null }>(
+          "/api/characters/default",
+          {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ characterId: id }),
+          },
+          "couldn't update the default character",
+        );
+      },
+      async listNotes(id: string) {
+        return requestJson<{ notes: JinxCharacterNote[] }>(
+          `/api/characters/${encodeURIComponent(id)}/notes`,
+          undefined,
+          "couldn't load character notes",
+        );
+      },
+      async createNote(id: string, input) {
+        return requestJson<JinxCharacterNote>(
+          `/api/characters/${encodeURIComponent(id)}/notes`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(input),
+          },
+          "couldn't save character note",
+        );
+      },
+      async updateNote(id: string, noteId: string, input) {
+        return requestJson<JinxCharacterNote>(
+          `/api/characters/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(input),
+          },
+          "couldn't save character note",
+        );
+      },
+      async deleteNote(id: string, noteId: string) {
+        return requestJson<{ ok: boolean }>(
+          `/api/characters/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`,
+          { method: "DELETE" },
+          "couldn't delete character note",
+        );
+      },
+      async archive(id: string) {
+        return requestJson<JinxCharacterInfo>(
+          `/api/characters/${encodeURIComponent(id)}/archive`,
+          { method: "POST" },
+          "couldn't archive character",
+        );
+      },
+      async restore(id: string) {
+        return requestJson<JinxCharacterInfo>(
+          `/api/characters/${encodeURIComponent(id)}/restore`,
+          { method: "POST" },
+          "couldn't restore character",
+        );
+      },
+      async delete(id: string) {
+        return requestJson<{ ok: boolean }>(
+          `/api/characters/${encodeURIComponent(id)}`,
+          { method: "DELETE" },
+          "couldn't delete character",
+        );
+      },
+      async importContext(input) {
+        return requestJson<CharacterImportContextResult>(
+          "/api/characters/import-context",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(input),
+          },
+          "couldn't import saved Context",
+        );
+      },
+      async readAvatar(id: string, updatedAt?: string | null) {
+        const query = updatedAt ? `?v=${encodeURIComponent(updatedAt)}` : "";
+        const response = await request(
+          `/api/characters/${encodeURIComponent(id)}/avatar${query}`,
+          undefined,
+          "profile picture not found",
+        );
+        return response.blob();
+      },
+      async updateAvatar(id: string, data: Blob, contentType: string) {
+        return requestJson<JinxCharacterInfo>(
+          `/api/characters/${encodeURIComponent(id)}/avatar`,
+          { method: "PUT", headers: { "Content-Type": contentType }, body: data },
+          "couldn't update profile picture",
+        );
+      },
+      async deleteAvatar(id: string) {
+        return requestJson<JinxCharacterInfo>(
+          `/api/characters/${encodeURIComponent(id)}/avatar`,
+          { method: "DELETE" },
+          "couldn't remove profile picture",
+        );
+      },
+    },
+    loras: {
+      async list() {
+        return requestJson<JinxImageLoraList>("/api/loras", undefined, "couldn't load image LoRAs");
+      },
+      async update(id, input) {
+        return requestJson<JinxImageLoraInfo>(
+          "/api/loras",
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id, ...input }),
+          },
+          "couldn't update LoRA metadata",
+        );
+      },
+    },
+    system: {
+      async get() {
+        return requestJson<JinxSystemHealth>("/api/system/health/web", undefined, "local services unavailable");
+      },
+    },
+    connections: {
+      mobilePairing: true,
+      async list() {
+        return requestJson<{ devices: JinxDeviceInfo[] }>("/api/devices", undefined, "couldn't load devices");
+      },
+      async startPairing(network = "lan") {
+        return requestJson("/api/pairing/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ network }),
+        }, "couldn't start pairing");
+      },
+      async revoke(id: string) {
+        return requestJson<{ ok: boolean }>(
+          `/api/devices/${encodeURIComponent(id)}`,
+          { method: "DELETE" },
+          "couldn't revoke device",
+        );
+      },
     },
     archive: {
       async clear() {

@@ -12,13 +12,22 @@ import type {
   ChatStreamHandlers,
   ChatStreamInput,
   DesktopHandshake,
+  JinxCharacterInput,
   JinxCharacterInfo,
+  JinxCharacterNote,
+  JinxDeviceInfo,
   JinxImageJob,
+  JinxImageLoraInfo,
   JinxImageJobStatus,
   JinxImageLoraList,
   JinxModelDownloadStatus,
   JinxModelKind,
   JinxModelInfo,
+  JinxPairingStart,
+  JinxSettings,
+  JinxSettingsCapabilities,
+  JinxSettingsUpdate,
+  JinxSystemHealth,
   ModelCatalogAcceptance,
   ModelCatalogDownloadStatus,
   ModelCatalogSnapshot,
@@ -44,6 +53,49 @@ export interface ArchivePort {
 export interface DiagnosticsPort {
   get(): Promise<DiagnosticsSnapshot>;
   createSupportBundle(): Promise<Blob>;
+}
+
+export interface SettingsPort {
+  readonly capabilities: JinxSettingsCapabilities;
+  get(): Promise<JinxSettings>;
+  update(input: JinxSettingsUpdate): Promise<JinxSettings>;
+}
+
+export interface CharacterPort {
+  list(includeArchived?: boolean): Promise<{ characters: JinxCharacterInfo[]; default_character_id: string | null }>;
+  create(input: JinxCharacterInput): Promise<JinxCharacterInfo>;
+  update(id: string, input: Partial<JinxCharacterInput>): Promise<JinxCharacterInfo>;
+  setDefault(id: string | null): Promise<{ character_id: string | null }>;
+  listNotes(id: string): Promise<{ notes: JinxCharacterNote[] }>;
+  createNote(id: string, input: Pick<JinxCharacterNote, "type" | "title" | "keywords" | "content">): Promise<JinxCharacterNote>;
+  updateNote(id: string, noteId: string, input: Pick<JinxCharacterNote, "title" | "keywords" | "content">): Promise<JinxCharacterNote>;
+  deleteNote(id: string, noteId: string): Promise<{ ok: boolean }>;
+  archive(id: string): Promise<JinxCharacterInfo>;
+  restore(id: string): Promise<JinxCharacterInfo>;
+  delete(id: string): Promise<{ ok: boolean }>;
+  importContext(input: CharacterImportContextInput): Promise<CharacterImportContextResult>;
+  readAvatar(id: string, updatedAt?: string | null): Promise<Blob>;
+  updateAvatar(id: string, data: Blob, contentType: string): Promise<JinxCharacterInfo>;
+  deleteAvatar(id: string): Promise<JinxCharacterInfo>;
+}
+
+export interface LoraPort {
+  list(): Promise<JinxImageLoraList>;
+  update(
+    id: string,
+    input: Pick<JinxImageLoraInfo, "label" | "family" | "trigger_words" | "default_strength">,
+  ): Promise<JinxImageLoraInfo>;
+}
+
+export interface SystemPort {
+  get(): Promise<JinxSystemHealth>;
+}
+
+export interface ConnectionsPort {
+  readonly mobilePairing: boolean;
+  list(): Promise<{ devices: JinxDeviceInfo[] }>;
+  startPairing(network?: "lan" | "tailscale"): Promise<JinxPairingStart>;
+  revoke(id: string): Promise<{ ok: boolean }>;
 }
 
 export interface BackupPort {
@@ -105,6 +157,11 @@ export interface ModelDownloadPort {
 export interface JinxClient {
   handshake(): Promise<DesktopHandshake>;
   archive: ArchivePort;
+  settings: SettingsPort;
+  characters: CharacterPort;
+  loras: LoraPort;
+  system: SystemPort;
+  connections: ConnectionsPort;
   chat: ChatPort;
   image: ImagePort;
   modelDownloads: ModelDownloadPort;

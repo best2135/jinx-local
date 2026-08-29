@@ -30,9 +30,18 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { loadChatContext } from "@/lib/chat-storage";
-import { characterAvatarUrl } from "@/lib/character-avatar";
 import { cropImageToBlob } from "@/lib/crop-image";
-import type { CharacterInfo, CharacterNote, ImageLoraInfo, LoraSelection, McpServerConfig, ModelInfo } from "@/lib/api";
+import { useCharacterAvatarObjectUrl } from "@/lib/jinx-client/object-url";
+import { useJinxClient } from "@/components/JinxClientProvider";
+import type {
+  JinxCharacterInfo as CharacterInfo,
+  JinxCharacterInput,
+  JinxCharacterNote as CharacterNote,
+  JinxImageLoraInfo as ImageLoraInfo,
+  JinxLoraSelection as LoraSelection,
+  JinxMcpServerConfig as McpServerConfig,
+  JinxModelInfo as ModelInfo,
+} from "@/lib/jinx-client/types";
 import { cn } from "@/lib/utils";
 
 interface CharacterDraft {
@@ -111,13 +120,19 @@ function canonicalMcpUrl(value: string) {
   }
 }
 
-async function readResponse(response: Response) {
-  const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!response.ok) {
-    const message = typeof data.error === "string" ? data.error : "character request failed";
-    throw new Error(message);
-  }
-  return data;
+function CharacterAvatarImage({
+  client,
+  characterId,
+  updatedAt,
+  alt,
+}: {
+  client: ReturnType<typeof useJinxClient>;
+  characterId: string;
+  updatedAt?: string | null;
+  alt: string;
+}) {
+  const src = useCharacterAvatarObjectUrl(client, characterId, updatedAt);
+  return src ? <AvatarImage src={src} alt={alt} /> : null;
 }
 
 export function CharacterSettings({
@@ -139,6 +154,7 @@ export function CharacterSettings({
   mcpServers: McpServerConfig[];
   assistantName: string;
 }) {
+  const client = useJinxClient();
   const [characters, setCharacters] = useState(initialCharacters);
   const [defaultCharacterId, setDefaultCharacterId] = useState(initialDefaultCharacterId);
   const [selectedId, setSelectedId] = useState<string | null>(initialCharacters[0]?.id ?? null);
@@ -186,10 +202,10 @@ export function CharacterSettings({
   useEffect(() => {
     if (!selectedId || creating) return;
     let cancelled = false;
-    void fetch(`/api/characters/${encodeURIComponent(selectedId)}/notes`)
-      .then(readResponse)
+    void client.characters
+      .listNotes(selectedId)
       .then((data) => {
-        if (!cancelled) setNotes(Array.isArray(data.notes) ? (data.notes as CharacterNote[]) : []);
+        if (!cancelled) setNotes(data.notes);
       })
       .catch((cause) => {
         if (!cancelled) {
@@ -200,7 +216,7 @@ export function CharacterSettings({
     return () => {
       cancelled = true;
     };
-  }, [creating, selectedId]);
+  }, [client, creating, selectedId]);
 
   function chooseCharacter(character: CharacterInfo) {
     setSelectedId(character.id);
@@ -238,19 +254,13 @@ export function CharacterSettings({
     setError(null);
     setMessage(null);
     try {
-      const payload: Record<string, unknown> = { ...draft };
+      const payload: JinxCharacterInput = { ...draft };
       if (!creating && selected && draft.model_override === selected.model_override) {
         delete payload.model_override;
       }
-      const response = await fetch(
-        creating ? "/api/characters" : `/api/characters/${encodeURIComponent(selected?.id ?? "")}`,
-        {
-          method: creating ? "POST" : "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        },
-      );
-      const data = (await readResponse(response)) as unknown as CharacterInfo;
+      const data = creating
+        ? await client.characters.create(payload)
+        : await client.characters.update(selected?.id ?? "", payload);
       updateCharacterInList(data);
       setSelectedId(data.id);
       setCreating(false);
@@ -268,13 +278,8 @@ export function CharacterSettings({
     setPending(true);
     setError(null);
     try {
-      const response = await fetch("/api/characters/default", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ characterId }),
-      });
-      const data = await readResponse(response);
-      setDefaultCharacterId(typeof data.character_id === "string" ? data.character_id : null);
+      const data = await client.characters.setDefault(characterId);
+      setDefaultCharacterId(data.character_id);
       setMessage(characterId ? "New web chats will start with this character." : "New web chats will start without a character.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "couldn’t update the default character");
@@ -289,11 +294,9 @@ export function CharacterSettings({
     setError(null);
     try {
       const archived = selected.archived_at === null;
-      const response = await fetch(
-        `/api/characters/${encodeURIComponent(selected.id)}/${archived ? "archive" : "restore"}`,
-        { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
-      );
-      const data = (await readResponse(response)) as unknown as CharacterInfo;
+      const data = archived
+        ? await client.characters.archive(selected.id)
+        : await client.characters.restore(selected.id);
       updateCharacterInList(data);
       setDraft(characterDraft(data));
       if (archived && defaultCharacterId === data.id) setDefaultCharacterId(null);
@@ -320,18 +323,13 @@ export function CharacterSettings({
     setError(null);
     setMessage(null);
     try {
-      const response = await fetch("/api/characters/import-context", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          assistant_name: assistantName,
-          persona: context.persona,
-          memories: context.memories,
-          lore: context.lore,
-        }),
+      const result = await client.characters.importContext({
+        assistant_name: assistantName,
+        persona: context.persona,
+        memories: context.memories,
+        lore: context.lore,
       });
-      const result = await readResponse(response);
-      const imported = result.character as unknown as CharacterInfo;
+      const imported = result.character;
       updateCharacterInList(imported);
       setDefaultCharacterId(imported.id);
       setSelectedId(imported.id);
@@ -339,9 +337,8 @@ export function CharacterSettings({
       setDraft(characterDraft(imported));
       setNotes(null);
       try {
-        const notesResponse = await fetch(`/api/characters/${encodeURIComponent(imported.id)}/notes`);
-        const notesData = await readResponse(notesResponse);
-        setNotes(Array.isArray(notesData.notes) ? (notesData.notes as CharacterNote[]) : []);
+        const notesData = await client.characters.listNotes(imported.id);
+        setNotes(notesData.notes);
       } catch {
         setNotes([]);
       }
@@ -363,12 +360,7 @@ export function CharacterSettings({
     setError(null);
     setMessage(null);
     try {
-      const response = await fetch(`/api/characters/${encodeURIComponent(selected.id)}/avatar`, {
-        method: "PUT",
-        headers: { "Content-Type": contentType },
-        body: data,
-      });
-      const character = (await readResponse(response)) as unknown as CharacterInfo;
+      const character = await client.characters.updateAvatar(selected.id, data, contentType);
       updateCharacterInList(character);
       setMessage("Profile picture updated.");
     } catch (cause) {
@@ -425,10 +417,7 @@ export function CharacterSettings({
     setError(null);
     setMessage(null);
     try {
-      const response = await fetch(`/api/characters/${encodeURIComponent(selected.id)}/avatar`, {
-        method: "DELETE",
-      });
-      const data = (await readResponse(response)) as unknown as CharacterInfo;
+      const data = await client.characters.deleteAvatar(selected.id);
       updateCharacterInList(data);
       setMessage("Profile picture removed.");
     } catch (cause) {
@@ -444,22 +433,18 @@ export function CharacterSettings({
     setError(null);
     try {
       const editing = Boolean(noteDraft.id);
-      const response = await fetch(
-        editing
-          ? `/api/characters/${encodeURIComponent(selected.id)}/notes/${encodeURIComponent(noteDraft.id ?? "")}`
-          : `/api/characters/${encodeURIComponent(selected.id)}/notes`,
-        {
-          method: editing ? "PATCH" : "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...(!editing ? { type: noteDraft.type } : {}),
+      const savedNote = editing
+        ? await client.characters.updateNote(selected.id, noteDraft.id ?? "", {
             title: noteDraft.title,
             keywords: noteDraft.keywords,
             content: noteDraft.content,
-          }),
-        },
-      );
-      const savedNote = (await readResponse(response)) as unknown as CharacterNote;
+          })
+        : await client.characters.createNote(selected.id, {
+            type: noteDraft.type,
+            title: noteDraft.title,
+            keywords: noteDraft.keywords,
+            content: noteDraft.content,
+          });
       setNotes((current) => {
         const values = current ?? [];
         return editing
@@ -480,11 +465,7 @@ export function CharacterSettings({
     setNotesPending(true);
     setError(null);
     try {
-      const response = await fetch(
-        `/api/characters/${encodeURIComponent(selected.id)}/notes/${encodeURIComponent(noteToDelete.id)}`,
-        { method: "DELETE" },
-      );
-      await readResponse(response);
+      await client.characters.deleteNote(selected.id, noteToDelete.id);
       setNotes((current) => (current ?? []).filter((note) => note.id !== noteToDelete.id));
       setNoteToDelete(null);
       setMessage("Note removed.");
@@ -565,8 +546,10 @@ export function CharacterSettings({
               >
                 <Avatar size="sm">
                   {character.avatar_updated_at && (
-                    <AvatarImage
-                      src={characterAvatarUrl(character.id, character.avatar_updated_at)}
+                    <CharacterAvatarImage
+                      client={client}
+                      characterId={character.id}
+                      updatedAt={character.avatar_updated_at}
                       alt=""
                     />
                   )}
@@ -619,8 +602,10 @@ export function CharacterSettings({
             <div className="flex flex-wrap items-center gap-4 rounded-xl border p-4">
               <Avatar className="size-20">
                 {selected?.avatar_updated_at && (
-                  <AvatarImage
-                    src={characterAvatarUrl(selected.id, selected.avatar_updated_at)}
+                  <CharacterAvatarImage
+                    client={client}
+                    characterId={selected.id}
+                    updatedAt={selected.avatar_updated_at}
                     alt={`${selected.name} profile picture`}
                   />
                 )}

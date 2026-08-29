@@ -7,9 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { ImageLoraInfo } from "@/lib/api";
+import { useJinxClient } from "@/components/JinxClientProvider";
+import type { JinxImageLoraInfo } from "@/lib/jinx-client/types";
 
-function LoraRow({ item, onSaved }: { item: ImageLoraInfo; onSaved: (item: ImageLoraInfo) => void }) {
+function LoraRow({ item, onSaved }: { item: JinxImageLoraInfo; onSaved: (item: JinxImageLoraInfo) => void }) {
+  const client = useJinxClient();
   const [label, setLabel] = useState(item.label);
   const [family, setFamily] = useState(item.family);
   const [triggers, setTriggers] = useState(item.trigger_words.join(", "));
@@ -21,20 +23,13 @@ function LoraRow({ item, onSaved }: { item: ImageLoraInfo; onSaved: (item: Image
     setPending(true);
     setMessage(null);
     try {
-      const response = await fetch("/api/loras", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: item.id,
-          label,
-          family,
-          trigger_words: triggers.split(",").map((value) => value.trim()).filter(Boolean),
-          default_strength: Number(strength),
-        }),
+      const data = await client.loras.update(item.id, {
+        label,
+        family,
+        trigger_words: triggers.split(",").map((value) => value.trim()).filter(Boolean),
+        default_strength: Number(strength),
       });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error ?? "couldn’t save LoRA metadata");
-      onSaved(data as ImageLoraInfo);
+      onSaved(data);
       setMessage("Saved");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "couldn’t save LoRA metadata");
@@ -55,7 +50,7 @@ function LoraRow({ item, onSaved }: { item: ImageLoraInfo; onSaved: (item: Image
       </div>
       <div className="space-y-2">
         <Label>Training family</Label>
-        <Select value={family} onValueChange={(value) => setFamily(value as ImageLoraInfo["family"])}>
+        <Select value={family} onValueChange={(value) => setFamily(value as JinxImageLoraInfo["family"])}>
           <SelectTrigger><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="unconfigured">Not configured</SelectItem>
@@ -79,7 +74,7 @@ function LoraRow({ item, onSaved }: { item: ImageLoraInfo; onSaved: (item: Image
   );
 }
 
-export function LoraLibrarySettings({ initialLoras }: { initialLoras: ImageLoraInfo[] }) {
+export function LoraLibrarySettings({ initialLoras }: { initialLoras: JinxImageLoraInfo[] }) {
   const [loras, setLoras] = useState(initialLoras);
 
   return (
