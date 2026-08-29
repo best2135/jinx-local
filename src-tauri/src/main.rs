@@ -12,6 +12,7 @@ use std::{
 
 mod components;
 pub(crate) mod credentials;
+mod dialog;
 mod runtime;
 mod manifest;
 mod manifest_download;
@@ -502,6 +503,9 @@ fn main() {
             update_cancel,
             update_apply_on_restart,
             update_rollback,
+            dialog::desktop_pick_folder,
+            dialog::desktop_save_backup,
+            dialog::desktop_open_backup,
             credentials::credential_store,
             credentials::credential_delete,
             credentials::credential_list_metadata

@@ -35,7 +35,8 @@ export interface BackupWorkspaceProps {
    * Save the generated archive using the host's download/save flow. The
    * browser route defaults to an ordinary browser download.
    */
-  onDownload?: (blob: Blob, filename: string) => void | Promise<void>;
+  /** Return false when the user cancels a native save dialog. */
+  onDownload?: (blob: Blob, filename: string) => void | boolean | Promise<void | boolean>;
   /**
    * Open a host-owned file picker. Returning null means the user cancelled.
    * The browser route defaults to its hidden input when this is omitted.
@@ -84,7 +85,11 @@ export function BackupWorkspace({ onDownload, onPickFile }: BackupWorkspaceProps
     try {
       const blob = await client.backup.export(includeMedia);
       if (!blob.size) throw new Error("the backup was empty");
-      await (onDownload ?? browserDownload)(blob, createBackupFilename());
+      const saved = await (onDownload ?? browserDownload)(blob, createBackupFilename());
+      if (saved === false) {
+        setExportState("idle");
+        return;
+      }
       setExportState("saved");
     } catch (cause) {
       setExportState("error");
@@ -93,16 +98,17 @@ export function BackupWorkspace({ onDownload, onPickFile }: BackupWorkspaceProps
   }
 
   async function inspectFile(selection: BackupFileSelection | null) {
+    if (!selection) {
+      setInspectState("idle");
+      setInspectError(null);
+      return;
+    }
     setSelectedFile(selection);
     setReview(null);
     setConfirmed(false);
     setImportState("idle");
     setImportError(null);
     setInspectError(null);
-    if (!selection) {
-      setInspectState("idle");
-      return;
-    }
     setInspectState("working");
     try {
       setReview(await client.backup.inspect(selection.file, selection.name));

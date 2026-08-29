@@ -30,6 +30,7 @@ import {
 } from "./catalog";
 import { UpdateSurface } from "./update";
 import { DesktopWorkspaceHost } from "./workspace-host";
+import { createNativeFileDialogBridge, installNativeFileDialogBridge } from "./native-file-dialog";
 import type { DownloadsActivity } from "@/components/workspaces/DownloadsWorkspace";
 import { createDesktopJinxClient } from "@/lib/jinx-client/desktop";
 import type { JinxClient } from "@/lib/jinx-client/port";
@@ -261,6 +262,8 @@ function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> 
   }
   return bridge.core.invoke<T>(command, args);
 }
+
+const nativeFileDialogs = window.__TAURI__?.core?.invoke ? createNativeFileDialogBridge(invoke) : null;
 
 async function catalogFetch<T>(path: string, init?: RequestInit): Promise<T> {
   let secret = "";
@@ -1255,6 +1258,7 @@ function App() {
         runtimeDetail={shellDetail}
         onRetryRuntime={() => void restartRuntime()}
         onActivityChange={updateBackendActivity}
+        nativeDialogs={nativeFileDialogs ?? undefined}
       />
     );
   }
@@ -1340,4 +1344,5 @@ function formatCatalogTimestamp(value: string | null): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(timestamp);
 }
 
+if (nativeFileDialogs) installNativeFileDialogBridge(nativeFileDialogs);
 createRoot(document.getElementById("root")!).render(<App />);

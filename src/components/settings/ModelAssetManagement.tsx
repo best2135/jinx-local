@@ -16,6 +16,18 @@ import type {
 } from "@/lib/jinx-client/types";
 import { cn } from "@/lib/utils";
 
+type NativeFolderPickerWindow = Window & {
+  __JINX_NATIVE_FILE_DIALOGS__?: {
+    pickFolder?: () => Promise<string | null>;
+  };
+};
+
+function nativeFolderPicker() {
+  if (typeof window === "undefined") return null;
+  const picker = (window as NativeFolderPickerWindow).__JINX_NATIVE_FILE_DIALOGS__?.pickFolder;
+  return typeof picker === "function" ? picker : null;
+}
+
 function formatSize(bytes: number) {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -28,8 +40,8 @@ function kindLabel(kind: JinxModelAssetKind) {
 
 /**
  * Model assets are deliberately managed in one calm inventory surface. The
- * folder field will be replaced by the native folder picker when that bridge
- * is available; the API already enforces the same explicit-folder boundary.
+ * The desktop shell supplies a native folder-picker bridge. The browser route
+ * keeps an explicit path field because it cannot ask the host for a path.
  */
 export function ModelAssetManagement() {
   const client = useJinxClient();
@@ -45,6 +57,7 @@ export function ModelAssetManagement() {
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const nativePickerAvailable = nativeFolderPicker() !== null;
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -106,6 +119,28 @@ export function ModelAssetManagement() {
         : `Imported ${result.assets.length} ${kindLabel(kind).toLowerCase()} asset${result.assets.length === 1 ? "" : "s"}. Files were reused in place.`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "couldn't import that model folder");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function chooseFolder() {
+    const picker = nativeFolderPicker();
+    if (!picker) {
+      setError("The native folder picker is unavailable. Enter the folder path manually.");
+      return;
+    }
+    setPending(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const selected = await picker();
+      if (selected) {
+        setFolder(selected);
+        setMessage("Folder selected. Scan it to review compatible assets.");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't choose a model folder");
     } finally {
       setPending(false);
     }
@@ -174,7 +209,10 @@ export function ModelAssetManagement() {
       <div className="grid gap-3 rounded-xl border p-4 sm:grid-cols-[minmax(0,1fr)_8rem_auto] sm:items-end">
         <div className="space-y-2">
           <Label htmlFor="model-asset-folder">Folder to scan</Label>
-          <Input id="model-asset-folder" value={folder} onChange={(event) => setFolder(event.target.value)} placeholder="C:\\Users\\you\\ComfyUI\\models" spellCheck={false} disabled={pending} />
+          <div className="flex gap-2">
+            <Input id="model-asset-folder" value={folder} onChange={(event) => setFolder(event.target.value)} placeholder={nativePickerAvailable ? "Choose a folder…" : "C:\\Users\\you\\ComfyUI\\models"} spellCheck={false} readOnly={nativePickerAvailable} disabled={pending} />
+            {nativePickerAvailable && <Button type="button" variant="outline" onClick={() => void chooseFolder()} disabled={pending} aria-label="Choose model folder"><FolderOpen aria-hidden="true" /><span className="sr-only">Choose folder</span></Button>}
+          </div>
         </div>
         <div className="space-y-2">
           <Label htmlFor="model-asset-kind">Asset type</Label>

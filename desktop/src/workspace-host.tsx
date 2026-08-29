@@ -23,6 +23,7 @@ import { SettingsWorkspace } from "@/components/workspaces/SettingsWorkspace";
 import { Button } from "@/components/ui/button";
 import { Logomark } from "@/components/Logomark";
 import { UpdateSurface } from "./update";
+import type { NativeFileDialogBridge } from "./native-file-dialog";
 import type { JinxClient } from "@/lib/jinx-client/port";
 import type {
   DesktopHandshake,
@@ -44,6 +45,7 @@ export interface DesktopWorkspaceHostProps {
   runtimeDetail: string;
   onRetryRuntime?: () => void;
   onActivityChange?: (activity: DownloadsActivity) => void;
+  nativeDialogs?: NativeFileDialogBridge;
 }
 
 interface WorkspaceBootstrap {
@@ -257,18 +259,20 @@ function DesktopWorkspaceContent({
   bootstrap,
   handshake,
   onNavigate,
+  nativeDialogs,
 }: {
   view: DesktopWorkspace;
   section: DesktopSettingsSection;
   bootstrap: WorkspaceBootstrap;
   handshake: DesktopHandshake;
   onNavigate: (path: string) => void;
+  nativeDialogs?: NativeFileDialogBridge;
 }) {
   if (view === "diagnostics") {
     return <><DiagnosticsWorkspace /><div className="mx-auto w-full max-w-[1080px] px-4 pb-8 sm:px-6 lg:px-8"><UpdateSurface /></div></>;
   }
   if (view === "downloads") return <DownloadsWorkspace />;
-  if (view === "backup") return <BackupWorkspace />;
+  if (view === "backup") return <BackupWorkspace onDownload={nativeDialogs?.saveBackup} onPickFile={nativeDialogs?.pickBackup} />;
   if (view === "archive") return <ArchiveWorkspace onNavigate={(path) => onNavigate(path)} supportsVideo={false} />;
   if (view === "studio") {
     return <div className="app-page mx-auto flex w-full max-w-[1400px] flex-1 flex-col"><ImageWorkspace models={bootstrap.imageModels} modelLoadError={bootstrap.imageModelsAvailable ? null : "The local image model service could not be reached. Check Diagnostics and try again."} preferredModelKey={bootstrap.settings.imageModel} loraCatalog={bootstrap.imageLoras} maxLoraStackSize={4} onNavigate={() => onNavigate("/settings?section=models")} />{handshake.capabilities.video.status === "supported" ? <p className="mt-4 border-t pt-3 text-xs text-muted-foreground">Video is installed in this runtime but remains hidden from the beta navigation until its release audit is complete.</p> : null}</div>;
@@ -291,7 +295,7 @@ function DesktopWorkspaceProviders({
   return <JinxClientProvider client={client}><DownloadsProvider client={client} onActivityChange={onActivityChange}><GenerationProvider><ChatRailSlotProvider>{children}</ChatRailSlotProvider></GenerationProvider></DownloadsProvider></JinxClientProvider>;
 }
 
-export function DesktopWorkspaceHost({ client, handshake, runtimeState, runtimeDetail, onRetryRuntime, onActivityChange }: DesktopWorkspaceHostProps) {
+export function DesktopWorkspaceHost({ client, handshake, runtimeState, runtimeDetail, onRetryRuntime, onActivityChange, nativeDialogs }: DesktopWorkspaceHostProps) {
   const [view, setView] = useState<DesktopWorkspace>("chat");
   const [settingsSection, setSettingsSection] = useState<DesktopSettingsSection>("general");
   const [bootstrap, setBootstrap] = useState<WorkspaceBootstrap | null>(null);
@@ -323,8 +327,8 @@ export function DesktopWorkspaceHost({ client, handshake, runtimeState, runtimeD
   const content = useMemo(() => {
     if (bootstrapError) return <div className="mx-auto flex min-h-[22rem] w-full max-w-[64rem] flex-col items-start justify-center gap-3 px-6"><p className="text-sm text-destructive" role="alert">{bootstrapError}</p><Button type="button" variant="outline" onClick={() => { setBootstrapError(null); setBootstrap(null); void loadWorkspaceBootstrap(client).then(setBootstrap).catch((cause) => setBootstrapError(cause instanceof Error ? cause.message : "couldn't load the local workspace")); }}>Try again</Button></div>;
     if (!bootstrap) return <WorkspaceLoading />;
-    return <DesktopWorkspaceContent view={view} section={settingsSection} bootstrap={bootstrap} handshake={handshake} onNavigate={navigate} />;
-  }, [bootstrap, bootstrapError, client, handshake, navigate, settingsSection, view]);
+    return <DesktopWorkspaceContent view={view} section={settingsSection} bootstrap={bootstrap} handshake={handshake} onNavigate={navigate} nativeDialogs={nativeDialogs} />;
+  }, [bootstrap, bootstrapError, client, handshake, navigate, nativeDialogs, settingsSection, view]);
 
   return <DesktopWorkspaceProviders client={client} onActivityChange={onActivityChange}><DesktopWorkspaceFrame active={view} onNavigate={navigateView} runtimeState={runtimeState} runtimeDetail={runtimeDetail} onRetryRuntime={onRetryRuntime}>{content}</DesktopWorkspaceFrame></DesktopWorkspaceProviders>;
 }
