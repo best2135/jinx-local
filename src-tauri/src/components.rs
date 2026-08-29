@@ -24,6 +24,9 @@ use serde::Serialize;
 
 mod health;
 mod process;
+mod process_job;
+
+pub(crate) use process_job::ProcessTree;
 
 use health::wait_until_healthy;
 use process::{
@@ -672,6 +675,10 @@ impl ComponentSupervisor {
                 Ok(None) => thread::sleep(self.inner.config.health.poll_interval),
                 Ok(Some(status)) => {
                     self.clear_child(&slot, &child);
+                    // The direct process has exited, but a helper may still
+                    // be alive in the owned Job Object. Release the whole
+                    // tree before the one bounded restart can launch.
+                    child.stop();
                     let exit = exit_message(slot.name, status);
                     append_error_log(&slot, &exit);
                     let attempt = lock(&slot.snapshot).restart_attempts;
@@ -863,38 +870,91 @@ impl LaunchTemplate {
                     args: vec![OsString::from("serve")],
                     working_dir: runtime.working_dir.clone(),
                     environment,
+                    native_dll_dirs: vec![
+                        runtime.executable.root().to_path_buf(),
+                        runtime
+                            .executable
+                            .path()
+                            .parent()
+                            .unwrap_or_else(|| runtime.executable.root())
+                            .to_path_buf(),
+                        runtime.working_dir.clone(),
+                    ],
                     redactions: Vec::new(),
                     port,
                 })
             }
-            Self::ComfyUi(runtime) => Ok(ProcessSpec {
-                component: ComponentName::ComfyUi,
-                program: runtime.python.clone(),
-                args: vec![
-                    runtime.entrypoint.path().as_os_str().to_owned(),
-                    OsString::from("--listen"),
-                    OsString::from("127.0.0.1"),
-                    OsString::from("--port"),
-                    OsString::from(port.to_string()),
-                    OsString::from("--disable-auto-launch"),
-                ],
-                working_dir: runtime.working_dir.clone(),
-                environment: {
-                    let mut environment = vec![
-                        (OsString::from("PYTHONUNBUFFERED"), OsString::from("1")),
-                        (OsString::from("PYTHONNOUSERSITE"), OsString::from("1")),
-                    ];
-                    if let Some(models_dir) = &runtime.models_dir {
-                        environment.push((
-                            OsString::from("COMFYUI_MODELS_DIR"),
-                            models_dir.as_os_str().to_owned(),
-                        ));
-                    }
-                    environment
-                },
-                redactions: Vec::new(),
-                port,
-            }),
+            Self::ComfyUi(runtime) => {
+                let python_root = runtime.python.root();
+                let python_dir = runtime
+                    .python
+                    .path()
+                    .parent()
+                    .unwrap_or(python_root)
+                    .to_path_buf();
+                let mut environment = vec![
+                    (OsString::from("PYTHONUNBUFFERED"), OsString::from("1")),
+                    (OsString::from("PYTHONNOUSERSITE"), OsString::from("1")),
+                ];
+                if let Some(models_dir) = &runtime.models_dir {
+                    environment.push((
+                        OsString::from("COMFYUI_MODELS_DIR"),
+                        models_dir.as_os_str().to_owned(),
+                    ));
+                }
+                Ok(ProcessSpec {
+                    component: ComponentName::ComfyUi,
+                    program: runtime.python.clone(),
+                    args: vec![
+                        runtime.entrypoint.path().as_os_str().to_owned(),
+                        OsString::from("--listen"),
+                        OsString::from("127.0.0.1"),
+                        OsString::from("--port"),
+                        OsString::from(port.to_string()),
+                        OsString::from("--disable-auto-launch"),
+                    ],
+                    working_dir: runtime.working_dir.clone(),
+                    environment,
+                    // CPython's embedded distribution resolves extension and
+                    // CUDA DLLs from these staged directories. `ProcessSpec`
+                    // validates and applies them without inheriting PATH.
+                    native_dll_dirs: vec![
+                        python_root.to_path_buf(),
+                        python_dir,
+                        runtime.working_dir.clone(),
+                        python_root.join("python").join("DLLs"),
+                        python_root
+                            .join("python")
+                            .join("Lib")
+                            .join("site-packages")
+                            .join("torch")
+                            .join("lib"),
+                        python_root
+                            .join("python")
+                            .join("Lib")
+                            .join("site-packages")
+                            .join("nvidia")
+                            .join("cublas")
+                            .join("bin"),
+                        python_root
+                            .join("python")
+                            .join("Lib")
+                            .join("site-packages")
+                            .join("nvidia")
+                            .join("cuda_runtime")
+                            .join("bin"),
+                        python_root
+                            .join("python")
+                            .join("Lib")
+                            .join("site-packages")
+                            .join("nvidia")
+                            .join("cudnn")
+                            .join("bin"),
+                    ],
+                    redactions: Vec::new(),
+                    port,
+                })
+            }
         }
     }
 }

@@ -1,10 +1,11 @@
 use std::{
     collections::VecDeque,
+    ffi::OsString,
     fs,
     io::{BufRead, BufReader, Read},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Component, Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, MutexGuard,
@@ -17,10 +18,12 @@ use getrandom::fill as fill_random;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
+type DesktopAppHandle = AppHandle<tauri::Wry>;
+
 use crate::{
     components::{
         AuditStatus, CapabilityInputs, ComponentName, ComponentSupervisor, StagedComfyUi,
-        StagedOllama, StagedRuntime,
+        ProcessTree, StagedOllama, StagedRuntime,
     },
     manifest_download::VerifiedRuntimePaths,
 };
@@ -169,12 +172,20 @@ impl Default for RuntimeSnapshot {
 
 struct RuntimeInner {
     snapshot: Mutex<RuntimeSnapshot>,
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<ManagedRuntimeChild>>,
     launch: Mutex<Option<RuntimeLaunch>>,
     lifecycle: Mutex<()>,
     generation: AtomicU64,
     started: AtomicBool,
     shutdown: AtomicBool,
+}
+
+/// A backend process is owned by exactly one lifecycle generation. Keeping
+/// the generation beside the Job Object prevents a stale monitor from
+/// killing a replacement process after restart.
+struct ManagedRuntimeChild {
+    generation: u64,
+    tree: ProcessTree,
 }
 
 #[derive(Clone)]
@@ -231,7 +242,7 @@ impl RuntimeSupervisor {
         })
     }
 
-    pub(crate) fn start(&self, app: AppHandle, launch: RuntimeLaunch) {
+    pub(crate) fn start(&self, app: DesktopAppHandle, launch: RuntimeLaunch) {
         let _ = self.start_for_lifecycle(app, launch);
     }
 
@@ -244,7 +255,7 @@ impl RuntimeSupervisor {
     /// atomic with generation-aware shutdown.
     pub(crate) fn start_for_lifecycle(
         &self,
-        app: AppHandle,
+        app: DesktopAppHandle,
         launch: RuntimeLaunch,
     ) -> Option<u64> {
         let _lifecycle = lock(&self.inner.lifecycle);
@@ -274,7 +285,7 @@ impl RuntimeSupervisor {
     /// Publish a startup failure only while the backend is idle. A cancelled
     /// lifecycle worker can finish after a newer worker has already started a
     /// backend; in that case it must not invalidate the newer child.
-    pub(crate) fn fail_startup_if_idle(&self, app: &AppHandle, error: String) -> bool {
+    pub(crate) fn fail_startup_if_idle(&self, app: &DesktopAppHandle, error: String) -> bool {
         let _lifecycle = lock(&self.inner.lifecycle);
         if self.inner.started.load(Ordering::Acquire) {
             return false;
@@ -283,10 +294,10 @@ impl RuntimeSupervisor {
         true
     }
 
-    fn fail_startup_locked(&self, app: &AppHandle, error: String) {
+    fn fail_startup_locked(&self, app: &DesktopAppHandle, error: String) {
         self.inner.generation.fetch_add(1, Ordering::AcqRel);
         self.inner.started.store(false, Ordering::Release);
-        self.kill_child();
+        self.kill_child(None);
         *lock(&self.inner.launch) = None;
         self.set_error(0, error);
         self.emit_status(app);
@@ -313,7 +324,7 @@ impl RuntimeSupervisor {
         self.inner.shutdown.store(true, Ordering::Release);
         self.inner.generation.fetch_add(1, Ordering::AcqRel);
         self.inner.started.store(false, Ordering::Release);
-        self.kill_child();
+        self.kill_child(None);
         *lock(&self.inner.launch) = None;
 
         let mut snapshot = lock(&self.inner.snapshot);
@@ -323,7 +334,7 @@ impl RuntimeSupervisor {
         snapshot.error = None;
     }
 
-    fn run_generation(&self, app: AppHandle, generation: u64, attempt: u8) {
+    fn run_generation(&self, app: DesktopAppHandle, generation: u64, attempt: u8) {
         if !self.is_active(generation) {
             return;
         }
@@ -343,7 +354,7 @@ impl RuntimeSupervisor {
             return;
         }
         if !self.is_active(generation) {
-            self.kill_child();
+            self.kill_child(Some(generation));
             return;
         }
 
@@ -352,7 +363,7 @@ impl RuntimeSupervisor {
         self.monitor_child(app, generation, attempt);
     }
 
-    fn spawn_api(&self, app: &AppHandle, generation: u64) -> Result<u16, String> {
+    fn spawn_api(&self, app: &DesktopAppHandle, generation: u64) -> Result<u16, String> {
         let port = allocate_port()?;
         let token = fresh_token()?;
         let launch = lock(&self.inner.launch)
@@ -389,6 +400,13 @@ impl RuntimeSupervisor {
         ) {
             command.env(key, value);
         }
+        if let Some(path) = native_dll_search_path(
+            &spec.root,
+            &spec.program,
+            &spec.working_dir,
+        )? {
+            command.env("PATH", path);
+        }
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
 
         let mut child = command
@@ -396,10 +414,11 @@ impl RuntimeSupervisor {
             .map_err(|error| format!("couldn't launch managed FastAPI: {error}"))?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
+        let tree = ProcessTree::attach(child)
+            .map_err(|error| format!("couldn't attach managed FastAPI process tree: {error}"))?;
 
         if !self.is_active(generation) {
-            let _ = child.kill();
-            let _ = child.wait();
+            tree.stop();
             return Err("managed runtime start was cancelled".to_owned());
         }
 
@@ -410,11 +429,10 @@ impl RuntimeSupervisor {
             let mut child_slot = lock(&self.inner.child);
             if !self.is_active(generation) {
                 drop(child_slot);
-                let _ = child.kill();
-                let _ = child.wait();
+                tree.stop();
                 return Err("managed runtime start was cancelled".to_owned());
             }
-            *child_slot = Some(child);
+            *child_slot = Some(ManagedRuntimeChild { generation, tree });
             let mut snapshot = lock(&self.inner.snapshot);
             snapshot.port = Some(port);
             snapshot.access_token = Some(token);
@@ -443,7 +461,7 @@ impl RuntimeSupervisor {
             if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok() {
                 return Ok(());
             }
-            if let Some(status) = self.child_status()? {
+            if let Some(status) = self.child_status(generation)? {
                 return Err(format_exit("managed FastAPI exited during startup", status));
             }
             thread::sleep(POLL_INTERVAL);
@@ -454,14 +472,14 @@ impl RuntimeSupervisor {
         ))
     }
 
-    fn monitor_child(&self, app: AppHandle, generation: u64, attempt: u8) {
+    fn monitor_child(&self, app: DesktopAppHandle, generation: u64, attempt: u8) {
         loop {
             if !self.is_active(generation) {
                 return;
             }
-            match self.child_status() {
+            match self.child_status(generation) {
                 Ok(Some(status)) => {
-                    self.kill_child();
+                    self.kill_child(Some(generation));
                     if self.is_active(generation) {
                         self.retry_or_fail(
                             app,
@@ -481,8 +499,8 @@ impl RuntimeSupervisor {
         }
     }
 
-    fn retry_or_fail(&self, app: AppHandle, generation: u64, attempt: u8, error: String) {
-        self.kill_child();
+    fn retry_or_fail(&self, app: DesktopAppHandle, generation: u64, attempt: u8, error: String) {
+        self.kill_child(Some(generation));
         if !self.is_active(generation) {
             return;
         }
@@ -505,21 +523,31 @@ impl RuntimeSupervisor {
         self.inner.started.store(false, Ordering::Release);
     }
 
-    fn child_status(&self) -> Result<Option<ExitStatus>, String> {
+    fn child_status(&self, generation: u64) -> Result<Option<ExitStatus>, String> {
         let mut child_slot = lock(&self.inner.child);
         let Some(child) = child_slot.as_mut() else {
             return Ok(None);
         };
-        child
-            .try_wait()
-            .map_err(|error| format!("couldn't inspect managed FastAPI: {error}"))
+        if !owns_generation(child.generation, Some(generation)) {
+            return Ok(None);
+        }
+        child.tree.try_wait()
     }
 
-    fn kill_child(&self) {
-        let child = lock(&self.inner.child).take();
-        if let Some(mut child) = child {
-            let _ = child.kill();
-            let _ = child.wait();
+    fn kill_child(&self, generation: Option<u64>) {
+        let child = {
+            let mut child_slot = lock(&self.inner.child);
+            if child_slot
+                .as_ref()
+                .is_some_and(|child| !owns_generation(child.generation, generation))
+            {
+                None
+            } else {
+                child_slot.take()
+            }
+        };
+        if let Some(child) = child {
+            child.tree.stop();
         }
     }
 
@@ -575,7 +603,7 @@ impl RuntimeSupervisor {
         snapshot.logs.push_back(line);
     }
 
-    fn emit_status(&self, app: &AppHandle) {
+    fn emit_status(&self, app: &DesktopAppHandle) {
         let _ = app.emit("runtime-status", self.status());
     }
 }
@@ -618,6 +646,10 @@ fn compose_api_environment(
     ]
 }
 
+fn owns_generation(child_generation: u64, expected_generation: Option<u64>) -> bool {
+    expected_generation.map_or(true, |expected| expected == child_generation)
+}
+
 #[derive(Clone)]
 struct BackendSpec {
     root: PathBuf,
@@ -650,6 +682,7 @@ impl BackendSpec {
         if root != self.root || program != self.program || working_dir != self.working_dir {
             return Err("verified backend runtime paths changed after staging".to_owned());
         }
+        Ok(())
     }
 
     fn args(&self, port: u16) -> [PathBuf; 7] {
@@ -662,6 +695,86 @@ impl BackendSpec {
             PathBuf::from("--port"),
             PathBuf::from(port.to_string()),
         ]
+    }
+}
+
+fn native_dll_search_path(
+    root: &Path,
+    program: &Path,
+    working_dir: &Path,
+) -> Result<Option<OsString>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (root, program, working_dir);
+        return Ok(None);
+    }
+
+    #[cfg(windows)]
+    {
+        let python_root = root.join("python");
+        let candidates = [
+            root.to_path_buf(),
+            program
+                .parent()
+                .unwrap_or(root)
+                .to_path_buf(),
+            working_dir.to_path_buf(),
+            python_root.clone(),
+            python_root.join("DLLs"),
+            python_root
+                .join("Lib")
+                .join("site-packages")
+                .join("torch")
+                .join("lib"),
+            python_root
+                .join("Lib")
+                .join("site-packages")
+                .join("nvidia")
+                .join("cublas")
+                .join("bin"),
+            python_root
+                .join("Lib")
+                .join("site-packages")
+                .join("nvidia")
+                .join("cuda_runtime")
+                .join("bin"),
+            python_root
+                .join("Lib")
+                .join("site-packages")
+                .join("nvidia")
+                .join("cudnn")
+                .join("bin"),
+        ];
+        let mut directories = Vec::new();
+        for candidate in candidates {
+            if !candidate.is_absolute() || path_has_symlink(&candidate)? {
+                return Err("managed native DLL directory must be absolute and real".to_owned());
+            }
+            let metadata = match fs::symlink_metadata(&candidate) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(format!(
+                        "could not inspect managed native DLL directory: {error}"
+                    ))
+                }
+            };
+            if !metadata.is_dir() {
+                return Err("managed native DLL path is not a directory".to_owned());
+            }
+            let canonical = fs::canonicalize(&candidate).map_err(|error| {
+                format!("could not canonicalize managed native DLL directory: {error}")
+            })?;
+            if !is_descendant(root, &canonical) {
+                return Err("managed native DLL directory is outside the verified runtime".to_owned());
+            }
+            if !directories.iter().any(|existing| existing == &canonical) {
+                directories.push(canonical);
+            }
+        }
+        std::env::join_paths(directories)
+            .map(Some)
+            .map_err(|_| "managed native DLL path contains an invalid value".to_owned())
     }
 }
 
@@ -862,5 +975,12 @@ mod tests {
     #[test]
     fn backend_restart_budget_is_one() {
         assert_eq!(MAX_AUTOMATIC_RESTARTS, 1);
+    }
+
+    #[test]
+    fn stale_generation_cannot_take_a_replacement_backend() {
+        assert!(owns_generation(7, Some(7)));
+        assert!(!owns_generation(7, Some(8)));
+        assert!(owns_generation(7, None));
     }
 }

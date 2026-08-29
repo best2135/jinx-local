@@ -440,6 +440,7 @@ pub(crate) struct CompatibilityTarget {
     pub(crate) client_version: String,
     pub(crate) api_version: String,
     pub(crate) gpu_vendor: Option<String>,
+    pub(crate) gpu_driver_version: Option<String>,
     pub(crate) capabilities: BTreeSet<String>,
 }
 
@@ -1068,11 +1069,27 @@ pub(crate) fn check_compatibility(
             "Windows build is below the manifest minimum",
         ));
     }
-    if let Some(gpu_vendor) = &target.gpu_vendor {
-        if gpu_vendor.to_ascii_lowercase() != manifest.target.gpu.vendor {
+    let Some(gpu_vendor) = &target.gpu_vendor else {
+        return Err(ManifestError::new(
+            "GPU vendor could not be verified for the manifest",
+        ));
+    };
+    if gpu_vendor.to_ascii_lowercase() != manifest.target.gpu.vendor {
+        return Err(ManifestError::new(
+            "GPU vendor is incompatible with the manifest",
+        ));
+    }
+    if manifest.target.gpu.vendor == "nvidia" {
+        let Some(driver) = target.gpu_driver_version.as_deref() else {
             return Err(ManifestError::new(
-                "GPU vendor is incompatible with the manifest",
+                "NVIDIA driver version could not be verified for the manifest",
             ));
+        };
+        if compare_versions(driver, &manifest.target.gpu.min_driver)? == std::cmp::Ordering::Less {
+            return Err(ManifestError::new(format!(
+                "NVIDIA driver {driver} is below the manifest minimum {}",
+                manifest.target.gpu.min_driver
+            )));
         }
     }
     if compare_versions(
@@ -1275,6 +1292,11 @@ pub(crate) fn current_compatibility_target() -> Result<CompatibilityTarget, Mani
         };
         let windows_build = windows_build_number()?;
         let gpu_vendor = detect_gpu_vendor();
+        let gpu_driver_version = if gpu_vendor == "nvidia" {
+            detect_nvidia_driver_version()
+        } else {
+            None
+        };
         Ok(CompatibilityTarget {
             os: "windows".to_owned(),
             arch: arch.to_owned(),
@@ -1282,6 +1304,7 @@ pub(crate) fn current_compatibility_target() -> Result<CompatibilityTarget, Mani
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             api_version: env!("CARGO_PKG_VERSION").to_owned(),
             gpu_vendor: Some(gpu_vendor),
+            gpu_driver_version,
             capabilities: ["chat", "image", "video"]
                 .into_iter()
                 .map(|capability| capability.to_owned())
@@ -1323,6 +1346,29 @@ fn detect_gpu_vendor() -> String {
     }
 }
 
+#[cfg(windows)]
+fn detect_nvidia_driver_version() -> Option<String> {
+    let executable = [
+        std::path::Path::new(r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe"),
+        std::path::Path::new(r"C:\Windows\System32\nvidia-smi.exe"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())?;
+    let output = std::process::Command::new(executable)
+        .args(["--query-gpu=driver_version", "--format=csv,noheader,nounits"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+        .map(ToOwned::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use base64::{engine::general_purpose, Engine as _};
@@ -1344,6 +1390,7 @@ mod tests {
             client_version: client_version.to_owned(),
             api_version: "0.1.0".to_owned(),
             gpu_vendor: Some("nvidia".to_owned()),
+            gpu_driver_version: Some("550.54.14".to_owned()),
             capabilities: ["chat", "image"]
                 .into_iter()
                 .map(|capability| capability.to_owned())
@@ -1451,5 +1498,20 @@ mod tests {
         let incompatible_error = verify_envelope(DEVELOPMENT_ENVELOPE, Some(&target("0.2.0")), true)
             .expect_err("incompatible client vector must reject");
         assert!(incompatible_error.0.contains("desktop client is newer"));
+    }
+
+    #[test]
+    fn signed_nvidia_minimum_driver_is_enforced() {
+        let mut below = target("0.1.2");
+        below.gpu_driver_version = Some("550.54.13".to_owned());
+        let error = verify_envelope(DEVELOPMENT_ENVELOPE, Some(&below), true)
+            .expect_err("driver below the signed minimum must reject");
+        assert!(error.0.contains("below the manifest minimum"));
+
+        let mut missing = target("0.1.2");
+        missing.gpu_driver_version = None;
+        let error = verify_envelope(DEVELOPMENT_ENVELOPE, Some(&missing), true)
+            .expect_err("missing driver version must reject");
+        assert!(error.0.contains("driver version could not be verified"));
     }
 }

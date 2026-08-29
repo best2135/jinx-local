@@ -15,7 +15,11 @@ use std::{
     thread,
 };
 
+#[cfg(windows)]
+use std::env;
+
 use super::{ComponentError, ComponentName};
+use super::process_job::ProcessTree;
 
 pub(crate) const MAX_LOG_LINES: usize = 80;
 pub(crate) const MAX_LOG_LINE_CHARS: usize = 500;
@@ -87,6 +91,9 @@ pub(crate) struct ProcessSpec {
     pub(crate) args: Vec<OsString>,
     pub(crate) working_dir: PathBuf,
     pub(crate) environment: Vec<(OsString, OsString)>,
+    /// Candidate directories for native DLL lookup. On Windows this becomes
+    /// a staged-only PATH; on other platforms it is intentionally ignored.
+    pub(crate) native_dll_dirs: Vec<PathBuf>,
     pub(crate) redactions: Vec<String>,
     pub(crate) port: u16,
 }
@@ -119,7 +126,18 @@ impl ProcessSpec {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (key, value) in &self.environment {
+            if !component_environment_key_allowed(key) {
+                return Err(ComponentError::new(
+                    "managed component environment contains an unapproved key",
+                ));
+            }
             command.env(key, value);
+        }
+        if let Some(path) = native_dll_search_path(
+            self.program.root(),
+            &self.native_dll_dirs,
+        )? {
+            command.env("PATH", path);
         }
         Ok(command)
     }
@@ -127,38 +145,24 @@ impl ProcessSpec {
 
 /// A child process plus the immutable launch data needed by its monitor.
 pub(crate) struct ManagedChild {
-    pub(crate) child: Mutex<Option<Child>>,
+    pub(crate) tree: ProcessTree,
     pub(crate) spec: ProcessSpec,
 }
 
 impl ManagedChild {
-    pub(crate) fn new(spec: ProcessSpec, child: Child) -> Arc<Self> {
-        Arc::new(Self {
-            child: Mutex::new(Some(child)),
-            spec,
-        })
-    }
-
-    pub(crate) fn take(&self) -> Option<Child> {
-        lock(&self.child).take()
+    pub(crate) fn new(spec: ProcessSpec, child: Child) -> Result<Arc<Self>, ComponentError> {
+        let tree = ProcessTree::attach(child).map_err(ComponentError::new)?;
+        Ok(Arc::new(Self { tree, spec }))
     }
 
     pub(crate) fn try_wait(&self) -> Result<Option<std::process::ExitStatus>, ComponentError> {
-        let mut child = lock(&self.child);
-        let Some(child) = child.as_mut() else {
-            return Ok(None);
-        };
-        child
+        self.tree
             .try_wait()
-            .map_err(|error| ComponentError::new(format!("could not inspect managed child: {error}")))
+            .map_err(ComponentError::new)
     }
 
     pub(crate) fn stop(&self) {
-        let Some(mut child) = self.take() else {
-            return;
-        };
-        let _ = child.kill();
-        let _ = child.wait();
+        self.tree.stop();
     }
 }
 
@@ -174,7 +178,7 @@ pub(crate) fn spawn_child(
         .map_err(|error| ComponentError::new(format!("could not launch managed {}: {error}", spec.component.as_str())))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let managed = ManagedChild::new(spec, child);
+    let managed = ManagedChild::new(spec, child)?;
 
     if let Some(stdout) = stdout {
         spawn_log_reader(
@@ -263,6 +267,70 @@ pub(crate) fn append_bounded_log(logs: &mut std::collections::VecDeque<String>, 
         logs.pop_front();
     }
     logs.push_back(bounded_log_line(&line));
+}
+
+fn native_dll_search_path(
+    root: &Path,
+    candidates: &[PathBuf],
+) -> Result<Option<OsString>, ComponentError> {
+    #[cfg(not(windows))]
+    {
+        let _ = (root, candidates);
+        return Ok(None);
+    }
+
+    #[cfg(windows)]
+    {
+        let mut directories = Vec::new();
+        for candidate in candidates {
+            if !candidate.is_absolute() || path_has_symlink(candidate)? {
+                return Err(ComponentError::new(
+                    "managed native DLL directory must be an absolute, real path",
+                ));
+            }
+            let metadata = match fs::symlink_metadata(candidate) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(ComponentError::new(format!(
+                        "could not inspect managed native DLL directory: {error}"
+                    )))
+                }
+            };
+            if !metadata.is_dir() {
+                return Err(ComponentError::new(
+                    "managed native DLL path is not a directory",
+                ));
+            }
+            let canonical = fs::canonicalize(candidate).map_err(|error| {
+                ComponentError::new(format!(
+                    "could not canonicalize managed native DLL directory: {error}"
+                ))
+            })?;
+            if !is_same_or_descendant(root, &canonical) {
+                return Err(ComponentError::new(
+                    "managed native DLL directory is outside the verified staging root",
+                ));
+            }
+            if !directories.iter().any(|existing| existing == &canonical) {
+                directories.push(canonical);
+            }
+        }
+        env::join_paths(directories)
+            .map(Some)
+            .map_err(|_| ComponentError::new("managed native DLL path contains an invalid value"))
+    }
+}
+
+fn component_environment_key_allowed(key: &OsString) -> bool {
+    matches!(
+        key.to_str(),
+        Some("OLLAMA_HOST")
+            | Some("OLLAMA_MODELS")
+            | Some("PYTHONUNBUFFERED")
+            | Some("PYTHONNOUSERSITE")
+            | Some("COMFYUI_MODELS_DIR")
+    )
 }
 
 fn canonical_staged_root(root: &Path) -> Result<PathBuf, ComponentError> {
