@@ -22,10 +22,13 @@ type DesktopAppHandle = AppHandle<tauri::Wry>;
 
 use crate::{
     components::{
-        AuditStatus, CapabilityInputs, ComponentName, ComponentSupervisor, StagedComfyUi,
-        ProcessTree, StagedOllama, StagedRuntime,
+        AuditStatus, CapabilityInputs, ComponentName, ComponentSupervisor, ProcessTree,
+        StagedComfyUi, StagedOllama, StagedRuntime,
     },
-    credentials::{configured_hugging_face_reference, credential_read, CredentialSecret},
+    credentials::{
+        configured_hugging_face_reference, credential_read, managed_mcp_environment,
+        CredentialSecret, MCP_CREDENTIALS_ENV,
+    },
     manifest_download::VerifiedRuntimePaths,
     update::CatalogRuntimeConfig,
 };
@@ -178,10 +181,11 @@ impl Default for RuntimeSnapshot {
 struct RuntimeInner {
     snapshot: Mutex<RuntimeSnapshot>,
     child: Mutex<Option<ManagedRuntimeChild>>,
-    /// Native-only copy of the currently injected Hugging Face secret.  It is
-    /// used solely to redact child output and is cleared with a zeroizing
-    /// `Drop`; it is never part of `RuntimeStatus` or any serialized DTO.
-    credential_secret: Mutex<Option<CredentialSecret>>,
+    /// Native-only copies of credentials injected into the managed child. They
+    /// are used solely to redact child output and are cleared with each
+    /// secret's zeroizing `Drop`; they are never part of `RuntimeStatus` or any
+    /// serialized DTO.
+    credential_secrets: Mutex<Vec<CredentialSecret>>,
     launch: Mutex<Option<RuntimeLaunch>>,
     lifecycle: Mutex<()>,
     generation: AtomicU64,
@@ -208,7 +212,7 @@ impl Default for RuntimeSupervisor {
             inner: Arc::new(RuntimeInner {
                 snapshot: Mutex::new(RuntimeSnapshot::default()),
                 child: Mutex::new(None),
-                credential_secret: Mutex::new(None),
+                credential_secrets: Mutex::new(Vec::new()),
                 launch: Mutex::new(None),
                 lifecycle: Mutex::new(()),
                 generation: AtomicU64::new(0),
@@ -225,9 +229,7 @@ impl RuntimeSupervisor {
         RuntimeStatus {
             phase: snapshot.phase.as_str().to_owned(),
             port: snapshot.port,
-            base_url: snapshot
-                .port
-                .map(|port| format!("http://127.0.0.1:{port}")),
+            base_url: snapshot.port.map(|port| format!("http://127.0.0.1:{port}")),
             restart_attempts: snapshot.restart_attempts,
             error: snapshot.error.clone(),
             log_tail: snapshot.logs.iter().cloned().collect(),
@@ -343,7 +345,7 @@ impl RuntimeSupervisor {
             snapshot.access_token = None;
             snapshot.error = None;
         }
-        self.replace_credential_secret(None);
+        self.replace_credential_secrets(Vec::new());
     }
 
     fn run_generation(&self, app: DesktopAppHandle, generation: u64, attempt: u8) {
@@ -383,12 +385,16 @@ impl RuntimeSupervisor {
             .ok_or_else(|| "verified managed runtime launch is unavailable".to_owned())?;
         launch.backend.verify_current()?;
         let spec = &launch.backend;
-        // Read the opaque reference on every generation.  Missing, deleted,
+        // Read opaque references on every generation. Missing, deleted,
         // unsupported, or malformed credentials fail closed: FastAPI simply
-        // starts without the optional gated-download environment variable.
+        // starts without the corresponding optional credential environment.
         let hf_secret = credential_read(&configured_hugging_face_reference())
             .ok()
             .filter(|secret| secret.as_env_value().is_some());
+        // MCP references are opaque in SQLite and are resolved only by the
+        // native credential store at managed-runtime launch. FastAPI receives
+        // this bounded process-only handoff and selects one value per request.
+        let mcp_environment = managed_mcp_environment();
         let ollama_url = launch
             .components
             .endpoint(ComponentName::Ollama)
@@ -416,17 +422,14 @@ impl RuntimeSupervisor {
             &ollama_url,
             &comfyui_url,
             launch.catalog.as_ref(),
+            mcp_environment.mcp_json.as_deref(),
         ) {
             command.env(key, value);
         }
         if let Some(secret) = hf_secret.as_ref().and_then(CredentialSecret::as_env_value) {
             command.env("JINX_DESKTOP_HF_TOKEN", secret);
         }
-        if let Some(path) = native_dll_search_path(
-            &spec.root,
-            &spec.program,
-            &spec.working_dir,
-        )? {
+        if let Some(path) = native_dll_search_path(&spec.root, &spec.program, &spec.working_dir)? {
             command.env("PATH", path);
         }
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -460,8 +463,15 @@ impl RuntimeSupervisor {
             snapshot.access_token = Some(token);
             snapshot.error = None;
         }
-        self.replace_credential_secret(hf_secret);
-        self.append_log(generation, format!("starting managed FastAPI on loopback port {port}"));
+        let mut credential_secrets = mcp_environment.secrets;
+        if let Some(secret) = hf_secret {
+            credential_secrets.push(secret);
+        }
+        self.replace_credential_secrets(credential_secrets);
+        self.append_log(
+            generation,
+            format!("starting managed FastAPI on loopback port {port}"),
+        );
         self.emit_status(app);
 
         if let Some(stdout) = stdout {
@@ -596,12 +606,13 @@ impl RuntimeSupervisor {
     }
 
     fn set_error(&self, attempt: u8, error: String) {
+        // Retire this generation before clearing its native credential copies.
+        // Late child-output readers then fail the second `is_active` check and
+        // cannot append a line after redaction state has been released.
+        self.inner.generation.fetch_add(1, Ordering::AcqRel);
         let error = {
-            let credential = lock(&self.inner.credential_secret);
-            match credential.as_ref().and_then(CredentialSecret::as_env_value) {
-                Some(secret) => error.replace(secret, "[redacted]"),
-                None => error,
-            }
+            let credentials = lock(&self.inner.credential_secrets);
+            redact_credentials(error, &credentials)
         };
         {
             let mut snapshot = lock(&self.inner.snapshot);
@@ -611,7 +622,7 @@ impl RuntimeSupervisor {
             snapshot.restart_attempts = attempt;
             snapshot.error = Some(error);
         }
-        self.replace_credential_secret(None);
+        self.replace_credential_secrets(Vec::new());
     }
 
     fn append_log(&self, generation: u64, line: String) {
@@ -621,11 +632,8 @@ impl RuntimeSupervisor {
         // Keep the native credential lock first, then the status lock. Shutdown
         // invalidates the generation before clearing either value, so a late
         // reader cannot append an unredacted line after the endpoint is gone.
-        let credential = lock(&self.inner.credential_secret);
-        let line = match credential.as_ref().and_then(CredentialSecret::as_env_value) {
-            Some(secret) => line.replace(secret, "[redacted]"),
-            None => line,
-        };
+        let credentials = lock(&self.inner.credential_secrets);
+        let line = redact_credentials(line, &credentials);
         let mut snapshot = lock(&self.inner.snapshot);
         if !self.is_active(generation) {
             return;
@@ -645,9 +653,23 @@ impl RuntimeSupervisor {
         let _ = app.emit("runtime-status", self.status());
     }
 
-    fn replace_credential_secret(&self, secret: Option<CredentialSecret>) {
-        *lock(&self.inner.credential_secret) = secret;
+    fn replace_credential_secrets(&self, secrets: Vec<CredentialSecret>) {
+        *lock(&self.inner.credential_secrets) = secrets;
     }
+}
+
+fn redact_credentials(mut value: String, secrets: &[CredentialSecret]) -> String {
+    let mut values = secrets
+        .iter()
+        .filter_map(CredentialSecret::as_env_value)
+        .collect::<Vec<_>>();
+    // Redact longer values first so one credential that is a prefix of another
+    // cannot leave the suffix of the longer value in a log or error message.
+    values.sort_unstable_by_key(|secret| std::cmp::Reverse(secret.len()));
+    for secret in values {
+        value = value.replace(secret, "[redacted]");
+    }
+    value
 }
 
 fn compose_api_environment(
@@ -658,6 +680,7 @@ fn compose_api_environment(
     ollama_url: &str,
     comfyui_url: &str,
     catalog: Option<&CatalogRuntimeConfig>,
+    mcp_credentials_json: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut environment = vec![
         ("API_SHARED_SECRET".to_owned(), token.to_owned()),
@@ -670,7 +693,10 @@ fn compose_api_environment(
             "WEB_ORIGIN".to_owned(),
             "http://tauri.localhost,tauri://localhost,http://127.0.0.1:5173".to_owned(),
         ),
-        ("JINX_API_VERSION".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
+        (
+            "JINX_API_VERSION".to_owned(),
+            env!("CARGO_PKG_VERSION").to_owned(),
+        ),
         (
             "JINX_RUNTIME_MANIFEST_VERSION".to_owned(),
             manifest_version.to_owned(),
@@ -697,12 +723,21 @@ fn compose_api_environment(
                 "JINX_MODEL_CATALOG_PUBLIC_KEY".to_owned(),
                 catalog.public_key_path.to_string_lossy().into_owned(),
             ),
-            ("JINX_MODEL_CATALOG_KEY_ID".to_owned(), catalog.key_id.clone()),
+            (
+                "JINX_MODEL_CATALOG_KEY_ID".to_owned(),
+                catalog.key_id.clone(),
+            ),
             (
                 "JINX_MODEL_CATALOG_ALLOW_DEVELOPMENT".to_owned(),
                 if catalog.allow_development { "1" } else { "0" }.to_owned(),
             ),
         ]);
+    }
+    if let Some(credentials) = mcp_credentials_json {
+        // This is a private native-to-child handoff, not a serialized API or
+        // webview DTO. FastAPI consumes it only to build the required MCP
+        // Authorization header for a configured opaque reference.
+        environment.push((MCP_CREDENTIALS_ENV.to_owned(), credentials.to_owned()));
     }
     environment
 }
@@ -722,9 +757,12 @@ impl BackendSpec {
     fn from_verified(paths: &VerifiedRuntimePaths) -> Result<Self, String> {
         let root = verified_directory(&paths.backend_root, "backend runtime root")?;
         let program = verified_file(&root, &paths.backend_python, "backend Python")?;
-        let working_dir = verified_directory(&paths.backend_working_dir, "backend working directory")?;
+        let working_dir =
+            verified_directory(&paths.backend_working_dir, "backend working directory")?;
         if !is_descendant(&root, &working_dir) {
-            return Err("verified backend working directory is outside the managed runtime".to_owned());
+            return Err(
+                "verified backend working directory is outside the managed runtime".to_owned(),
+            );
         }
         Ok(Self {
             root,
@@ -738,7 +776,9 @@ impl BackendSpec {
         let program = verified_file(&root, &self.program, "backend Python")?;
         let working_dir = verified_directory(&self.working_dir, "backend working directory")?;
         if !is_descendant(&root, &working_dir) {
-            return Err("verified backend working directory is outside the managed runtime".to_owned());
+            return Err(
+                "verified backend working directory is outside the managed runtime".to_owned(),
+            );
         }
         if root != self.root || program != self.program || working_dir != self.working_dir {
             return Err("verified backend runtime paths changed after staging".to_owned());
@@ -775,10 +815,7 @@ fn native_dll_search_path(
         let python_root = root.join("python");
         let candidates = [
             root.to_path_buf(),
-            program
-                .parent()
-                .unwrap_or(root)
-                .to_path_buf(),
+            program.parent().unwrap_or(root).to_path_buf(),
             working_dir.to_path_buf(),
             python_root.clone(),
             python_root.join("DLLs"),
@@ -827,7 +864,9 @@ fn native_dll_search_path(
                 format!("could not canonicalize managed native DLL directory: {error}")
             })?;
             if !is_descendant(root, &canonical) {
-                return Err("managed native DLL directory is outside the verified runtime".to_owned());
+                return Err(
+                    "managed native DLL directory is outside the verified runtime".to_owned(),
+                );
             }
             if !directories.iter().any(|existing| existing == &canonical) {
                 directories.push(canonical);
@@ -861,14 +900,17 @@ fn managed_data_directory(path: &Path) -> Result<PathBuf, String> {
 
 fn verified_directory(path: &Path, label: &str) -> Result<PathBuf, String> {
     if !path.is_absolute() || path_has_symlink(path)? {
-        return Err(format!("verified {label} must be an absolute, real directory"));
+        return Err(format!(
+            "verified {label} must be an absolute, real directory"
+        ));
     }
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("could not inspect verified {label}: {error}"))?;
     if !metadata.is_dir() {
         return Err(format!("verified {label} is not a directory"));
     }
-    fs::canonicalize(path).map_err(|error| format!("could not canonicalize verified {label}: {error}"))
+    fs::canonicalize(path)
+        .map_err(|error| format!("could not canonicalize verified {label}: {error}"))
 }
 
 fn verified_file(root: &Path, path: &Path, label: &str) -> Result<PathBuf, String> {
@@ -944,10 +986,8 @@ fn spawn_log_reader<R>(
                 match line {
                     Ok(line) => supervisor.append_log(generation, format!("[{label}] {line}")),
                     Err(error) => {
-                        supervisor.append_log(
-                            generation,
-                            format!("[{label}] log read failed: {error}"),
-                        );
+                        supervisor
+                            .append_log(generation, format!("[{label}] log read failed: {error}"));
                         break;
                     }
                 }
@@ -1011,12 +1051,22 @@ mod tests {
             "http://127.0.0.1:41001",
             "http://127.0.0.1:41002",
             None,
+            None,
         );
         assert_eq!(value(&environment, "API_SHARED_SECRET"), "fresh-token");
-        assert_eq!(value(&environment, "JINX_LIBRARY_PATH"), "C:\\Users\\demo\\Jinx Library");
-        assert_eq!(value(&environment, "LOCAL_LLM_URL"), "http://127.0.0.1:41001");
+        assert_eq!(
+            value(&environment, "JINX_LIBRARY_PATH"),
+            "C:\\Users\\demo\\Jinx Library"
+        );
+        assert_eq!(
+            value(&environment, "LOCAL_LLM_URL"),
+            "http://127.0.0.1:41001"
+        );
         assert_eq!(value(&environment, "COMFYUI_URL"), "http://127.0.0.1:41002");
-        assert_eq!(value(&environment, "JINX_RUNTIME_MANIFEST_VERSION"), "2026.08.0");
+        assert_eq!(
+            value(&environment, "JINX_RUNTIME_MANIFEST_VERSION"),
+            "2026.08.0"
+        );
         assert!(!environment.iter().any(|(key, _)| key == "PATH"));
     }
 
@@ -1030,6 +1080,7 @@ mod tests {
             UNAVAILABLE_ENDPOINT,
             UNAVAILABLE_ENDPOINT,
             None,
+            None,
         );
         assert_eq!(value(&environment, "LOCAL_LLM_URL"), UNAVAILABLE_ENDPOINT);
         assert_eq!(value(&environment, "COMFYUI_URL"), UNAVAILABLE_ENDPOINT);
@@ -1038,8 +1089,12 @@ mod tests {
     #[test]
     fn api_environment_injects_only_verified_catalog_configuration() {
         let catalog = CatalogRuntimeConfig {
-            path: PathBuf::from("C:\\Users\\demo\\AppData\\Local\\Jinx\\updates\\staged\\release\\catalog.json"),
-            public_key_path: PathBuf::from("C:\\Users\\demo\\AppData\\Local\\Jinx\\updates\\catalog-public-key.bin"),
+            path: PathBuf::from(
+                "C:\\Users\\demo\\AppData\\Local\\Jinx\\updates\\staged\\release\\catalog.json",
+            ),
+            public_key_path: PathBuf::from(
+                "C:\\Users\\demo\\AppData\\Local\\Jinx\\updates\\catalog-public-key.bin",
+            ),
             key_id: "catalog-2026".to_owned(),
             allow_development: false,
         };
@@ -1051,11 +1106,73 @@ mod tests {
             UNAVAILABLE_ENDPOINT,
             UNAVAILABLE_ENDPOINT,
             Some(&catalog),
+            None,
         );
-        assert_eq!(value(&environment, "JINX_MODEL_CATALOG_PATH"), catalog.path.to_string_lossy().to_string());
-        assert_eq!(value(&environment, "JINX_MODEL_CATALOG_PUBLIC_KEY"), catalog.public_key_path.to_string_lossy().to_string());
-        assert_eq!(value(&environment, "JINX_MODEL_CATALOG_KEY_ID"), "catalog-2026");
-        assert_eq!(value(&environment, "JINX_MODEL_CATALOG_ALLOW_DEVELOPMENT"), "0");
+        assert_eq!(
+            value(&environment, "JINX_MODEL_CATALOG_PATH"),
+            catalog.path.to_string_lossy().to_string()
+        );
+        assert_eq!(
+            value(&environment, "JINX_MODEL_CATALOG_PUBLIC_KEY"),
+            catalog.public_key_path.to_string_lossy().to_string()
+        );
+        assert_eq!(
+            value(&environment, "JINX_MODEL_CATALOG_KEY_ID"),
+            "catalog-2026"
+        );
+        assert_eq!(
+            value(&environment, "JINX_MODEL_CATALOG_ALLOW_DEVELOPMENT"),
+            "0"
+        );
+    }
+
+    #[test]
+    fn api_environment_handoffs_mcp_credentials_only_to_the_child_process() {
+        let environment = compose_api_environment(
+            "token",
+            "2026.08.0",
+            Path::new("C:\\Library"),
+            Path::new("C:\\models"),
+            UNAVAILABLE_ENDPOINT,
+            UNAVAILABLE_ENDPOINT,
+            None,
+            Some(r#"{"docs":"mcp-secret"}"#),
+        );
+        assert_eq!(
+            value(&environment, MCP_CREDENTIALS_ENV),
+            r#"{"docs":"mcp-secret"}"#
+        );
+    }
+
+    #[test]
+    fn runtime_redaction_covers_all_injected_credentials_and_longer_prefixes() {
+        let secrets = vec![
+            CredentialSecret::new(b"mcp-secret".to_vec()),
+            CredentialSecret::new(b"mcp-secret-longer".to_vec()),
+        ];
+        let redacted = redact_credentials(
+            "MCP mcp-secret-longer and mcp-secret appeared in output".to_owned(),
+            &secrets,
+        );
+        assert_eq!(redacted, "MCP [redacted] and [redacted] appeared in output");
+        assert!(!redacted.contains("mcp-secret"));
+    }
+
+    #[test]
+    fn runtime_status_serialization_never_exposes_injected_credentials() {
+        let supervisor = RuntimeSupervisor::default();
+        supervisor
+            .replace_credential_secrets(vec![CredentialSecret::new(b"mcp-status-secret".to_vec())]);
+        supervisor.set_error(0, "MCP Authorization: Bearer mcp-status-secret".to_owned());
+
+        let status = supervisor.status();
+        assert_eq!(
+            status.error.as_deref(),
+            Some("MCP Authorization: Bearer [redacted]")
+        );
+        assert!(!serde_json::to_string(&status)
+            .expect("runtime status JSON")
+            .contains("mcp-status-secret"));
     }
 
     #[test]

@@ -11,9 +11,11 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import os
 import re
 import socket
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
@@ -22,12 +24,19 @@ from urllib.parse import urljoin, urlparse
 import requests
 from ddgs import DDGS
 from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
 _MAX_FETCH_BYTES = 1_500_000
 _MAX_TOOL_TEXT = 12_000
 _USER_AGENT = "JinxLocal/1.0 (+local opt-in web tools)"
 _SAFE_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+_DESKTOP_RUNTIME_ENV = "JINX_DESKTOP_RUNTIME"
+_MCP_CREDENTIALS_ENV = "JINX_DESKTOP_MCP_CREDENTIALS_JSON"
+_MAX_MCP_CREDENTIAL_ENV_BYTES = 16 * 1024
+_MAX_MCP_CREDENTIALS = 256
+_MAX_MCP_CREDENTIAL_BYTES = 2_560
+_MCP_CREDENTIAL_REFERENCE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_MCP_CREDENTIAL_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class InternetToolError(RuntimeError):
@@ -166,10 +175,81 @@ def _mcp_name(server_name: str, tool_name: str) -> str:
     return f"mcp__{safe_server[:28]}__{safe_tool[:40]}"
 
 
+def _desktop_runtime_enabled() -> bool:
+    return os.getenv(_DESKTOP_RUNTIME_ENV, "").strip().casefold() in {"1", "true", "yes", "on"}
+
+
+def _mcp_credential_values() -> dict[str, str]:
+    """Read the native-only process handoff without exposing its contents.
+
+    The Tauri layer resolves opaque references from Windows Credential Manager
+    and supplies this bounded map only to the managed API process. Invalid or
+    header-unsafe entries are ignored so a malformed native handoff cannot
+    become an outbound request or an error containing the secret.
+    """
+
+    if not _desktop_runtime_enabled():
+        return {}
+    raw = os.getenv(_MCP_CREDENTIALS_ENV, "")
+    try:
+        if not raw or len(raw.encode("utf-8")) > _MAX_MCP_CREDENTIAL_ENV_BYTES:
+            return {}
+        payload = json.loads(raw)
+    except (UnicodeEncodeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(payload, dict) or len(payload) > _MAX_MCP_CREDENTIALS:
+        return {}
+
+    values: dict[str, str] = {}
+    for reference, secret in payload.items():
+        if not isinstance(reference, str) or not _MCP_CREDENTIAL_REFERENCE.fullmatch(reference):
+            continue
+        if not isinstance(secret, str) or not secret:
+            continue
+        try:
+            secret_bytes = secret.encode("utf-8")
+        except UnicodeEncodeError:
+            continue
+        if len(secret_bytes) > _MAX_MCP_CREDENTIAL_BYTES:
+            continue
+        if _MCP_CREDENTIAL_CONTROL.search(secret):
+            continue
+        values[reference] = secret
+    return values
+
+
+def _mcp_request_headers(server: dict[str, Any]) -> dict[str, str]:
+    """Resolve one configured opaque reference into the standard auth header."""
+
+    reference = server.get("credential_ref")
+    if reference is None or reference == "":
+        return {}
+    # Self-hosted mode has historically ignored the optional desktop-only
+    # reference and continues to open MCP endpoints without native auth.
+    if not _desktop_runtime_enabled():
+        return {}
+    if not isinstance(reference, str) or not _MCP_CREDENTIAL_REFERENCE.fullmatch(reference):
+        raise InternetToolError("MCP credential reference is invalid.")
+    secret = _mcp_credential_values().get(reference)
+    if secret is None:
+        raise InternetToolError("MCP credential is unavailable.")
+    return {"Authorization": f"Bearer {secret}"}
+
+
+@asynccontextmanager
+async def _mcp_connection(server: dict[str, Any]):
+    """Open one MCP session with a native-resolved, request-scoped header."""
+
+    url = _validate_web_url(str(server.get("url") or ""))
+    headers = _mcp_request_headers(server)
+    async with create_mcp_http_client(headers=headers) as http_client:
+        async with streamable_http_client(url, http_client=http_client) as streams:
+            yield streams
+
+
 async def _list_mcp_server_tools(server: dict[str, Any]) -> list[Tool]:
     name = str(server.get("name") or "MCP server").strip()
-    url = _validate_web_url(str(server.get("url") or ""))
-    async with streamable_http_client(url) as (read_stream, write_stream, _):
+    async with _mcp_connection(server) as (read_stream, write_stream, _):
         async with ClientSession(read_stream, write_stream) as session:
             await session.initialize()
             response = await session.list_tools()
@@ -179,7 +259,7 @@ async def _list_mcp_server_tools(server: dict[str, Any]) -> list[Tool]:
         exposed_name = _mcp_name(name, remote_tool.name)
 
         async def call(arguments: dict[str, Any], *, remote_name: str = remote_tool.name) -> str:
-            async with streamable_http_client(url) as (read_stream, write_stream, _):
+            async with _mcp_connection(server) as (read_stream, write_stream, _):
                 async with ClientSession(read_stream, write_stream) as session:
                     await session.initialize()
                     result = await session.call_tool(remote_name, arguments)

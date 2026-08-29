@@ -1,4 +1,6 @@
+import json
 import unittest
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
 from api import internet_tools, llm, models_download, settings_store
@@ -36,6 +38,117 @@ class InternetSettingsTests(unittest.TestCase):
 
 
 class LocalToolLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_mcp_credential_is_injected_as_bearer_header(self):
+        server = {
+            "name": "Docs",
+            "url": "https://example.test/mcp",
+            "enabled": True,
+            "credential_ref": "docs-prod",
+        }
+        observed: dict[str, object] = {}
+
+        class FakeHttpClient:
+            def __init__(self, headers):
+                self.headers = headers
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, _exc_type, _exc_value, _traceback):
+                return None
+
+        def fake_create_mcp_http_client(*, headers):
+            observed["client"] = FakeHttpClient(headers)
+            return observed["client"]
+
+        @asynccontextmanager
+        async def fake_streamable_http_client(url, *, http_client):
+            observed["url"] = url
+            observed["headers"] = dict(http_client.headers)
+            yield (object(), object(), lambda: None)
+
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    internet_tools._DESKTOP_RUNTIME_ENV: "1",
+                    internet_tools._MCP_CREDENTIALS_ENV: json.dumps({"docs-prod": "mcp-secret"}),
+                },
+                clear=True,
+            ),
+            patch(
+                "api.internet_tools.create_mcp_http_client",
+                side_effect=fake_create_mcp_http_client,
+            ),
+            patch("api.internet_tools.streamable_http_client", fake_streamable_http_client),
+        ):
+            async with internet_tools._mcp_connection(server):
+                pass
+
+        self.assertEqual(observed["url"], server["url"])
+        self.assertEqual(observed["headers"], {"Authorization": "Bearer mcp-secret"})
+
+    async def test_missing_mcp_credential_fails_closed_without_secret_in_error(self):
+        secret = "mcp-secret-that-must-not-leak"
+        server = {
+            "name": "Docs",
+            "url": "https://example.test/mcp",
+            "enabled": True,
+            "credential_ref": "docs-prod",
+        }
+        with patch.dict("os.environ", {internet_tools._DESKTOP_RUNTIME_ENV: "1"}, clear=True):
+            with self.assertRaises(internet_tools.InternetToolError) as context:
+                async with internet_tools._mcp_connection(server):
+                    pass
+        self.assertIn("unavailable", str(context.exception))
+        self.assertNotIn(secret, str(context.exception))
+
+    async def test_self_hosted_mcp_behavior_does_not_use_desktop_handoff(self):
+        with patch.dict(
+            "os.environ",
+            {internet_tools._MCP_CREDENTIALS_ENV: json.dumps({"docs-prod": "mcp-secret"})},
+            clear=True,
+        ):
+            self.assertEqual(
+                internet_tools._mcp_request_headers({"credential_ref": "docs-prod"}),
+                {},
+            )
+
+    async def test_mcp_credential_never_enters_tool_metadata_or_discovery_logs(self):
+        secret = "mcp-secret-that-must-not-leak"
+        server = {
+            "name": "Docs",
+            "url": "https://example.test/mcp",
+            "enabled": True,
+            "credential_ref": "docs-prod",
+        }
+
+        async def fail_with_secret(_server):
+            raise RuntimeError(secret)
+
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    internet_tools._DESKTOP_RUNTIME_ENV: "1",
+                    internet_tools._MCP_CREDENTIALS_ENV: json.dumps({"docs-prod": secret}),
+                },
+                clear=True,
+            ),
+            patch("api.internet_tools._list_mcp_server_tools", side_effect=fail_with_secret),
+            patch("api.internet_tools.print") as print_mock,
+        ):
+            specs, registry, warnings = await internet_tools.available_tools(
+                [server],
+                allow_web_search=False,
+                allow_web_fetch=False,
+            )
+
+        self.assertEqual((specs, registry), ([], {}))
+        self.assertEqual(warnings, ["Docs is unavailable."])
+        self.assertNotIn(secret, json.dumps(specs))
+        self.assertNotIn(secret, repr(print_mock.call_args_list))
+
     async def test_changing_an_mcp_url_revokes_the_character_allowlist_entry(self):
         discover = AsyncMock(return_value=[])
         with patch("api.internet_tools._list_mcp_server_tools", discover):
@@ -256,4 +369,3 @@ class LocalToolLoopTests(unittest.IsolatedAsyncioTestCase):
             [], "hi", "persona", "uncensored-local", temperature=0.9, max_output_tokens=-1
         )
         status.assert_awaited_once_with("Thinking with the selected model…")
-

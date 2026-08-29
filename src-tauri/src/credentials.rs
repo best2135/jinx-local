@@ -20,6 +20,13 @@ use serde::{de::Visitor, Deserialize, Serialize};
 
 const TARGET_NAMESPACE: &str = "Jinx\\Credentials\\v1\\";
 const TARGET_FILTER: &str = "Jinx\\Credentials\\v1\\*";
+/// Native-to-managed-process handoff for opaque MCP credential references.
+///
+/// The value is intentionally a process-only environment variable rather than
+/// a Tauri command result or a SQLite field. FastAPI resolves one requested
+/// reference at the authenticated MCP request boundary and never returns this
+/// map to the webview.
+pub(crate) const MCP_CREDENTIALS_ENV: &str = "JINX_DESKTOP_MCP_CREDENTIALS_JSON";
 /// The first desktop release has one well-known opaque reference for the
 /// Hugging Face token.  The reference is safe to keep in authored settings;
 /// only its value lives in the OS credential store.
@@ -28,6 +35,11 @@ const MAX_REFERENCE_ID_BYTES: usize = 128;
 /// WinCred documents `CRED_MAX_CREDENTIAL_BLOB_SIZE` as 2560 bytes.
 pub(crate) const MAX_SECRET_BYTES: usize = 2_560;
 const MAX_ENUMERATED_CREDENTIALS: usize = 256;
+/// Keep the process handoff comfortably below the Windows environment block
+/// limit, leaving room for the rest of the managed API contract. A larger
+/// handoff fails closed and the affected MCP references remain unavailable
+/// until the user removes the excess credentials.
+pub(crate) const MAX_MCP_CREDENTIAL_ENV_BYTES: usize = 16 * 1024;
 const MAX_TARGET_NAME_CHARS: usize = 512;
 
 const ERROR_NOT_FOUND: i32 = 1_168;
@@ -169,6 +181,14 @@ impl CredentialSecret {
         let value = std::str::from_utf8(&self.0).ok()?;
         (!value.is_empty() && !value.contains('\0')).then_some(value)
     }
+
+    /// Return an MCP credential that can be safely placed in an HTTP header.
+    /// Control characters are rejected to prevent header injection; the
+    /// original secret remains in the native-only buffer for zeroizing drop.
+    pub(crate) fn as_mcp_env_value(&self) -> Option<&str> {
+        let value = self.as_env_value()?;
+        (!value.chars().any(|character| character.is_control())).then_some(value)
+    }
 }
 
 impl fmt::Debug for CredentialSecret {
@@ -180,6 +200,25 @@ impl fmt::Debug for CredentialSecret {
 impl Drop for CredentialSecret {
     fn drop(&mut self) {
         zero_vec(&mut self.0);
+    }
+}
+
+/// Native-only credentials prepared for the managed FastAPI process.
+///
+/// This type deliberately has no `Serialize` or `Debug` implementation. The
+/// JSON is consumed only by `Command::env`, while the `CredentialSecret`
+/// values are retained solely to redact child output and runtime errors.
+pub(crate) struct ManagedCredentialEnvironment {
+    pub(crate) mcp_json: Option<String>,
+    pub(crate) secrets: Vec<CredentialSecret>,
+}
+
+impl ManagedCredentialEnvironment {
+    fn empty() -> Self {
+        Self {
+            mcp_json: None,
+            secrets: Vec::new(),
+        }
     }
 }
 
@@ -322,10 +361,7 @@ impl<B: CredentialBackend> CredentialStore<B> {
         self.backend.read(&target)
     }
 
-    pub(crate) fn delete(
-        &self,
-        reference: &CredentialReference,
-    ) -> Result<(), CredentialError> {
+    pub(crate) fn delete(&self, reference: &CredentialReference) -> Result<(), CredentialError> {
         validate_reference(reference)?;
         let target = encode_target_name(reference)?;
         match self.backend.delete(&target) {
@@ -366,6 +402,55 @@ impl Default for CredentialStore<SystemCredentialBackend> {
         Self {
             backend: SystemCredentialBackend::default(),
         }
+    }
+}
+
+/// Read MCP credentials from the native store for one managed-runtime launch.
+///
+/// SQLite and the webview hold only the opaque ids. The resulting bounded JSON
+/// map is passed to FastAPI through a private child-process environment and is
+/// never returned from a Tauri command. Any unsupported backend, missing item,
+/// invalid value, or oversized handoff fails closed without exposing a secret.
+pub(crate) fn managed_mcp_environment() -> ManagedCredentialEnvironment {
+    managed_mcp_environment_from(&CredentialStore::default())
+}
+
+fn managed_mcp_environment_from<B: CredentialBackend>(
+    store: &CredentialStore<B>,
+) -> ManagedCredentialEnvironment {
+    let metadata = match store.list_metadata() {
+        Ok(metadata) => metadata,
+        Err(_) => return ManagedCredentialEnvironment::empty(),
+    };
+
+    let mut values = BTreeMap::new();
+    let mut secrets = Vec::new();
+    for item in metadata {
+        if item.reference.kind != CredentialKind::Mcp {
+            continue;
+        }
+        let Ok(secret) = store.read(&item.reference) else {
+            continue;
+        };
+        let Some(value) = secret.as_mcp_env_value() else {
+            continue;
+        };
+        values.insert(item.reference.id, value.to_owned());
+        secrets.push(secret);
+    }
+    if values.is_empty() {
+        return ManagedCredentialEnvironment::empty();
+    }
+
+    let Ok(mcp_json) = serde_json::to_string(&values) else {
+        return ManagedCredentialEnvironment::empty();
+    };
+    if mcp_json.len() > MAX_MCP_CREDENTIAL_ENV_BYTES {
+        return ManagedCredentialEnvironment::empty();
+    }
+    ManagedCredentialEnvironment {
+        mcp_json: Some(mcp_json),
+        secrets,
     }
 }
 
@@ -578,14 +663,8 @@ mod windows_backend {
                 return Err(CredentialError::InvalidReference);
             }
             let mut credential: *mut CREDENTIALW = ptr::null_mut();
-            let ok = unsafe {
-                CredReadW(
-                    target_name.as_ptr(),
-                    CRED_TYPE_GENERIC,
-                    0,
-                    &mut credential,
-                )
-            };
+            let ok =
+                unsafe { CredReadW(target_name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) };
             if ok == 0 {
                 return Err(map_last_error());
             }
@@ -647,9 +726,8 @@ mod windows_backend {
                 if credential.Type != CRED_TYPE_GENERIC || credential.TargetName.is_null() {
                     continue;
                 }
-                let target = unsafe {
-                    wide_ptr_to_string(credential.TargetName, MAX_TARGET_NAME_CHARS)
-                }?;
+                let target =
+                    unsafe { wide_ptr_to_string(credential.TargetName, MAX_TARGET_NAME_CHARS) }?;
                 let updated_at_filetime = (u64::from(credential.LastWritten.dwHighDateTime) << 32)
                     | u64::from(credential.LastWritten.dwLowDateTime);
                 records.push(BackendMetadata {
@@ -754,7 +832,9 @@ mod windows_backend {
         // Read the code only to distinguish a missing item.  Never format or
         // return it; OS details can reveal account/profile state and are not
         // useful to the UI.
-        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or_default();
+        let code = std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or_default();
         match code {
             ERROR_NOT_FOUND => CredentialError::NotFound,
             ERROR_NO_SUCH_LOGON_SESSION => CredentialError::BackendFailure,
@@ -813,7 +893,13 @@ mod tests {
                 return Err(error);
             }
             let target = decode_target(target_name)?;
-            if self.values.lock().expect("values lock").remove(&target).is_some() {
+            if self
+                .values
+                .lock()
+                .expect("values lock")
+                .remove(&target)
+                .is_some()
+            {
                 Ok(())
             } else {
                 Err(CredentialError::NotFound)
@@ -855,12 +941,18 @@ mod tests {
     #[test]
     fn target_names_are_namespaced_and_utf16_terminated() {
         let value = reference(CredentialKind::Mcp, "server-東京");
-        assert_eq!(validate_reference(&value), Err(CredentialError::InvalidReference));
+        assert_eq!(
+            validate_reference(&value),
+            Err(CredentialError::InvalidReference)
+        );
 
         let value = reference(CredentialKind::Mcp, "server-01");
         let encoded = encode_target_name(&value).expect("target");
         assert_eq!(encoded.last(), Some(&0));
-        assert_eq!(decode_target(&encoded).expect("utf16"), "Jinx\\Credentials\\v1\\mcp\\server-01");
+        assert_eq!(
+            decode_target(&encoded).expect("utf16"),
+            "Jinx\\Credentials\\v1\\mcp\\server-01"
+        );
         assert!(target_name(&value)
             .expect("target")
             .starts_with(TARGET_NAMESPACE));
@@ -868,7 +960,14 @@ mod tests {
 
     #[test]
     fn reference_validation_rejects_namespace_escape_and_oversize_ids() {
-        for id in ["", "../outside", "mcp\\other", "mcp/other", "mcp:other", "bad space"] {
+        for id in [
+            "",
+            "../outside",
+            "mcp\\other",
+            "mcp/other",
+            "mcp:other",
+            "bad space",
+        ] {
             assert_eq!(
                 validate_reference(&reference(CredentialKind::Mcp, id)),
                 Err(CredentialError::InvalidReference),
@@ -914,16 +1013,75 @@ mod tests {
 
         let metadata = store.list_metadata().expect("metadata");
         assert_eq!(metadata.len(), 2);
-        assert!(metadata.iter().all(|item| item.updated_at_unix_ms == Some(0)));
-        assert!(metadata.iter().any(|item| {
-            item.reference == reference(CredentialKind::HuggingFace, "default")
-        }));
+        assert!(metadata
+            .iter()
+            .all(|item| item.updated_at_unix_ms == Some(0)));
+        assert!(metadata
+            .iter()
+            .any(|item| { item.reference == reference(CredentialKind::HuggingFace, "default") }));
         assert!(metadata
             .iter()
             .any(|item| item.reference == reference(CredentialKind::Mcp, "docs-01")));
         let serialized = serde_json::to_string(&metadata).expect("metadata JSON");
         assert!(!serialized.contains("hf-not-for-logs"));
         assert!(!serialized.contains("mcp-not-for-logs"));
+    }
+
+    #[test]
+    fn managed_mcp_environment_contains_only_native_mcp_values() {
+        let store = CredentialStore::with_backend(MemoryBackend::default());
+        store
+            .store(CredentialWriteRequest::new(
+                CredentialKind::HuggingFace,
+                "default",
+                "hf-not-for-process",
+            ))
+            .expect("store HF credential");
+        store
+            .store(CredentialWriteRequest::new(
+                CredentialKind::Mcp,
+                "docs-01",
+                "mcp-docs-secret",
+            ))
+            .expect("store MCP credential");
+        store
+            .store(CredentialWriteRequest::new(
+                CredentialKind::Mcp,
+                "issue-tracker",
+                "mcp-issues-secret",
+            ))
+            .expect("store second MCP credential");
+
+        let environment = managed_mcp_environment_from(&store);
+        let json = environment.mcp_json.as_deref().expect("MCP handoff");
+        let values: BTreeMap<String, String> = serde_json::from_str(json).expect("handoff JSON");
+        assert_eq!(values.get("docs-01"), Some(&"mcp-docs-secret".to_owned()));
+        assert_eq!(
+            values.get("issue-tracker"),
+            Some(&"mcp-issues-secret".to_owned())
+        );
+        assert!(!values.contains_key("default"));
+        assert_eq!(environment.secrets.len(), 2);
+        assert!(environment
+            .secrets
+            .iter()
+            .all(|secret| secret.as_mcp_env_value().is_some()));
+    }
+
+    #[test]
+    fn managed_mcp_environment_skips_header_unsafe_values() {
+        let store = CredentialStore::with_backend(MemoryBackend::default());
+        store
+            .store(CredentialWriteRequest::new(
+                CredentialKind::Mcp,
+                "unsafe",
+                "secret\nwith-control",
+            ))
+            .expect("store MCP credential");
+
+        let environment = managed_mcp_environment_from(&store);
+        assert!(environment.mcp_json.is_none());
+        assert!(environment.secrets.is_empty());
     }
 
     #[test]
@@ -967,7 +1125,10 @@ mod tests {
                 "super-secret-value",
             ))
             .expect_err("backend failure");
-        assert_eq!(error.to_string(), "Windows Credential Manager could not complete the operation");
+        assert_eq!(
+            error.to_string(),
+            "Windows Credential Manager could not complete the operation"
+        );
         assert!(!error.to_string().contains("super-secret-value"));
         assert!(!error.to_string().contains("Jinx\\Credentials"));
     }
@@ -1008,6 +1169,8 @@ mod tests {
         assert_eq!(empty.as_env_value(), None);
         let binary = CredentialSecret::new(vec![0xff, 0x00]);
         assert_eq!(binary.as_env_value(), None);
+        let header_unsafe = CredentialSecret::new(b"hf\nexample".to_vec());
+        assert_eq!(header_unsafe.as_mcp_env_value(), None);
     }
 
     #[cfg(not(windows))]
@@ -1019,14 +1182,8 @@ mod tests {
             store.read(&reference),
             Err(CredentialError::Unsupported)
         ));
-        assert_eq!(
-            store.delete(&reference),
-            Err(CredentialError::Unsupported)
-        );
-        assert_eq!(
-            store.list_metadata(),
-            Err(CredentialError::Unsupported)
-        );
+        assert_eq!(store.delete(&reference), Err(CredentialError::Unsupported));
+        assert_eq!(store.list_metadata(), Err(CredentialError::Unsupported));
         assert_eq!(
             store.store(CredentialWriteRequest::new(
                 CredentialKind::Mcp,
