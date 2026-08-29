@@ -94,6 +94,10 @@ def resume_transfer(job: dict) -> concurrent.futures.Future | None:
         from api import model_catalog
 
         return model_catalog.resume_catalog_download_job(job)
+    if kind == "model_asset_move":
+        from api import model_assets
+
+        return model_assets.resume_move_job(job)
     return None
 
 

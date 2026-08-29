@@ -440,6 +440,54 @@ def _migration_download_queue(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_model_assets(conn: sqlite3.Connection) -> None:
+    """Persist explicit Model Library ownership and verification metadata.
+
+    Model weights stay on the selected runtime/model filesystem.  SQLite keeps
+    only the durable inventory record needed to explain provenance and to make
+    removal/move decisions safe after a restart.  ``files_json`` contains
+    relative paths and digests, never file contents.
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS model_assets (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK(kind IN ('chat', 'image', 'video', 'lora')),
+          key TEXT NOT NULL,
+          label TEXT NOT NULL,
+          version TEXT,
+          source_url TEXT,
+          source_revision TEXT,
+          license_identifier TEXT,
+          license_url TEXT,
+          attribution TEXT,
+          ownership TEXT NOT NULL CHECK(ownership IN ('managed', 'connected')),
+          root_path TEXT NOT NULL,
+          files_json TEXT NOT NULL DEFAULT '[]',
+          capabilities_json TEXT NOT NULL DEFAULT '[]',
+          hardware_json TEXT NOT NULL DEFAULT '{}',
+          metadata_status TEXT NOT NULL DEFAULT 'imported',
+          lora_family TEXT,
+          base_model_key TEXT,
+          trigger_words_json TEXT NOT NULL DEFAULT '[]',
+          default_strength REAL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(user_id, kind, key, root_path)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_model_assets_user_kind "
+        "ON model_assets(user_id, kind, updated_at DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_model_assets_user_key "
+        "ON model_assets(user_id, kind, key)"
+    )
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
@@ -457,6 +505,7 @@ _MIGRATIONS = (
     (14, _migration_chat_generation_controls),
     (15, _migration_image_lora_library),
     (16, _migration_download_queue),
+    (17, _migration_model_assets),
 )
 
 
@@ -505,7 +554,7 @@ def init_db():
 
 # --- durable background jobs -----------------------------------------------
 
-TRANSFER_JOB_KINDS = frozenset({"model_download", "model_catalog_download", "library_move"})
+TRANSFER_JOB_KINDS = frozenset({"model_download", "model_catalog_download", "library_move", "model_asset_move"})
 RESUMABLE_JOB_KINDS = frozenset({"model_download", "model_catalog_download"})
 
 _JOB_FIELDS = frozenset({
@@ -731,6 +780,379 @@ def delete_job(job_id: str, user_id: str | None = None) -> bool:
     return cursor.rowcount > 0
 
 
+# --- Model Library assets --------------------------------------------------
+
+_MODEL_ASSET_JSON_FIELDS = frozenset(
+    {"files", "capabilities", "hardware", "trigger_words"}
+)
+
+
+def _decode_model_asset(row: sqlite3.Row | dict) -> dict:
+    """Convert the compact SQLite representation to the client shape."""
+
+    item = dict(row)
+    for field, column, fallback in (
+        ("files", "files_json", []),
+        ("capabilities", "capabilities_json", []),
+        ("hardware", "hardware_json", {}),
+        ("trigger_words", "trigger_words_json", []),
+    ):
+        try:
+            value = json.loads(item.pop(column))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            value = fallback
+        if field == "files" and not isinstance(value, list):
+            value = []
+        if field == "capabilities" and not isinstance(value, list):
+            value = []
+        if field == "hardware" and not isinstance(value, dict):
+            value = {}
+        if field == "trigger_words" and not isinstance(value, list):
+            value = []
+        item[field] = value
+    item["files"] = [file for file in item["files"] if isinstance(file, dict)]
+    item["capabilities"] = [value for value in item["capabilities"] if isinstance(value, str)]
+    item["trigger_words"] = [value for value in item["trigger_words"] if isinstance(value, str)]
+    return item
+
+
+def create_model_asset(asset: dict[str, object]) -> dict:
+    """Insert one explicit asset record and return its normalized shape."""
+
+    now = _now()
+    required = ("id", "user_id", "kind", "key", "label", "ownership", "root_path")
+    missing = [field for field in required if not str(asset.get(field) or "").strip()]
+    if missing:
+        raise ValueError(f"missing model asset fields: {', '.join(missing)}")
+    kind = str(asset["kind"]).strip().casefold()
+    if kind not in {"chat", "image", "video", "lora"}:
+        raise ValueError("model asset kind is invalid")
+    ownership = str(asset["ownership"]).strip().casefold()
+    if ownership not in {"managed", "connected"}:
+        raise ValueError("model asset ownership is invalid")
+    metadata_status = str(asset.get("metadata_status") or "imported").strip().casefold()
+    if metadata_status not in {"supported", "imported", "unavailable", "missing"}:
+        raise ValueError("model asset metadata status is invalid")
+    files = asset.get("files", [])
+    capabilities = asset.get("capabilities", [])
+    hardware = asset.get("hardware", {})
+    trigger_words = asset.get("trigger_words", [])
+    if not isinstance(files, list) or not isinstance(capabilities, list) or not isinstance(hardware, dict) or not isinstance(trigger_words, list):
+        raise ValueError("model asset metadata has an invalid JSON field")
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO model_assets ("
+            "id, user_id, kind, key, label, version, source_url, source_revision, "
+            "license_identifier, license_url, attribution, ownership, root_path, files_json, "
+            "capabilities_json, hardware_json, metadata_status, lora_family, base_model_key, "
+            "trigger_words_json, default_strength, created_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                str(asset["id"]),
+                str(asset["user_id"]),
+                kind,
+                str(asset["key"]),
+                str(asset["label"]),
+                asset.get("version"),
+                asset.get("source_url"),
+                asset.get("source_revision"),
+                asset.get("license_identifier"),
+                asset.get("license_url"),
+                asset.get("attribution"),
+                ownership,
+                str(asset["root_path"]),
+                json.dumps(files, separators=(",", ":")),
+                json.dumps(capabilities, separators=(",", ":")),
+                json.dumps(hardware, separators=(",", ":")),
+                metadata_status,
+                asset.get("lora_family"),
+                asset.get("base_model_key"),
+                json.dumps(trigger_words, separators=(",", ":")),
+                asset.get("default_strength"),
+                now,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM model_assets WHERE id = ?", (str(asset["id"]),)).fetchone()
+    return _decode_model_asset(row) if row else {}
+
+
+def list_model_assets(user_id: str = "local") -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM model_assets WHERE user_id = ? "
+            "ORDER BY CASE kind WHEN 'chat' THEN 0 WHEN 'image' THEN 1 WHEN 'video' THEN 2 ELSE 3 END, "
+            "label COLLATE NOCASE, id",
+            (user_id.strip() or "local",),
+        ).fetchall()
+    return [_decode_model_asset(row) for row in rows]
+
+
+def get_model_asset(asset_id: str, user_id: str = "local") -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM model_assets WHERE id = ? AND user_id = ?",
+            (asset_id, user_id.strip() or "local"),
+        ).fetchone()
+    return _decode_model_asset(row) if row else None
+
+
+def find_model_asset_by_file_hash(
+    sha256: str,
+    user_id: str = "local",
+    *,
+    exclude_id: str | None = None,
+) -> dict | None:
+    """Find an owner-scoped asset containing one exact file digest.
+
+    The inventory deliberately stores file metadata as JSON because the
+    number of files per model is small and the table is an application-owned
+    catalog, not a bulk content index.  Decode candidates in Python rather
+    than using a substring query so a prefix collision cannot mark an import
+    as a duplicate.
+    """
+
+    digest = str(sha256 or "").strip().casefold()
+    if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        return None
+    for asset in list_model_assets(user_id):
+        if exclude_id and asset.get("id") == exclude_id:
+            continue
+        for file in asset.get("files", []):
+            if isinstance(file, dict) and str(file.get("sha256") or "").casefold() == digest:
+                return asset
+    return None
+
+
+def update_model_asset_metadata(
+    asset_id: str,
+    user_id: str = "local",
+    **fields: object,
+) -> dict | None:
+    """Update user-editable asset metadata without changing its location."""
+
+    allowed = {
+        "label", "version", "source_url", "source_revision", "license_identifier",
+        "license_url", "attribution", "metadata_status", "lora_family", "base_model_key",
+        "default_strength", "trigger_words_json", "capabilities_json", "hardware_json",
+    }
+    update = {key: value for key, value in fields.items() if key in allowed}
+    if not update:
+        return get_model_asset(asset_id, user_id)
+    if "metadata_status" in update and str(update["metadata_status"]).casefold() not in {
+        "supported", "imported", "unavailable", "missing",
+    }:
+        raise ValueError("model asset metadata status is invalid")
+    now = _now()
+    with _connect() as conn:
+        assignments = ", ".join(f"{key} = ?" for key in update)
+        conn.execute(
+            f"UPDATE model_assets SET {assignments}, updated_at = ? "
+            "WHERE id = ? AND user_id = ?",
+            (*update.values(), now, asset_id, user_id.strip() or "local"),
+        )
+        row = conn.execute(
+            "SELECT * FROM model_assets WHERE id = ? AND user_id = ?",
+            (asset_id, user_id.strip() or "local"),
+        ).fetchone()
+    return _decode_model_asset(row) if row else None
+
+
+def delete_model_asset(asset_id: str, user_id: str = "local") -> bool:
+    with _connect() as conn:
+        cursor = conn.execute(
+            "DELETE FROM model_assets WHERE id = ? AND user_id = ?",
+            (asset_id, user_id.strip() or "local"),
+        )
+    return cursor.rowcount == 1
+
+
+def update_model_asset_location(
+    asset_id: str,
+    root_path: str,
+    files: list[dict],
+    user_id: str = "local",
+    *,
+    ownership: str | None = None,
+) -> dict | None:
+    now = _now()
+    if ownership is not None and ownership not in {"managed", "connected"}:
+        raise ValueError("model asset ownership is invalid")
+    with _connect() as conn:
+        if ownership is None:
+            conn.execute(
+                "UPDATE model_assets SET root_path = ?, files_json = ?, updated_at = ? "
+                "WHERE id = ? AND user_id = ?",
+                (
+                    root_path,
+                    json.dumps(files, separators=(",", ":")),
+                    now,
+                    asset_id,
+                    user_id.strip() or "local",
+                ),
+            )
+        else:
+            conn.execute(
+                "UPDATE model_assets SET root_path = ?, files_json = ?, ownership = ?, updated_at = ? "
+                "WHERE id = ? AND user_id = ?",
+                (
+                    root_path,
+                    json.dumps(files, separators=(",", ":")),
+                    ownership,
+                    now,
+                    asset_id,
+                    user_id.strip() or "local",
+                ),
+            )
+        row = conn.execute(
+            "SELECT * FROM model_assets WHERE id = ? AND user_id = ?",
+            (asset_id, user_id.strip() or "local"),
+        ).fetchone()
+    return _decode_model_asset(row) if row else None
+
+
+def model_asset_references(asset: dict[str, object], user_id: str = "local") -> list[dict[str, str]]:
+    """Return durable references for a Model Library confirmation preview.
+
+    The result intentionally contains categories and safe labels rather than
+    prompts, messages, or other user text.  Historical conversations and
+    generated artifacts are informational references: removing their source
+    model must not delete or strand those records.  Callers that mutate model
+    storage should use :func:`blocking_model_asset_references` for the smaller
+    set of references that still requires an action first.
+    """
+    owner = user_id.strip() or "local"
+    key = str(asset.get("key") or "")
+    kind = str(asset.get("kind") or "")
+    asset_id = str(asset.get("id") or "")
+    references: list[dict[str, str]] = []
+
+    with _connect() as conn:
+        settings = conn.execute(
+            "SELECT key, value FROM settings WHERE key IN ('chat_model', 'image_model', 'video_model')"
+        ).fetchall()
+        for row in settings:
+            expected_kind = row["key"].removesuffix("_model")
+            if expected_kind == kind and row["value"] == key:
+                references.append({"type": "default", "label": f"Default {expected_kind} model"})
+
+        sessions = conn.execute(
+            "SELECT id FROM chat_sessions WHERE user_id = ? AND model = ? LIMIT 25",
+            (owner, key),
+        ).fetchall()
+        references.extend(
+            {"type": "conversation", "label": "Conversation history references this model"}
+            for _ in sessions
+        )
+
+        generations = conn.execute(
+            "SELECT id FROM generations WHERE user_id = ? AND model = ? LIMIT 25",
+            (owner, key),
+        ).fetchall()
+        references.extend(
+            {"type": "artifact", "label": "Generated artifacts reference this model"}
+            for _ in generations
+        )
+
+        characters = conn.execute(
+            "SELECT id FROM characters WHERE user_id = ? AND model_override = ? LIMIT 25",
+            (owner, key),
+        ).fetchall()
+        references.extend(
+            {"type": "character", "label": "A character uses this model"}
+            for _ in characters
+        )
+
+        jobs = conn.execute(
+            "SELECT id FROM jobs WHERE user_id = ? AND status IN (?, ?) "
+            "AND (model = ? OR model = ? OR model = ? OR params_json LIKE ? OR params_json LIKE ?) LIMIT 25",
+            (
+                owner,
+                job_states.QUEUED,
+                job_states.RUNNING,
+                key,
+                f"{kind}:{key}",
+                f"asset:{asset_id}",
+                f"%{key}%",
+                f"%{asset_id}%",
+            ),
+        ).fetchall()
+        references.extend(
+            {"type": "in-progress", "label": "An active transfer or generation is using this asset"}
+            for _ in jobs
+        )
+
+        if kind == "lora":
+            # The durable character stack uses the logical LoRA id derived
+            # from its ComfyUI-relative filename, while Model Library assets
+            # use a content/location id. Check both forms conservatively.
+            lora_ids = {asset_id}
+            try:
+                from api import image_loras
+
+                for file in asset.get("files", []):
+                    if isinstance(file, dict):
+                        relative = str(file.get("relative_path") or "").replace("\\", "/")
+                        if relative.casefold().startswith("loras/"):
+                            relative = relative[6:]
+                        if relative:
+                            lora_ids.add(image_loras._logical_id(relative))
+            except ImportError:
+                pass
+            defaults = []
+            for lora_id in lora_ids:
+                defaults.extend(
+                    conn.execute(
+                        "SELECT character_id FROM character_lora_defaults "
+                        "WHERE character_id IN (SELECT id FROM characters WHERE user_id = ?) "
+                        "AND stack_json LIKE ? LIMIT 25",
+                        (owner, f"%{lora_id}%"),
+                    ).fetchall()
+                )
+            references.extend(
+                {"type": "character-default", "label": "A character has this LoRA in its defaults"}
+                for _ in defaults
+            )
+            lora_generations: list[sqlite3.Row] = []
+            for lora_id in lora_ids:
+                lora_generations.extend(
+                    conn.execute(
+                        "SELECT id FROM generations WHERE user_id = ? AND params_json LIKE ? LIMIT 25",
+                        (owner, f"%{lora_id}%"),
+                    ).fetchall()
+                )
+            references.extend(
+                {"type": "artifact", "label": "Generated artifacts reference this LoRA"}
+                for _ in lora_generations
+            )
+
+    # Keep each guard category once; callers only need an actionable reason.
+    unique: dict[str, dict[str, str]] = {}
+    for item in references:
+        unique.setdefault(item["type"], item)
+    return list(unique.values())
+
+
+# Historical rows are safe to preserve while removing an asset.  Defaults,
+# character selections, and live work need an explicit switch/stop first so a
+# future turn cannot attempt to load a file that the user just removed.
+MODEL_ASSET_BLOCKING_REFERENCE_TYPES = frozenset(
+    {"default", "character", "character-default", "in-progress"}
+)
+
+
+def blocking_model_asset_references(
+    asset: dict[str, object], user_id: str = "local"
+) -> list[dict[str, str]]:
+    """Return references that must be cleared before moving/removing files."""
+
+    return [
+        reference
+        for reference in model_asset_references(asset, user_id)
+        if reference.get("type") in MODEL_ASSET_BLOCKING_REFERENCE_TYPES
+    ]
+
+
 def get_job(job_id: str, user_id: str | None = None) -> dict | None:
     with _connect() as conn:
         if user_id is None:
@@ -792,7 +1214,7 @@ def job_activity_counts(user_id: str = "local") -> dict[str, int]:
         row = conn.execute(
             "SELECT "
             "SUM(CASE WHEN status IN (?, ?) THEN 1 ELSE 0 END) AS active_jobs, "
-            "SUM(CASE WHEN kind IN (?, ?, ?) AND status IN (?, ?) THEN 1 ELSE 0 END) AS active_transfers "
+            "SUM(CASE WHEN kind IN (?, ?, ?, ?) AND status IN (?, ?) THEN 1 ELSE 0 END) AS active_transfers "
             "FROM jobs WHERE user_id = ?",
             (
                 job_states.QUEUED,
@@ -800,6 +1222,7 @@ def job_activity_counts(user_id: str = "local") -> dict[str, int]:
                 "model_download",
                 "model_catalog_download",
                 "library_move",
+                "model_asset_move",
                 job_states.QUEUED,
                 job_states.RUNNING,
                 owner,

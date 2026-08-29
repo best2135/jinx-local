@@ -44,6 +44,7 @@ from api import (
     job_runner,
     job_states,
     language_services,
+    model_assets,
     model_catalog,
     models_download,
     operations,
@@ -301,6 +302,102 @@ class ModelDownloadStatusResponse(BaseModel):
     eta_seconds: float | None = None
     status_text: str | None = None
     error: str | None = None
+
+
+class ModelAssetFileResponse(BaseModel):
+    relative_path: str
+    sha256: str
+    size_bytes: int
+
+
+class ModelAssetInfo(BaseModel):
+    id: str
+    kind: Literal["chat", "image", "video", "lora"]
+    key: str
+    label: str
+    version: str | None = None
+    source_url: str | None = None
+    source_revision: str | None = None
+    license_identifier: str | None = None
+    license_url: str | None = None
+    attribution: str | None = None
+    ownership: Literal["managed", "connected"]
+    root_path: str
+    files: list[ModelAssetFileResponse] = Field(default_factory=list)
+    capabilities: list[str] = Field(default_factory=list)
+    hardware: dict[str, object] = Field(default_factory=dict)
+    metadata_status: Literal["supported", "imported", "unavailable", "missing"] = "imported"
+    lora_family: str | None = None
+    base_model_key: str | None = None
+    trigger_words: list[str] = Field(default_factory=list)
+    default_strength: float | None = None
+    verified: bool = False
+    missing_files: list[str] = Field(default_factory=list)
+    mismatched_files: list[str] = Field(default_factory=list)
+    size_bytes: int = 0
+    verified_bytes: int = 0
+
+
+class ModelAssetListResponse(BaseModel):
+    assets: list[ModelAssetInfo]
+
+
+class ModelAssetImportRequest(BaseModel):
+    path: str
+    kind: Literal["image", "video", "lora"]
+    user_id: str = "local"
+
+
+class ModelAssetImportResponse(BaseModel):
+    root_path: str
+    kind: Literal["image", "video", "lora"]
+    files_scanned: int
+    skipped_paths: list[str] = Field(default_factory=list)
+    assets: list[ModelAssetInfo] = Field(default_factory=list)
+    duplicates: list[dict[str, object]] = Field(default_factory=list)
+
+
+class ModelAssetRemovalRequest(BaseModel):
+    confirm: bool = False
+    delete_files: bool = False
+
+
+class ModelAssetRemovalPreviewResponse(BaseModel):
+    asset: ModelAssetInfo
+    references: list[dict[str, str]] = Field(default_factory=list)
+    can_remove: bool
+    can_delete_files: bool
+    file_removal_note: str
+
+
+class ModelAssetMoveRequest(BaseModel):
+    target_root: str
+
+
+class ModelAssetMoveJobResponse(BaseModel):
+    job_id: str
+
+
+class ModelAssetMoveState(BaseModel):
+    status: str
+    move_id: str | None = None
+    job_id: str | None = None
+    asset_id: str | None = None
+    source_root: str | None = None
+    target_root: str | None = None
+    phase: str | None = None
+    files_done: int = 0
+    files_total: int = 0
+
+
+class ModelAssetMoveStatusResponse(BaseModel):
+    status: str
+    progress: float | None = None
+    bytes_done: int = 0
+    bytes_total: int | None = None
+    status_text: str | None = None
+    error: str | None = None
+    move: ModelAssetMoveState
 
 
 class DownloadQueueJobResponse(BaseModel):
@@ -1878,6 +1975,163 @@ async def desktop_model_catalog_download_cancel(
         raise HTTPException(status_code=404, detail="unknown catalog download job")
     ok = await asyncio.to_thread(model_catalog.cancel_download, job_id, "local")
     return {"ok": bool(ok)}
+
+
+def _model_asset_error(exc: model_assets.ModelAssetError) -> HTTPException:
+    if isinstance(exc, model_assets.ModelAssetConflict):
+        detail: object = {"message": str(exc), "references": exc.references}
+        return HTTPException(status_code=409, detail=detail)
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/desktop/model-assets", response_model=ModelAssetListResponse)
+async def desktop_model_assets_route(
+    kind: Literal["image", "video", "lora"] | None = None,
+    x_internal_secret: str | None = Header(default=None),
+):
+    """List the explicit Model Library inventory and current file health."""
+
+    _require_internal_secret(x_internal_secret)
+    try:
+        assets = await asyncio.to_thread(model_assets.list_assets, "local", kind)
+    except model_assets.ModelAssetError as exc:
+        raise _model_asset_error(exc) from exc
+    return ModelAssetListResponse(assets=[ModelAssetInfo(**asset) for asset in assets])
+
+
+@app.post("/desktop/model-assets/import", response_model=ModelAssetImportResponse)
+async def desktop_model_assets_import(
+    req: ModelAssetImportRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    """Scan one user-selected folder without copying or deleting files."""
+
+    _require_internal_secret(x_internal_secret)
+    try:
+        result = await asyncio.to_thread(model_assets.import_folder, req.path, req.kind, req.user_id)
+    except model_assets.ModelAssetError as exc:
+        raise _model_asset_error(exc) from exc
+    return ModelAssetImportResponse(
+        root_path=result["root_path"],
+        kind=result["kind"],
+        files_scanned=result["files_scanned"],
+        skipped_paths=result["skipped_paths"],
+        assets=[ModelAssetInfo(**asset) for asset in result["assets"]],
+        duplicates=result["duplicates"],
+    )
+
+
+@app.get("/desktop/model-assets/{asset_id}/removal-preview", response_model=ModelAssetRemovalPreviewResponse)
+async def desktop_model_asset_removal_preview(
+    asset_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        preview = await asyncio.to_thread(model_assets.removal_preview, asset_id, "local")
+    except model_assets.ModelAssetError as exc:
+        raise _model_asset_error(exc) from exc
+    return ModelAssetRemovalPreviewResponse(
+        asset=ModelAssetInfo(**preview["asset"]),
+        references=preview["references"],
+        can_remove=preview["can_remove"],
+        can_delete_files=preview["can_delete_files"],
+        file_removal_note=preview["file_removal_note"],
+    )
+
+
+@app.post("/desktop/model-assets/{asset_id}/remove")
+async def desktop_model_asset_remove(
+    asset_id: str,
+    req: ModelAssetRemovalRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        return await asyncio.to_thread(
+            model_assets.remove_asset,
+            asset_id,
+            "local",
+            confirm=req.confirm,
+            delete_files=req.delete_files,
+        )
+    except model_assets.ModelAssetError as exc:
+        raise _model_asset_error(exc) from exc
+
+
+@app.post("/desktop/model-assets/{asset_id}/move", response_model=ModelAssetMoveJobResponse)
+async def desktop_model_asset_move(
+    asset_id: str,
+    req: ModelAssetMoveRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        job_id = await asyncio.to_thread(model_assets.start_move, asset_id, req.target_root, "local")
+    except model_assets.ModelAssetError as exc:
+        raise _model_asset_error(exc) from exc
+    return ModelAssetMoveJobResponse(job_id=job_id)
+
+
+@app.post("/desktop/model-assets/move/{job_id}/resume", response_model=ModelAssetMoveJobResponse)
+async def desktop_model_asset_move_resume(
+    job_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    job = await asyncio.to_thread(db.get_job, job_id, "local")
+    if job is None or job.get("kind") != "model_asset_move":
+        raise HTTPException(status_code=404, detail="unknown model asset move job")
+    if job.get("status") not in {job_states.PAUSED, job_states.INTERRUPTED, job_states.ERROR, job_states.CANCELLED}:
+        raise HTTPException(status_code=409, detail="model asset move cannot be resumed in its current state")
+    updated = await asyncio.to_thread(db.requeue_job, job_id, "local")
+    if updated is None:
+        raise HTTPException(status_code=409, detail="model asset move could not be requeued")
+    resumed = await asyncio.to_thread(job_runner.resume_transfer, updated)
+    if resumed is None:
+        raise HTTPException(status_code=409, detail="model asset move journal is unavailable")
+    return ModelAssetMoveJobResponse(job_id=job_id)
+
+
+@app.get("/desktop/model-assets/move/status/{job_id}", response_model=ModelAssetMoveStatusResponse)
+async def desktop_model_asset_move_status(
+    job_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    job = await asyncio.to_thread(db.get_job, job_id, "local")
+    if job is None or job.get("kind") != "model_asset_move":
+        raise HTTPException(status_code=404, detail="unknown model asset move job")
+    return ModelAssetMoveStatusResponse(
+        status=str(job.get("status") or job_states.ERROR),
+        progress=job.get("progress"),
+        bytes_done=int(job.get("bytes_done") or 0),
+        bytes_total=job.get("bytes_total"),
+        status_text=job.get("status_text"),
+        error=job.get("error"),
+        move=ModelAssetMoveState(**(await asyncio.to_thread(model_assets.move_status))),
+    )
+
+
+@app.post("/desktop/model-assets/move/{job_id}/cancel")
+async def desktop_model_asset_move_cancel(
+    job_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    job = await asyncio.to_thread(db.get_job, job_id, "local")
+    if job is None or job.get("kind") != "model_asset_move":
+        raise HTTPException(status_code=404, detail="unknown model asset move job")
+    return {"ok": await asyncio.to_thread(model_assets.cancel_move, job_id, "local")}
+
+
+@app.post("/desktop/model-assets/move/rollback")
+async def desktop_model_asset_move_rollback(x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+    try:
+        return await asyncio.to_thread(model_assets.rollback_move, "local")
+    except model_assets.ModelAssetError as exc:
+        raise _model_asset_error(exc) from exc
 
 
 @app.get("/diagnostics", response_model=diagnostics.DiagnosticsResponse)
@@ -3843,7 +4097,12 @@ def _queue_job_response(job: dict) -> DownloadQueueJobResponse:
     display_name = str(job.get("display_name") or model or kind.replace("_", " ").title())
     source = job.get("source_label")
     if not isinstance(source, str) or not source.strip():
-        source = "Jinx Library" if kind == "library_move" else "Local model registry"
+        if kind == "library_move":
+            source = "Jinx Library"
+        elif kind == "model_asset_move":
+            source = "Model Library"
+        else:
+            source = "Local model registry"
     license_label = job.get("license_label")
     if not isinstance(license_label, str) or not license_label.strip():
         license_label = None

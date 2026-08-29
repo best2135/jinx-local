@@ -21,6 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useJinxClient } from "@/components/JinxClientProvider";
 import { useGeneration } from "@/components/GenerationProvider";
 import { InstalledModelPicker } from "@/components/InstalledModelPicker";
+import { ModelAssetManagement } from "@/components/settings/ModelAssetManagement";
 import { ProgressBar } from "@/components/ProgressBar";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
@@ -1010,6 +1011,7 @@ export function ModelLibrary({
   return (
     <div className="flex flex-col gap-8">
       <ModelCatalogSection hfTokenSaved={hfTokenSaved} />
+      <ModelAssetManagement />
 
       <section aria-labelledby="model-library-heading" className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">

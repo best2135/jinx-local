@@ -307,6 +307,83 @@ export interface JinxImageLoraList {
   max_stack_size: number;
 }
 
+export type JinxModelAssetKind = "image" | "video" | "lora";
+export type JinxModelAssetOwnership = "managed" | "connected";
+export type JinxModelAssetMetadataStatus = "supported" | "imported" | "unavailable" | "missing";
+
+export interface JinxModelAssetFile {
+  relative_path: string;
+  sha256: string;
+  size_bytes: number;
+}
+
+export interface JinxModelAsset {
+  id: string;
+  kind: JinxModelAssetKind | "chat";
+  key: string;
+  label: string;
+  version: string | null;
+  source_url: string | null;
+  source_revision: string | null;
+  license_identifier: string | null;
+  license_url: string | null;
+  attribution: string | null;
+  ownership: JinxModelAssetOwnership;
+  root_path: string;
+  files: JinxModelAssetFile[];
+  capabilities: string[];
+  hardware: Record<string, unknown>;
+  metadata_status: JinxModelAssetMetadataStatus;
+  lora_family: string | null;
+  base_model_key: string | null;
+  trigger_words: string[];
+  default_strength: number | null;
+  verified: boolean;
+  missing_files: string[];
+  mismatched_files: string[];
+  size_bytes: number;
+  verified_bytes: number;
+}
+
+export interface JinxModelAssetImportResult {
+  root_path: string;
+  kind: JinxModelAssetKind;
+  files_scanned: number;
+  skipped_paths: string[];
+  assets: JinxModelAsset[];
+  duplicates: Array<{ asset: JinxModelAsset; reason: string }>;
+}
+
+export interface JinxModelAssetRemovalPreview {
+  asset: JinxModelAsset;
+  references: Array<{ type: string; label: string }>;
+  can_remove: boolean;
+  can_delete_files: boolean;
+  file_removal_note: string;
+}
+
+export interface JinxModelAssetMoveState {
+  status: string;
+  move_id: string | null;
+  job_id: string | null;
+  asset_id: string | null;
+  source_root: string | null;
+  target_root: string | null;
+  phase: string | null;
+  files_done: number;
+  files_total: number;
+}
+
+export interface JinxModelAssetMoveStatus {
+  status: JinxDownloadJobStatus;
+  progress: number | null;
+  bytes_done: number;
+  bytes_total: number | null;
+  status_text: string | null;
+  error: string | null;
+  move: JinxModelAssetMoveState;
+}
+
 export interface JinxMcpServerConfig {
   name: string;
   url: string;

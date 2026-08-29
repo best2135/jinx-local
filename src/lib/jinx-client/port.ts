@@ -23,6 +23,11 @@ import type {
   JinxImageLoraInfo,
   JinxImageJobStatus,
   JinxImageLoraList,
+  JinxModelAsset,
+  JinxModelAssetImportResult,
+  JinxModelAssetKind,
+  JinxModelAssetMoveStatus,
+  JinxModelAssetRemovalPreview,
   JinxDownloadQueueSnapshot,
   JinxModelDownloadStatus,
   JinxModelKind,
@@ -110,6 +115,22 @@ export interface LoraPort {
   ): Promise<JinxImageLoraInfo>;
 }
 
+export interface ModelAssetsPort {
+  list(kind?: JinxModelAssetKind): Promise<{ assets: JinxModelAsset[] }>;
+  importFolder(path: string, kind: JinxModelAssetKind): Promise<JinxModelAssetImportResult>;
+  removalPreview(id: string): Promise<JinxModelAssetRemovalPreview>;
+  remove(id: string, options?: { confirm?: boolean; deleteFiles?: boolean }): Promise<{
+    ok: boolean;
+    asset_id: string;
+    files_deleted: boolean;
+  }>;
+  move(id: string, targetRoot: string): Promise<{ job_id: string }>;
+  resumeMove(jobId: string): Promise<{ job_id: string }>;
+  getMoveStatus(jobId: string): Promise<JinxModelAssetMoveStatus>;
+  cancelMove(jobId: string): Promise<{ ok: boolean }>;
+  rollbackMove(): Promise<{ status: string; move_id: string | null }>;
+}
+
 export interface SystemPort {
   get(): Promise<JinxSystemHealth>;
 }
@@ -193,6 +214,7 @@ export interface JinxClient {
   settings: SettingsPort;
   characters: CharacterPort;
   loras: LoraPort;
+  modelAssets: ModelAssetsPort;
   system: SystemPort;
   connections: ConnectionsPort;
   chat: ChatPort;

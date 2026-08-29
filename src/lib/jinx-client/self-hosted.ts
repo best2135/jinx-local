@@ -38,6 +38,11 @@ import {
   type JinxImageLoraInfo,
   type JinxImageJobStatus,
   type JinxImageLoraList,
+  type JinxModelAsset,
+  type JinxModelAssetImportResult,
+  type JinxModelAssetKind,
+  type JinxModelAssetMoveStatus,
+  type JinxModelAssetRemovalPreview,
   type JinxLibraryValidation,
   type JinxModelDownloadStatus,
   type JinxModelKind,
@@ -494,6 +499,84 @@ export function createSelfHostedJinxClient({
             body: JSON.stringify({ id, ...input }),
           },
           "couldn't update LoRA metadata",
+        );
+      },
+    },
+    modelAssets: {
+      async list(kind?: JinxModelAssetKind) {
+        const query = kind ? `?kind=${encodeURIComponent(kind)}` : "";
+        return requestJson<{ assets: JinxModelAsset[] }>(
+          `/api/model-assets${query}`,
+          undefined,
+          "couldn't load Model Library assets",
+        );
+      },
+      async importFolder(path: string, kind: JinxModelAssetKind) {
+        return requestJson<JinxModelAssetImportResult>(
+          "/api/model-assets",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path, kind }),
+          },
+          "couldn't import that model folder",
+        );
+      },
+      async removalPreview(id: string) {
+        return requestJson<JinxModelAssetRemovalPreview>(
+          `/api/model-assets/${encodeURIComponent(id)}/removal-preview`,
+          undefined,
+          "couldn't inspect model removal",
+        );
+      },
+      async remove(id: string, options = {}) {
+        return requestJson<{ ok: boolean; asset_id: string; files_deleted: boolean }>(
+          `/api/model-assets/${encodeURIComponent(id)}`,
+          {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ confirm: options.confirm === true, delete_files: options.deleteFiles === true }),
+          },
+          "couldn't remove that model asset",
+        );
+      },
+      async move(id: string, targetRoot: string) {
+        return requestJson<{ job_id: string }>(
+          `/api/model-assets/${encodeURIComponent(id)}/move`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ target_root: targetRoot }),
+          },
+          "couldn't move that model asset",
+        );
+      },
+      async resumeMove(jobId: string) {
+        return requestJson<{ job_id: string }>(
+          `/api/model-assets/move/${encodeURIComponent(jobId)}/resume`,
+          { method: "POST" },
+          "couldn't resume that model move",
+        );
+      },
+      async getMoveStatus(jobId: string) {
+        return requestJson<JinxModelAssetMoveStatus>(
+          `/api/model-assets/move/status/${encodeURIComponent(jobId)}`,
+          undefined,
+          "couldn't check that model move",
+        );
+      },
+      async cancelMove(jobId: string) {
+        return requestJson<{ ok: boolean }>(
+          `/api/model-assets/move/${encodeURIComponent(jobId)}/cancel`,
+          { method: "POST" },
+          "couldn't cancel that model move",
+        );
+      },
+      async rollbackMove() {
+        return requestJson<{ status: string; move_id: string | null }>(
+          "/api/model-assets/move/rollback",
+          { method: "POST" },
+          "couldn't roll back that model move",
         );
       },
     },

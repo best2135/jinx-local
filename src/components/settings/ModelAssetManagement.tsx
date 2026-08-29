@@ -1,0 +1,254 @@
+"use client";
+
+import { FolderOpen, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+
+import { useJinxClient } from "@/components/JinxClientProvider";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import type {
+  JinxModelAsset,
+  JinxModelAssetKind,
+  JinxModelAssetRemovalPreview,
+} from "@/lib/jinx-client/types";
+import { cn } from "@/lib/utils";
+
+function formatSize(bytes: number) {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+function kindLabel(kind: JinxModelAssetKind) {
+  return kind === "lora" ? "LoRA" : kind === "image" ? "Image" : "Video";
+}
+
+/**
+ * Model assets are deliberately managed in one calm inventory surface. The
+ * folder field will be replaced by the native folder picker when that bridge
+ * is available; the API already enforces the same explicit-folder boundary.
+ */
+export function ModelAssetManagement() {
+  const client = useJinxClient();
+  const [assets, setAssets] = useState<JinxModelAsset[]>([]);
+  const [kind, setKind] = useState<JinxModelAssetKind>("image");
+  const [folder, setFolder] = useState("");
+  const [targetRoot, setTargetRoot] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [preview, setPreview] = useState<JinxModelAssetRemovalPreview | null>(null);
+  const [deleteFiles, setDeleteFiles] = useState(false);
+  const [moveJobId, setMoveJobId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
+    setLoading(true);
+    try {
+      const result = await client.modelAssets.list();
+      setAssets(result.assets);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Model Library assets are unavailable");
+    } finally {
+      setLoading(false);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      void reload();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [reload]);
+
+  useEffect(() => {
+    if (!moveJobId) return;
+    const timer = window.setInterval(() => {
+      void client.modelAssets.getMoveStatus(moveJobId).then((status) => {
+        if (status.status === "done") {
+          setMessage("Model folder moved. The original files remain available for rollback.");
+          setMoveJobId(null);
+          void reload();
+        } else if (["error", "cancelled", "interrupted"].includes(status.status)) {
+          setError(status.error ?? `Model move ${status.status}`);
+          setMoveJobId(null);
+        }
+      }).catch((cause) => {
+        setError(cause instanceof Error ? cause.message : "couldn't check model move");
+        setMoveJobId(null);
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [client, moveJobId, reload]);
+
+  async function importFolder() {
+    if (!folder.trim()) {
+      setError("Choose a model folder first.");
+      return;
+    }
+    setPending(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const result = await client.modelAssets.importFolder(folder.trim(), kind);
+      setAssets((current) => {
+        const byId = new Map(current.map((asset) => [asset.id, asset]));
+        result.assets.forEach((asset) => byId.set(asset.id, asset));
+        return [...byId.values()].sort((a, b) => a.label.localeCompare(b.label));
+      });
+      setMessage(result.duplicates.length
+        ? `Scanned ${result.files_scanned} files; ${result.duplicates.length} duplicate${result.duplicates.length === 1 ? "" : "s"} already tracked.`
+        : `Imported ${result.assets.length} ${kindLabel(kind).toLowerCase()} asset${result.assets.length === 1 ? "" : "s"}. Files were reused in place.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't import that model folder");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function inspect(asset: JinxModelAsset) {
+    setSelectedId(asset.id);
+    setPreview(null);
+    setDeleteFiles(false);
+    setError(null);
+    try {
+      setPreview(await client.modelAssets.removalPreview(asset.id));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't inspect model removal");
+    }
+  }
+
+  async function remove() {
+    if (!preview?.can_remove) return;
+    setPending(true);
+    setError(null);
+    try {
+      await client.modelAssets.remove(preview.asset.id, { confirm: true, deleteFiles });
+      setAssets((current) => current.filter((asset) => asset.id !== preview.asset.id));
+      setSelectedId(null);
+      setPreview(null);
+      setMessage(deleteFiles ? "Asset and its owned files were removed." : "Asset removed from the inventory; connected files were kept.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't remove that model asset");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function move() {
+    if (!selectedId || !targetRoot.trim()) {
+      setError("Choose an asset and a target folder first.");
+      return;
+    }
+    setPending(true);
+    setError(null);
+    try {
+      const result = await client.modelAssets.move(selectedId, targetRoot.trim());
+      setMoveJobId(result.job_id);
+      setMessage("Copying and verifying model files before switching the inventory…");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't move that model asset");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <section aria-labelledby="model-asset-management-heading" className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="font-mono text-[11px] uppercase tracking-[0.15em] text-muted-foreground">User-owned files</p>
+          <h3 id="model-asset-management-heading" className="mt-1 text-lg font-semibold">Imported model assets</h3>
+          <p className="mt-1 max-w-3xl text-sm leading-relaxed text-muted-foreground">
+            Select one folder to scan. Jinx records hashes and provenance, reuses compatible files in place, and never removes a connected folder without an explicit review.
+          </p>
+        </div>
+        <Badge variant="secondary" className="gap-1.5 font-mono text-xs"><FolderOpen className="size-3.5" aria-hidden="true" /> {assets.length} tracked</Badge>
+      </div>
+
+      <div className="grid gap-3 rounded-xl border p-4 sm:grid-cols-[minmax(0,1fr)_8rem_auto] sm:items-end">
+        <div className="space-y-2">
+          <Label htmlFor="model-asset-folder">Folder to scan</Label>
+          <Input id="model-asset-folder" value={folder} onChange={(event) => setFolder(event.target.value)} placeholder="C:\\Users\\you\\ComfyUI\\models" spellCheck={false} disabled={pending} />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="model-asset-kind">Asset type</Label>
+          <Select value={kind} onValueChange={(value) => setKind(value as JinxModelAssetKind)} disabled={pending}>
+            <SelectTrigger id="model-asset-kind"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="image">Image</SelectItem>
+              <SelectItem value="video">Video</SelectItem>
+              <SelectItem value="lora">LoRA</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <Button type="button" onClick={() => void importFolder()} disabled={pending || !folder.trim()}><FolderOpen aria-hidden="true" /> Scan folder</Button>
+      </div>
+
+      {loading && <p role="status" className="text-sm text-muted-foreground">Checking tracked model files…</p>}
+      {error && <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-sm text-destructive">{error}</p>}
+      {message && <p role="status" className="rounded-lg border bg-muted/40 px-3 py-2.5 text-sm text-muted-foreground">{message}</p>}
+
+      {!loading && assets.length > 0 && (
+        <div className="divide-y rounded-xl border">
+          {assets.map((asset) => (
+            <div key={asset.id} className={cn("flex flex-col gap-3 px-4 py-4", selectedId === asset.id && "bg-muted/40")}>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold">{asset.label}</span>
+                    <Badge variant="outline" className="font-mono text-[10px]">{kindLabel(asset.kind === "chat" ? "image" : asset.kind)}</Badge>
+                    <Badge variant={asset.verified ? "secondary" : "outline"} className="font-mono text-[10px]">{asset.verified ? "verified" : asset.missing_files.length ? "missing files" : "imported"}</Badge>
+                  </div>
+                  <p className="mt-1 break-all font-mono text-[11px] text-muted-foreground">{asset.key} · {formatSize(asset.size_bytes)} · {asset.ownership}</p>
+                  <p className="mt-1 break-all text-xs text-muted-foreground">{asset.root_path}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" variant="outline" size="sm" onClick={() => void inspect(asset)} disabled={pending}>Review removal</Button>
+                  <Button type="button" variant="ghost" size="icon" aria-label={`Review removal of ${asset.label}`} onClick={() => void inspect(asset)} disabled={pending}><Trash2 className="size-4" aria-hidden="true" /></Button>
+                </div>
+              </div>
+              {selectedId === asset.id && (
+                <div className="grid gap-3 border-t pt-3 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,0.8fr)]">
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">Move verified files</p>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <Input value={targetRoot} onChange={(event) => setTargetRoot(event.target.value)} placeholder="C:\\Jinx\\models" aria-label={`Target folder for ${asset.label}`} disabled={pending || Boolean(moveJobId)} />
+                      <Button type="button" variant="outline" onClick={() => void move()} disabled={pending || Boolean(moveJobId) || !targetRoot.trim()}>{moveJobId ? "Moving…" : "Move"}</Button>
+                    </div>
+                    <p className="text-xs text-muted-foreground">The journal supports restart recovery and rollback. Original files stay untouched.</p>
+                  </div>
+                  {preview && preview.asset.id === asset.id && (
+                    <div className="space-y-3 rounded-lg border bg-background p-3">
+                      <div>
+                        <p className="text-sm font-semibold">Removal review</p>
+                        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{preview.file_removal_note}</p>
+                      </div>
+                      {preview.references.length > 0 ? (
+                        <div role="alert" className="space-y-1 text-xs text-destructive">
+                          <p className="font-medium">Removal is blocked by:</p>
+                          {preview.references.map((reference) => <p key={`${reference.type}:${reference.label}`}>• {reference.label}</p>)}
+                        </div>
+                      ) : (
+                        <>
+                          {preview.can_delete_files && <label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={deleteFiles} onChange={(event) => setDeleteFiles(event.target.checked)} className="mt-0.5" /> Delete the verified files owned by Jinx</label>}
+                          <Button type="button" variant="destructive" size="sm" onClick={() => void remove()} disabled={pending}><Trash2 className="size-3.5" aria-hidden="true" /> Confirm removal</Button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {!loading && assets.length === 0 && <p className="rounded-xl border px-4 py-5 text-sm text-muted-foreground">No imported or connected model assets yet. Scan a folder to build the inventory.</p>}
+    </section>
+  );
+}
