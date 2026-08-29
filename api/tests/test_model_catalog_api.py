@@ -50,8 +50,17 @@ class ModelCatalogApiTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory(prefix="jinx-model-catalog-api-")
         self.original_db_file = db._DB_FILE
+        self.original_catalog_models_dir = model_catalog.COMFYUI_MODELS_DIR
+        self.original_assets_models_dir = model_assets.COMFYUI_MODELS_DIR
         db._DB_FILE = Path(self.temp_dir.name) / "jinx-test.db"
         db.init_db()
+        # Catalog installation checks resolve the managed models root even
+        # when no file is installed. Keep that root inside this test's temp
+        # tree so a missing developer/Docker path cannot leak into CI.
+        self.model_root = Path(self.temp_dir.name) / "models"
+        self.model_root.mkdir(parents=True, exist_ok=True)
+        model_catalog.COMFYUI_MODELS_DIR = str(self.model_root)
+        model_assets.COMFYUI_MODELS_DIR = str(self.model_root)
         self.env = {
             "JINX_MODEL_CATALOG_PATH": str(DEVELOPMENT_ENVELOPE),
             "JINX_MODEL_CATALOG_PUBLIC_KEY": str(DEVELOPMENT_PUBLIC_KEY),
@@ -61,6 +70,8 @@ class ModelCatalogApiTests(unittest.TestCase):
         }
 
     def tearDown(self):
+        model_catalog.COMFYUI_MODELS_DIR = self.original_catalog_models_dir
+        model_assets.COMFYUI_MODELS_DIR = self.original_assets_models_dir
         db._DB_FILE = self.original_db_file
         self.temp_dir.cleanup()
 

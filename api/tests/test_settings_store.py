@@ -1,6 +1,8 @@
 import asyncio
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from api import db, model_catalog, settings_store
@@ -8,6 +10,16 @@ from api.main import McpServerConfig, SettingsUpdateRequest, update_settings
 
 
 class SettingsCredentialBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory(prefix="jinx-settings-store-")
+        self.original_db_file = db._DB_FILE
+        db._DB_FILE = Path(self.temp_dir.name) / "jinx-test.db"
+        db.init_db()
+
+    def tearDown(self):
+        db._DB_FILE = self.original_db_file
+        self.temp_dir.cleanup()
+
     def test_desktop_settings_never_queries_or_seeds_hf_token(self):
         values = {
             "assistant_name": "Jinx",

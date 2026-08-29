@@ -2,13 +2,27 @@
 source (roleplay/chat visuals, the Generate scene button, and an explicit
 direct generate/edit request) funnels through, and where the chat's visual
 reference (api/visual_reference.py) gets updated on success."""
+import pathlib
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from api import main
+from api import db, main
 
 
-class RenderChatImageReferenceTests(unittest.IsolatedAsyncioTestCase):
+class _IsolatedDatabaseMixin:
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory(prefix="jinx-render-chat-image-")
+        self.original_db_file = db._DB_FILE
+        db._DB_FILE = pathlib.Path(self.temp_dir.name) / "jinx-test.db"
+        db.init_db()
+
+    def tearDown(self):
+        db._DB_FILE = self.original_db_file
+        self.temp_dir.cleanup()
+
+
+class RenderChatImageReferenceTests(_IsolatedDatabaseMixin, unittest.IsolatedAsyncioTestCase):
     async def test_scene_render_resolves_and_records_the_visual_reference(self):
         character = {"id": "character-1", "user_id": "local-user"}
         resolved = main.visual_reference.ResolvedReference(
@@ -186,7 +200,7 @@ class RenderChatImageReferenceTests(unittest.IsolatedAsyncioTestCase):
         set_reference.assert_not_awaited()
 
 
-class NonVisualChatUnaffectedTests(unittest.IsolatedAsyncioTestCase):
+class NonVisualChatUnaffectedTests(_IsolatedDatabaseMixin, unittest.IsolatedAsyncioTestCase):
     async def test_no_image_directive_never_renders_or_touches_the_reference(self):
         request = main.ChatRequest(
             user_id="local-user", session_id="session-1", message="just talking, no visuals",
