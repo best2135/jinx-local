@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import shutil
 import tempfile
 import time
 import unittest
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from api import db, image_loras, image_models, job_states, model_assets
+from api import db, image_loras, image_models, job_runner, job_states, model_assets
 from api.main import (
     ModelAssetImportRequest,
     ModelAssetRemovalRequest,
@@ -34,6 +35,19 @@ class ModelAssetTests(unittest.TestCase):
         result.parent.mkdir(parents=True, exist_ok=True)
         result.write_bytes(contents)
         return result
+
+    def _wait_for_job(self, job_id: str) -> dict:
+        for _ in range(200):
+            job = db.get_job(job_id, "local")
+            if job and job["status"] in job_states.TERMINAL_STATUSES:
+                return job
+            time.sleep(0.01)
+        self.fail(f"job {job_id} did not reach a terminal state")
+
+    def _import_asset(self, relative: str = "source/model.gguf", contents: bytes = b"move-me") -> tuple[dict, Path]:
+        file = self._file(relative, contents)
+        asset = model_assets.import_folder(str(file.parent), "image")["assets"][0]
+        return asset, file
 
     def test_import_matches_registry_and_second_scan_reports_exact_duplicate(self):
         models = self.root / "models"
@@ -150,12 +164,159 @@ class ModelAssetTests(unittest.TestCase):
                     break
                 time.sleep(0.01)
             self.assertEqual(db.get_job(job_id, "local")["status"], job_states.DONE)
-            self.assertEqual(model_assets.move_status()["status"], "switched")
+            self.assertEqual(model_assets.move_status()["status"], "completed")
+            self.assertEqual(model_assets.move_status()["phase"], "completed")
+            self.assertFalse(model_assets._journal_path().exists())
             self.assertEqual((target / "checkpoints/sd_xl_base_1.0.safetensors").read_bytes(), b"move-me")
             self.assertTrue(original.exists())
             self.assertEqual(model_assets.rollback_move()["status"], "rolled_back")
-            self.assertEqual(model_assets.list_assets()[0]["root_path"], str(source))
-            self.assertFalse((target / "checkpoints/sd_xl_base_1.0.safetensors").exists())
+        self.assertEqual(model_assets.list_assets()[0]["root_path"], str(source))
+        self.assertFalse((target / "checkpoints/sd_xl_base_1.0.safetensors").exists())
+
+    def test_completed_move_is_archived_and_does_not_block_a_subsequent_move(self):
+        source = self.root / "source"
+        first_target = self.root / "first-target"
+        second_target = self.root / "second-target"
+        original = self._file("source/model.gguf", b"move-twice")
+        with patch.object(model_assets, "COMFYUI_MODELS_DIR", str(source)):
+            asset = model_assets.import_folder(str(source), "image")["assets"][0]
+            first_job = model_assets.start_move(asset["id"], str(first_target))
+            self.assertEqual(self._wait_for_job(first_job)["status"], job_states.DONE)
+            self.assertEqual(model_assets.move_status()["phase"], "completed")
+            self.assertFalse(model_assets._journal_path().exists())
+            self.assertTrue(original.exists())
+
+            second_job = model_assets.start_move(asset["id"], str(second_target))
+            self.assertEqual(self._wait_for_job(second_job)["status"], job_states.DONE)
+
+        self.assertEqual(model_assets.list_assets()[0]["root_path"], str(second_target.resolve()))
+        self.assertEqual((second_target / "model.gguf").read_bytes(), b"move-twice")
+        history = model_assets._history_dir()
+        self.assertGreaterEqual(len(list(history.glob("*.json"))), 2)
+
+    def test_recovery_after_switching_finalizes_without_requiring_source_bytes(self):
+        source = self.root / "source"
+        target = self.root / "target"
+        source_file = self._file("source/model.gguf", b"switch-recovery")
+        with patch.object(model_assets, "COMFYUI_MODELS_DIR", str(source)):
+            asset = model_assets.import_folder(str(source), "image")["assets"][0]
+            target.mkdir()
+            target_file = target / "model.gguf"
+            shutil.copy2(source_file, target_file)
+            files = asset["files"]
+            db.update_model_asset_location(
+                asset["id"], str(target.resolve()), files, ownership="connected"
+            )
+            job_id = db.create_job("local", "model_asset_move", f"asset:{asset['id']}", resumable=True)
+            journal = {
+                "version": 2,
+                "move_id": "a" * 32,
+                "job_id": job_id,
+                "asset_id": asset["id"],
+                "user_id": "local",
+                "source_root": str(source.resolve()),
+                "target_root": str(target.resolve()),
+                "phase": "switching",
+                "files": files,
+                "created_files": ["model.gguf"],
+                "completed_files": ["model.gguf"],
+            }
+            model_assets._write_journal(journal)
+            shutil.rmtree(source)
+
+            result = model_assets._run_move(job_id, journal)
+
+        self.assertEqual(result["progress"], 1.0)
+        self.assertEqual(model_assets.move_status()["phase"], "completed")
+        self.assertFalse(model_assets._journal_path().exists())
+        self.assertEqual(db.get_model_asset(asset["id"])["root_path"], str(target.resolve()))
+        self.assertTrue(target_file.exists())
+
+    def test_backend_restart_requeues_an_interrupted_pre_switch_move(self):
+        source = self.root / "source"
+        target = self.root / "target"
+        asset, source_file = self._import_asset(contents=b"restart-move")
+        job_id = db.create_job("local", "model_asset_move", f"asset:{asset['id']}", resumable=True)
+        journal = {
+            "version": 2,
+            "move_id": "c" * 32,
+            "job_id": job_id,
+            "asset_id": asset["id"],
+            "user_id": "local",
+            "source_root": str(source.resolve()),
+            "target_root": str(target.resolve()),
+            "phase": "copying",
+            "files": asset["files"],
+            "created_files": [],
+            "completed_files": [],
+        }
+        model_assets._write_journal(journal)
+        db.update_job(job_id, status=job_states.RUNNING)
+
+        db.init_db()
+        recovered = job_runner.recover_resumable_jobs()
+        self.assertEqual(len(recovered), 1)
+        recovered[0].result(timeout=5)
+
+        self.assertEqual(db.get_job(job_id)["status"], job_states.DONE)
+        self.assertTrue(source_file.exists())
+        self.assertTrue((target / "model.gguf").exists())
+        self.assertFalse(model_assets._journal_path().exists())
+
+    def test_pre_switch_recovery_reuses_verified_target_and_switches_once(self):
+        source = self.root / "source"
+        target = self.root / "target"
+        asset, source_file = self._import_asset(contents=b"pre-switch")
+        target.mkdir()
+        target_file = target / "model.gguf"
+        shutil.copy2(source_file, target_file)
+        job_id = db.create_job("local", "model_asset_move", f"asset:{asset['id']}", resumable=True)
+        journal = {
+            "version": 2,
+            "move_id": "b" * 32,
+            "job_id": job_id,
+            "asset_id": asset["id"],
+            "user_id": "local",
+            "source_root": str(source.resolve()),
+            "target_root": str(target.resolve()),
+            "phase": "ready_to_switch",
+            "files": asset["files"],
+            "created_files": ["model.gguf"],
+            "completed_files": ["model.gguf"],
+        }
+        model_assets._write_journal(journal)
+
+        model_assets._run_move(job_id, journal)
+
+        self.assertEqual(db.get_model_asset(asset["id"])["root_path"], str(target.resolve()))
+        self.assertTrue(source_file.exists())
+        self.assertTrue(target_file.exists())
+        self.assertFalse(model_assets._journal_path().exists())
+
+    def test_queued_cancel_finishes_job_and_archives_journal_without_touching_source(self):
+        target = self.root / "target"
+        asset, source_file = self._import_asset(contents=b"cancel-me")
+        with patch.object(model_assets.job_runner, "run_job", return_value=None):
+            job_id = model_assets.start_move(asset["id"], str(target))
+            self.assertTrue(model_assets.cancel_move(job_id))
+
+        self.assertEqual(db.get_job(job_id)["status"], job_states.CANCELLED)
+        self.assertEqual(model_assets.move_status()["status"], "idle")
+        self.assertTrue(source_file.exists())
+        self.assertFalse(target.exists())
+
+    def test_failed_move_preserves_source_and_requires_explicit_verified_rollback(self):
+        target = self.root / "target"
+        asset, source_file = self._import_asset(contents=b"failure")
+        with patch.object(model_assets, "_copy_one", side_effect=model_assets.ModelAssetConflict("copy failed")):
+            job_id = model_assets.start_move(asset["id"], str(target))
+            self.assertEqual(self._wait_for_job(job_id)["status"], job_states.ERROR)
+
+        self.assertEqual(model_assets.move_status()["status"], "failed")
+        self.assertTrue(source_file.exists())
+        self.assertEqual(model_assets.rollback_move()["status"], "rolled_back")
+        self.assertTrue(source_file.exists())
+        self.assertFalse(model_assets._journal_path().exists())
 
     def test_api_import_requires_internal_secret_and_returns_normalized_inventory(self):
         selected = self.root / "selected"

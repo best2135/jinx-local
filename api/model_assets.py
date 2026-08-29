@@ -31,6 +31,21 @@ MAX_PATH_LENGTH = 4096
 MAX_SCAN_FILES = 10_000
 HASH_CHUNK_BYTES = 8 * 1024 * 1024
 MOVE_JOURNAL_NAME = "model-asset-move.json"
+MOVE_HISTORY_DIR_NAME = "model-asset-move-history"
+MOVE_PHASES = frozenset(
+    {
+        "queued",
+        "copying",
+        "ready_to_switch",
+        "switching",
+        "switched",
+        "completed",
+        "canceled",
+        "failed",
+        "rolled_back",
+    }
+)
+MOVE_TERMINAL_PHASES = frozenset({"completed", "canceled", "failed", "rolled_back"})
 _MOVE_START_LOCK = threading.Lock()
 
 FOLDER_ASSET_KINDS = frozenset({"image", "video", "lora"})
@@ -1062,13 +1077,23 @@ def _journal_path() -> Path:
     return Path(db._DB_FILE).resolve(strict=False).parent / MOVE_JOURNAL_NAME
 
 
+def _history_dir() -> Path:
+    return Path(db._DB_FILE).resolve(strict=False).parent / MOVE_HISTORY_DIR_NAME
+
+
 def _read_journal() -> dict | None:
     path = _journal_path()
     try:
         if not path.is_file() or path.is_symlink():
             return None
         value = json.loads(path.read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else None
+        if not isinstance(value, dict):
+            return None
+        # Version 1 briefly used the singular spelling. Normalize it in
+        # memory so an old successful move cannot strand future starts.
+        if value.get("phase") == "complete":
+            value["phase"] = "completed"
+        return value
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ModelAssetError("the model move journal is invalid; inspect it before retrying") from exc
 
@@ -1091,8 +1116,232 @@ def _clear_journal() -> None:
         raise ModelAssetError("could not clear the model move journal") from exc
 
 
+def _journal_archive_path(journal: Mapping[str, object]) -> Path:
+    """Return the private history path for one validated move journal."""
+
+    move_id = str(journal.get("move_id") or "").strip()
+    if not move_id or not re.fullmatch(r"[0-9a-fA-F]{16,64}", move_id):
+        raise ModelAssetError("the model move journal has an invalid move id")
+    history = _history_dir()
+    if history.is_symlink():
+        raise ModelAssetError("the model move history path cannot be a symlink")
+    return history / f"{move_id}.json"
+
+
+def _archive_journal(journal: Mapping[str, object]) -> None:
+    """Move a terminal journal out of the active slot atomically.
+
+    The archive is intentionally metadata-only.  Keeping a completed record
+    lets startup recover a process that stopped after this archive was written
+    but before the generic jobs row reached ``done``.  The active slot is
+    removed only after the archive has been durably replaced, so a failure
+    cannot make an in-flight move look untracked.
+    """
+
+    archive = _journal_archive_path(journal)
+    history = archive.parent
+    history.mkdir(parents=True, exist_ok=True)
+    temporary = archive.with_name(f".{archive.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(dict(journal), indent=2, sort_keys=True), encoding="utf-8")
+        with temporary.open("rb") as handle:
+            os.fsync(handle.fileno())
+        os.replace(temporary, archive)
+        _clear_journal()
+    except OSError as exc:
+        raise ModelAssetError("could not archive the model move journal") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _read_history(*, move_id: object = None, job_id: object = None) -> dict | None:
+    """Read one move record from the private terminal history directory."""
+
+    history = _history_dir()
+    try:
+        if not history.is_dir() or history.is_symlink():
+            return None
+        candidates = [
+            path
+            for path in history.iterdir()
+            if path.suffix == ".json"
+            and re.fullmatch(r"[0-9a-fA-F]{16,64}\.json", path.name)
+            and not path.is_symlink()
+        ]
+    except OSError as exc:
+        raise ModelAssetError("could not inspect the model move history") from exc
+    # Newest first keeps retries for one job deterministic while the filename
+    # remains an opaque move id rather than user-controlled input.
+    try:
+        candidates.sort(key=lambda path: path.stat().st_mtime_ns, reverse=True)
+    except OSError as exc:
+        raise ModelAssetError("could not inspect the model move history") from exc
+    wanted_move = str(move_id or "").strip() or None
+    wanted_job = str(job_id or "").strip() or None
+    for path in candidates:
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(value, dict):
+            continue
+        if wanted_move is not None and str(value.get("move_id") or "") != wanted_move:
+            continue
+        if wanted_job is not None and str(value.get("job_id") or "") != wanted_job:
+            continue
+        if wanted_move is None and wanted_job is None:
+            # The newest terminal record owns the visible move state. Do not
+            # resurrect an older completed move after a later cancellation or
+            # rollback has already consumed it.
+            return value if value.get("phase") == "completed" else None
+        return value
+    return None
+
+
+def _retire_terminal_journal() -> dict | None:
+    """Archive an old terminal active journal and return its contents."""
+
+    journal = _read_journal()
+    # Failed moves deliberately stay active until the user reviews or rolls
+    # them back; their verified plan is needed to clean only move-created
+    # files. Completed/canceled/rolled-back records are safe to retire.
+    if not journal or journal.get("phase") not in {"completed", "canceled", "rolled_back"}:
+        return journal
+    try:
+        _archive_journal(journal)
+    except ModelAssetError:
+        # A terminal journal is safe to leave in place: callers treat the
+        # phase as terminal and never block a new move on it.  The next
+        # explicit status/start call can retry the archival cleanup.
+        pass
+    return journal
+
+
+def _finalize_switched_journal(journal: dict) -> bool:
+    """Finalize a journal whose SQLite pointer already names its target."""
+
+    if str(journal.get("phase") or "") not in {"switching", "switched", "completed"}:
+        return False
+    asset_id = str(journal.get("asset_id") or "")
+    owner = str(journal.get("user_id") or "local")
+    asset = db.get_model_asset(asset_id, owner)
+    if asset is None:
+        return False
+    target = _root_from_journal(journal, "target_root", allow_missing=True)
+    files = _manifest_for(journal)
+    if not _asset_at_location(asset, target, files):
+        return False
+    _complete_move(journal, asset, target, files)
+    return True
+
+
+def _manifest_for(journal: Mapping[str, object]) -> list[dict[str, object]]:
+    files = journal.get("files")
+    if not isinstance(files, list) or not files:
+        raise ModelAssetError("model move has no verified file manifest")
+    normalized: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for raw_file in files:
+        if not isinstance(raw_file, Mapping):
+            raise ModelAssetError("model move contains invalid file metadata")
+        relative = _safe_relative(raw_file.get("relative_path")).as_posix()
+        digest = raw_file.get("sha256")
+        size = raw_file.get("size_bytes")
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(char not in "0123456789abcdefABCDEF" for char in digest)
+            or isinstance(size, bool)
+            or not isinstance(size, int)
+            or size < 0
+        ):
+            raise ModelAssetError(f"model move has invalid file metadata: {relative}")
+        if relative in seen:
+            raise ModelAssetError("model move contains duplicate file paths")
+        seen.add(relative)
+        normalized.append({"relative_path": relative, "sha256": digest.casefold(), "size_bytes": size})
+    return normalized
+
+
+def _root_from_journal(journal: Mapping[str, object], key: str, *, allow_missing: bool = False) -> Path:
+    value = journal.get(key)
+    if not isinstance(value, str):
+        raise ModelAssetError(f"model move journal has no {key}")
+    return _canonical_folder(value, allow_missing=allow_missing)
+
+
+def _manifest_paths(root: Path, files: list[Mapping[str, object]]) -> list[tuple[Mapping[str, object], Path]]:
+    paths: list[tuple[Mapping[str, object], Path]] = []
+    for file in files:
+        relative = _safe_relative(file.get("relative_path"))
+        candidate = root / Path(*relative.parts)
+        if _symlink_component(candidate):
+            raise ModelAssetConflict(f"model move path became a symlink: {relative}")
+        resolved = candidate.resolve(strict=False)
+        if not _within(resolved, root):
+            raise ModelAssetConflict(f"model move path escapes its folder: {relative}")
+        paths.append((file, candidate))
+    return paths
+
+
+def _verify_manifest(root: Path, files: list[Mapping[str, object]]) -> int:
+    """Verify every manifest byte and return the total verified size."""
+
+    total = 0
+    for file, path in _manifest_paths(root, files):
+        if not path.is_file() or path.is_symlink():
+            raise ModelAssetConflict(f"model file is missing: {file.get('relative_path')}")
+        digest, size = _hash_file(path)
+        if digest.casefold() != str(file.get("sha256") or "").casefold() or size != file.get("size_bytes"):
+            raise ModelAssetConflict(f"model file failed hash verification: {file.get('relative_path')}")
+        total += size
+    return total
+
+
+def _asset_at_location(
+    asset: Mapping[str, object],
+    root: Path,
+    files: list[Mapping[str, object]],
+) -> bool:
+    try:
+        asset_root = _canonical_folder(asset.get("root_path"))
+    except ModelAssetError:
+        return False
+    if asset_root != root:
+        return False
+    asset_files = asset.get("files")
+    if not isinstance(asset_files, list):
+        return False
+    expected = {
+        (_safe_relative(file.get("relative_path")).as_posix(), str(file.get("sha256") or "").casefold(), file.get("size_bytes"))
+        for file in files
+    }
+    actual = {
+        (str(file.get("relative_path") or ""), str(file.get("sha256") or "").casefold(), file.get("size_bytes"))
+        for file in asset_files
+        if isinstance(file, Mapping)
+    }
+    return expected == actual
+
+
+def _validate_move_roots(source: Path, target: Path) -> None:
+    if source == target:
+        raise ModelAssetConflict("the target model folder is already the current folder")
+    # A target nested inside the source (or vice versa) would make rollback and
+    # later scans ambiguous.  Keep both roots as disjoint trust boundaries.
+    if _within(target, source) or _within(source, target):
+        raise ModelAssetConflict("the target model folder cannot be inside the current folder")
+
+
 def move_status() -> dict:
     journal = _read_journal()
+    if journal and _finalize_switched_journal(journal):
+        journal = _read_journal()
+    journal = _retire_terminal_journal() if journal else None
+    if journal is None:
+        # A completed record is useful for displaying the last switch and for
+        # a user-requested rollback, but it must never occupy the active slot.
+        journal = _read_history()
     if not journal:
         return {
             "status": "idle",
@@ -1105,6 +1354,7 @@ def move_status() -> dict:
             "files_done": 0,
             "files_total": 0,
         }
+    phase = str(journal.get("phase") or "interrupted")
     completed_files = journal.get("completed_files")
     if not isinstance(completed_files, list):
         # Journals written by the first version tracked only files created by
@@ -1112,7 +1362,7 @@ def move_status() -> dict:
         # count already-matching files that were reused at the destination.
         completed_files = journal.get("created_files") or []
     return {
-        "status": str(journal.get("phase") or "interrupted"),
+        "status": phase,
         "move_id": journal.get("move_id"),
         "job_id": journal.get("job_id"),
         "asset_id": journal.get("asset_id"),
@@ -1124,24 +1374,46 @@ def move_status() -> dict:
     }
 
 
-def _remove_created_files(journal: Mapping[str, object]) -> None:
-    target = _canonical_folder(journal.get("target_root"), allow_missing=True)
+def _remove_created_files(journal: Mapping[str, object]) -> list[str]:
+    target = _root_from_journal(journal, "target_root", allow_missing=True)
     created = journal.get("created_files")
     if not isinstance(created, list):
-        return
+        return []
+    files = _manifest_for(journal)
+    expected_by_path = {str(file["relative_path"]): file for file in files}
+    skipped: list[str] = []
     for value in created:
         try:
             relative = _safe_relative(value)
-            path = (target / Path(*relative.parts)).resolve(strict=False)
-            if _within(path, target) and not path.is_symlink():
-                path.unlink(missing_ok=True)
+            candidate = target / Path(*relative.parts)
+            # Never resolve before the symlink check.  Resolving a link inside
+            # the target could otherwise turn cleanup into an unlink of an
+            # unrelated file that this move did not create.
+            if _symlink_component(candidate) or not candidate.is_file():
+                if candidate.exists() or candidate.is_symlink():
+                    skipped.append(relative.as_posix())
+                continue
+            expected = expected_by_path.get(relative.as_posix())
+            if expected is None:
+                skipped.append(relative.as_posix())
+                continue
+            digest, size = _hash_file(candidate)
+            if digest.casefold() != str(expected.get("sha256") or "").casefold() or size != expected.get("size_bytes"):
+                # A user or another process changed the destination.  Leave
+                # it untouched; cleanup is deliberately best effort.
+                skipped.append(relative.as_posix())
+                continue
+            candidate.unlink(missing_ok=True)
         except (ModelAssetError, OSError):
             # A failed cleanup must not broaden the target or follow a link;
-            # leave the journal for a later explicit repair instead.
-            continue
+            # leave the file for a later explicit repair instead.
+            skipped.append(str(value))
+    return skipped
 
 
 def _copy_one(source: Path, destination: Path, expected_hash: str, expected_size: int) -> bool:
+    if _symlink_component(destination):
+        raise ModelAssetError(f"target path is unsafe: {destination.name}")
     if destination.exists():
         if destination.is_symlink() or not destination.is_file():
             raise ModelAssetConflict(f"target path is not a regular file: {destination.name}")
@@ -1166,41 +1438,143 @@ def _copy_one(source: Path, destination: Path, expected_hash: str, expected_size
         temporary.unlink(missing_ok=True)
 
 
+def _move_result(journal: Mapping[str, object], files: list[Mapping[str, object]]) -> dict[str, object]:
+    return {
+        "progress": 1.0,
+        "bytes_done": sum(int(item.get("size_bytes") or 0) for item in files),
+        "status_text": "Model folder moved; original files retained for rollback",
+    }
+
+
+def _mark_move_failed(journal: Mapping[str, object], error: BaseException) -> None:
+    """Record a recoverable failure without touching source or target bytes."""
+
+    if str(journal.get("phase") or "") in {"completed", "canceled", "rolled_back"}:
+        return
+    failed = dict(journal)
+    failed["phase"] = "failed"
+    failed["error"] = str(error)[:1000] or "model move failed"
+    failed["failed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        _write_journal(failed)
+    except (ModelAssetError, OSError):
+        # The original journal (if still present) is safer than replacing it
+        # with an incomplete record. The job row still carries the error.
+        pass
+
+
+def _cancel_move_work(journal: Mapping[str, object]) -> None:
+    """Clean only verified files created by this move and archive its state."""
+
+    canceled = dict(journal)
+    skipped = _remove_created_files(canceled)
+    canceled["phase"] = "canceled"
+    canceled["canceled_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if skipped:
+        canceled["cleanup_pending"] = skipped
+    try:
+        _archive_journal(canceled)
+    except ModelAssetError:
+        # A canceled move is terminal for the job even if metadata cleanup is
+        # temporarily unavailable. Keeping a terminal active record cannot
+        # block a later start and preserves the paths for manual repair.
+        try:
+            _write_journal(canceled)
+        except ModelAssetError:
+            pass
+
+
+def _complete_move(
+    journal: dict,
+    asset: Mapping[str, object],
+    target_root: Path,
+    files: list[dict[str, object]],
+) -> dict[str, object]:
+    """Finalize a switched move only after re-verifying both identities."""
+
+    _verify_manifest(target_root, files)
+    if not _asset_at_location(asset, target_root, files):
+        raise ModelAssetConflict("model move switched state does not match the recorded target")
+    journal["phase"] = "completed"
+    journal["completed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        _archive_journal(journal)
+    except ModelAssetError:
+        # The completed phase is itself a safe recovery marker. Do not turn a
+        # successful DB switch into a reported transfer failure solely because
+        # the private history directory is temporarily unavailable.
+        try:
+            _write_journal(journal)
+        except ModelAssetError:
+            pass
+    return _move_result(journal, files)
+
+
 def _run_move(job_id: str, journal: dict) -> dict[str, object]:
     asset_id = str(journal.get("asset_id") or "")
     owner = str(journal.get("user_id") or "local")
     asset = db.get_model_asset(asset_id, owner)
     if asset is None:
         raise ModelAssetError("model asset no longer exists")
-    source_root = _canonical_folder(journal.get("source_root"))
-    target_root = _canonical_folder(journal.get("target_root"), allow_missing=True)
-    if source_root == target_root:
-        raise ModelAssetConflict("the target model folder is already the current folder")
+    phase = str(journal.get("phase") or "")
+    # Once SQLite points at the target, source bytes are no longer needed to
+    # finalize the move. Allow a user cleanup or an unavailable old mount to
+    # remove the source root in that narrow recovery path.
+    source_root = _root_from_journal(
+        journal,
+        "source_root",
+        allow_missing=phase in {"switching", "switched", "completed"},
+    )
+    target_root = _root_from_journal(journal, "target_root", allow_missing=True)
+    _validate_move_roots(source_root, target_root)
+    files = _manifest_for(journal)
+
+    # If the process stopped after switching SQLite but before writing or
+    # archiving the terminal journal, target+asset identity is authoritative.
+    # Finish that state without requiring the source to remain available.
+    if phase in {"switching", "switched", "completed"} and _asset_at_location(asset, target_root, files):
+        if phase == "switching":
+            # The DB pointer proves the switch completed even if this phase
+            # marker was the last durable write before a process stop.
+            journal["phase"] = "switched"
+            _write_journal(journal)
+        return _complete_move(journal, asset, target_root, files)
+    if phase in {"switched", "completed"}:
+        raise ModelAssetConflict("model move journal and asset location disagree")
+
+    if not _asset_at_location(asset, source_root, files):
+        raise ModelAssetConflict("model asset changed while its move was staged")
     target_root.mkdir(parents=True, exist_ok=True)
-    files = journal.get("files")
-    if not isinstance(files, list) or not files:
-        raise ModelAssetError("model move has no verified file manifest")
+    if _symlink_component(target_root):
+        raise ModelAssetError("model move target path is unsafe")
     created = journal.setdefault("created_files", [])
     if not isinstance(created, list):
         created = []
         journal["created_files"] = created
-    completed = journal.setdefault("completed_files", [])
-    if not isinstance(completed, list):
-        completed = list(created)
-        journal["completed_files"] = completed
+    # Never trust a completed-path list on its own after a restart. Rebuild it
+    # from target bytes so progress cannot skip a changed file.
+    completed: list[str] = []
+    for file in files:
+        relative = str(file["relative_path"])
+        candidate = target_root / Path(*PurePosixPath(relative).parts)
+        try:
+            if not _symlink_component(candidate) and candidate.is_file():
+                digest, size = _hash_file(candidate)
+                if digest.casefold() == str(file["sha256"]).casefold() and size == file["size_bytes"]:
+                    completed.append(relative)
+        except ModelAssetError:
+            continue
+    journal["completed_files"] = completed
     journal["phase"] = "copying"
     _write_journal(journal)
     for file in files:
-        if not isinstance(file, Mapping):
-            raise ModelAssetError("model move contains invalid file metadata")
         if db.job_cancel_requested(job_id):
-            _remove_created_files(journal)
-            _clear_journal()
+            _cancel_move_work(journal)
             raise job_states.JobCancelledError("model move cancelled by user")
         if db.job_pause_requested(job_id):
             _write_journal(journal)
             raise job_states.JobPausedError("model move paused by user")
-        relative = _safe_relative(file.get("relative_path"))
+        relative = _safe_relative(file["relative_path"])
         source_candidate = source_root / Path(*relative.parts)
         if _symlink_component(source_candidate):
             raise ModelAssetError("model move source path is unsafe")
@@ -1210,16 +1584,14 @@ def _run_move(job_id: str, journal: dict) -> dict[str, object]:
         if not source.is_file():
             raise ModelAssetConflict(f"model file is missing: {relative}")
         digest, size = _hash_file(source)
-        expected_hash = str(file.get("sha256") or "")
-        expected_size = file.get("size_bytes")
+        expected_hash = str(file["sha256"])
+        expected_size = file["size_bytes"]
         if digest.casefold() != expected_hash.casefold() or size != expected_size:
             raise ModelAssetConflict(f"model file changed since import: {relative}")
         destination_candidate = target_root / Path(*relative.parts)
-        if _symlink_component(destination_candidate.parent):
+        if _symlink_component(destination_candidate):
             raise ModelAssetError("model move target path is unsafe")
-        destination = destination_candidate.resolve(strict=False)
-        if not _within(destination, target_root):
-            raise ModelAssetError("model move target path is unsafe")
+        destination = destination_candidate
         was_created = _copy_one(source, destination, expected_hash, int(expected_size))
         if was_created and relative.as_posix() not in created:
             created.append(relative.as_posix())
@@ -1234,19 +1606,30 @@ def _run_move(job_id: str, journal: dict) -> dict[str, object]:
             bytes_done=sum(
                 int(item.get("size_bytes") or 0)
                 for item in files
-                if isinstance(item, Mapping)
-                and str(item.get("relative_path") or "") in completed_paths
+                if str(item.get("relative_path") or "") in completed_paths
             ),
         )
 
+    _verify_manifest(target_root, files)
+    journal["phase"] = "ready_to_switch"
+    _write_journal(journal)
+    if db.job_cancel_requested(job_id):
+        _cancel_move_work(journal)
+        raise job_states.JobCancelledError("model move cancelled by user")
+
     # The source remains intact until the user explicitly removes the old
-    # connected/managed inventory.  This is what makes rollback safe even
-    # after a successful DB switch.
+    # connected/managed inventory. This is what makes rollback safe even after
+    # a successful DB switch.
+    latest = db.get_model_asset(asset_id, owner)
+    if latest is None or not _asset_at_location(latest, source_root, files):
+        raise ModelAssetConflict("model asset changed before the move switched")
+    journal["phase"] = "switching"
+    _write_journal(journal)
     target_ownership = "managed" if _is_managed_root(target_root) else "connected"
     updated = db.update_model_asset_location(
         asset_id,
         str(target_root),
-        [dict(file) for file in files if isinstance(file, Mapping)],
+        [dict(file) for file in files],
         owner,
         ownership=target_ownership,
     )
@@ -1254,7 +1637,25 @@ def _run_move(job_id: str, journal: dict) -> dict[str, object]:
         raise ModelAssetError("model asset disappeared before the move completed")
     journal["phase"] = "switched"
     _write_journal(journal)
-    return {"progress": 1.0, "bytes_done": sum(int(item.get("size_bytes") or 0) for item in files if isinstance(item, Mapping)), "status_text": "Model folder moved; original files retained for rollback"}
+    return _complete_move(journal, updated, target_root, files)
+
+
+def _move_job_work(job_id: str) -> dict[str, object]:
+    journal = _read_journal()
+    if not journal or journal.get("job_id") != job_id:
+        history = _read_history(job_id=job_id)
+        if history and history.get("phase") == "completed":
+            return {"progress": 1.0, "status_text": "Completed"}
+        if db.job_cancel_requested(job_id):
+            raise job_states.JobCancelledError("model move cancelled by user")
+        raise ModelAssetError("model move journal is missing")
+    try:
+        return _run_move(job_id, journal)
+    except (job_states.JobCancelledError, job_states.JobPausedError):
+        raise
+    except Exception as exc:
+        _mark_move_failed(journal, exc)
+        raise
 
 
 def start_move(asset_id: str, target_root: object, user_id: str = "local") -> str:
@@ -1269,15 +1670,17 @@ def start_move(asset_id: str, target_root: object, user_id: str = "local") -> st
         raise ModelAssetConflict("model asset is in use; finish active work before moving it", references=references)
     with _MOVE_START_LOCK:
         current = _read_journal()
-        if current and current.get("phase") not in {"rolled_back", "complete"}:
+        if current and _finalize_switched_journal(current):
+            current = _read_journal()
+        current = _retire_terminal_journal() if current else None
+        if current and current.get("phase") not in {"rolled_back", "canceled", "completed"}:
+            if current.get("user_id") != owner:
+                raise ModelAssetConflict("another local owner has a model move staged")
             raise ModelAssetConflict("another model move is already staged")
         target = _canonical_folder(target_root, allow_missing=True)
         source = _canonical_folder(asset.get("root_path"))
-        if source == target:
-            raise ModelAssetConflict("the target model folder is already the current folder")
-        files = [dict(item) for item in asset.get("files", []) if isinstance(item, Mapping)]
-        if not files:
-            raise ModelAssetError("model asset has no file manifest to move")
+        _validate_move_roots(source, target)
+        files = _manifest_for({"files": asset.get("files")})
         # Validate every source before creating a job, so a queued move cannot
         # fail merely because the selected asset was already stale.
         for file in files:
@@ -1313,38 +1716,52 @@ def start_move(asset_id: str, target_root: object, user_id: str = "local") -> st
         }
         _write_journal(journal)
 
-    def work():
-        current_journal = _read_journal()
-        if not current_journal or current_journal.get("job_id") != job_id:
-            raise ModelAssetError("model move journal is missing")
-        return _run_move(job_id, current_journal)
-
-    job_runner.run_job(job_id, work, label="model asset move")
+    job_runner.run_job(job_id, lambda: _move_job_work(job_id), label="model asset move")
     return job_id
 
 
 def resume_move_job(job: dict):
+    job_id = str(job.get("id") or "")
     journal = _read_journal()
-    if not journal or journal.get("job_id") != job.get("id"):
+    if not journal or journal.get("job_id") != job_id:
+        history = _read_history(job_id=job_id)
+        if history and history.get("phase") == "canceled":
+            # Cancellation cleanup leaves the source authoritative. Restoring
+            # the archived plan makes an explicit retry idempotent while still
+            # requiring the normal hash checks before every copy.
+            restored = dict(history)
+            restored["phase"] = "copying"
+            _write_journal(restored)
+            journal = restored
+        elif history and history.get("phase") == "completed":
+            return job_runner.run_job(job_id, lambda: {"progress": 1.0, "status_text": "Completed"}, label="model asset move")
+        else:
+            return None
+    if journal.get("job_id") != job_id:
         return None
-
-    def work():
-        current_journal = _read_journal()
-        if not current_journal:
-            raise ModelAssetError("model move journal is missing")
-        return _run_move(str(job["id"]), current_journal)
-
-    return job_runner.run_job(str(job["id"]), work, label="model asset move")
+    return job_runner.run_job(job_id, lambda: _move_job_work(job_id), label="model asset move")
 
 
 def cancel_move(job_id: str, user_id: str = "local") -> bool:
-    status = db.request_job_cancel(job_id, user_id.strip() or "local")
+    owner = user_id.strip() or "local"
+    status = db.request_job_cancel(job_id, owner)
+    if status in {job_states.QUEUED, job_states.PAUSED}:
+        journal = _read_journal()
+        if journal and journal.get("job_id") == job_id and journal.get("user_id") == owner:
+            _cancel_move_work(journal)
+        if status == job_states.QUEUED:
+            # A queued cancellation can have no worker left to observe the
+            # flag (for example during shutdown). Finish the durable row here
+            # so it cannot remain queued forever with an archived journal.
+            db.mark_job_finished(job_id, job_states.CANCELLED)
     return status in job_states.ACTIVE_STATUSES or status == job_states.PAUSED
 
 
 def rollback_move(user_id: str = "local") -> dict:
     owner = user_id.strip() or "local"
     journal = _read_journal()
+    if journal is None:
+        journal = _read_history()
     if not journal:
         return {"status": "idle", "move_id": None}
     if journal.get("user_id") != owner:
@@ -1354,25 +1771,49 @@ def rollback_move(user_id: str = "local") -> dict:
     if job and job.get("status") in job_states.ACTIVE_STATUSES:
         raise ModelAssetConflict("wait for the active model move to pause or finish before rolling it back")
     phase = str(journal.get("phase") or "")
-    if phase == "switched":
-        asset_id = str(journal.get("asset_id") or "")
-        asset = db.get_model_asset(asset_id, owner)
-        if asset is not None:
-            source_root = _canonical_folder(journal.get("source_root"))
-            files = [dict(item) for item in journal.get("files", []) if isinstance(item, Mapping)]
-            db.update_model_asset_location(
-                asset_id,
-                str(source_root),
-                files,
-                owner,
-                ownership="managed" if _is_managed_root(source_root) else "connected",
-            )
-        _remove_created_files(journal)
-    elif phase in {"queued", "copying", "interrupted", "paused"}:
-        _remove_created_files(journal)
+    files = _manifest_for(journal)
+    asset_id = str(journal.get("asset_id") or "")
+    asset = db.get_model_asset(asset_id, owner) if asset_id else None
+    source_root = _root_from_journal(journal, "source_root")
+    target_root = _root_from_journal(journal, "target_root", allow_missing=True)
+    # The DB pointer is the authority in the narrow crash window where the
+    # journal still says ``switching`` but the location update already
+    # committed. Treat that as switched so rollback never deletes the only
+    # active copy while leaving SQLite pointed at it.
+    switched = asset is not None and _asset_at_location(asset, target_root, files)
+    if phase in {"switched", "completed"} or switched:
+        if asset is None:
+            raise ModelAssetError("model asset disappeared before rollback")
+        if not switched:
+            raise ModelAssetConflict("model asset is no longer at the moved target")
+        # Reverify both sides before changing the pointer. If either side was
+        # edited, leave the journal and all bytes untouched for inspection.
+        _verify_manifest(source_root, files)
+        _verify_manifest(target_root, files)
+        skipped = _remove_created_files(journal)
+        if skipped:
+            raise ModelAssetConflict("moved target files changed; refusing rollback cleanup")
+        if db.update_model_asset_location(
+            asset_id,
+            str(source_root),
+            files,
+            owner,
+            ownership="managed" if _is_managed_root(source_root) else "connected",
+        ) is None:
+            raise ModelAssetError("model asset disappeared before rollback completed")
+    elif phase in {"queued", "copying", "ready_to_switch", "interrupted", "paused", "failed", "canceled"}:
+        skipped = _remove_created_files(journal)
+        if skipped:
+            raise ModelAssetConflict("staged target files changed; refusing rollback cleanup")
     else:
         raise ModelAssetConflict("model move cannot be rolled back in its current state")
-    _clear_journal()
+    rolled_back = dict(journal)
+    rolled_back["phase"] = "rolled_back"
+    rolled_back["rolled_back_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        _archive_journal(rolled_back)
+    except ModelAssetError:
+        _write_journal(rolled_back)
     return {"status": "rolled_back", "move_id": journal.get("move_id")}
 
 
