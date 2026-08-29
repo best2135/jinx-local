@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter, useSearchParams } from "next/navigation";
 import { Activity, Bot, Cpu, Globe2, Plus, Search, SlidersHorizontal, Smartphone, Trash2 } from "lucide-react";
 import QRCode from "qrcode";
 import { useEffect, useMemo, useState } from "react";
@@ -293,7 +292,7 @@ function PairedDevicesSection() {
   );
 }
 
-type SettingsSection = "general" | "characters" | "internet" | "models" | "devices" | "system";
+export type SettingsSection = "general" | "characters" | "internet" | "models" | "devices" | "system";
 type SettingsSectionGroup = "preferences" | "workspace";
 
 const SETTINGS_SECTIONS: Array<{
@@ -339,6 +338,22 @@ export interface SettingsClientProps {
   initialCharacters: CharacterInfo[];
   initialDefaultCharacterId: string | null;
   charactersAvailable: boolean;
+  /** Navigation is injected by the static desktop host; browser routes fall back to a full navigation. */
+  onNavigate?: (path: string) => void;
+  /** Optional section selected by a desktop navigation item. */
+  initialSection?: SettingsSection;
+}
+
+function defaultSettingsNavigate(path: string) {
+  if (typeof window !== "undefined") window.location.assign(path);
+}
+
+function readSettingsUrl() {
+  if (typeof window === "undefined") return { downloadKind: null as ModelKind | null, downloadKey: null as string | null, section: null as string | null };
+  const params = new URLSearchParams(window.location.search);
+  const download = params.get("download");
+  const [downloadKind, downloadKey] = (download?.split(":") ?? [null, null]) as [ModelKind | null, string | null];
+  return { downloadKind, downloadKey, section: params.get("section") ?? (window.location.hash.slice(1) || null) };
 }
 
 export function SettingsClient({
@@ -363,6 +378,8 @@ export function SettingsClient({
   initialCharacters,
   initialDefaultCharacterId,
   charactersAvailable,
+  onNavigate = defaultSettingsNavigate,
+  initialSection,
 }: SettingsClientProps) {
   const client = useJinxClient();
   const settingsWritable = settingsAvailable && client.settings.capabilities.credentialStore !== "unavailable";
@@ -407,37 +424,23 @@ export function SettingsClient({
     [chatModel, hfToken, imageModel, internetEnabled, mcpServers, name, persisted, systemPrompt, tagline, toolRouterModel, videoModel],
   );
 
-  const router = useRouter();
-  const searchParams = useSearchParams();
-  const download = searchParams.get("download");
-  const [downloadKind, downloadKey] = (download?.split(":") ?? [null, null]) as [ModelKind | null, string | null];
-  const sectionParam = searchParams.get("section");
-  const [activeSection, setActiveSection] = useState<SettingsSection>(() => {
-    if (downloadKind) return "models";
-    const querySection = normalizeSettingsSection(sectionParam);
-    if (querySection) return querySection;
-    const hashSection = typeof window !== "undefined" ? window.location.hash.slice(1) : null;
-    const normalizedHash = normalizeSettingsSection(hashSection);
-    if (normalizedHash) return normalizedHash;
-    return "general";
-  });
+  const [urlState, setUrlState] = useState(readSettingsUrl);
+  const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection ?? "general");
+  const { downloadKind, downloadKey } = urlState;
 
   const [settingsSearch, setSettingsSearch] = useState("");
 
   useEffect(() => {
     function syncSectionFromUrl() {
-      const params = new URLSearchParams(window.location.search);
-      const querySection = params.get("section");
-      const hashSection = window.location.hash.slice(1);
+      const nextUrlState = readSettingsUrl();
+      setUrlState(nextUrlState);
+      const querySection = nextUrlState.section;
       const normalizedQuery = normalizeSettingsSection(querySection);
-      const normalizedHash = normalizeSettingsSection(hashSection);
-      const nextSection = downloadKind
+      const nextSection = nextUrlState.downloadKind
         ? "models"
         : normalizedQuery
           ? normalizedQuery
-          : normalizedHash
-            ? normalizedHash
-            : "general";
+          : initialSection ?? "general";
       setActiveSection(nextSection);
     }
 
@@ -448,7 +451,7 @@ export function SettingsClient({
       window.removeEventListener("popstate", syncSectionFromUrl);
       window.removeEventListener("hashchange", syncSectionFromUrl);
     };
-  }, [downloadKind]);
+  }, [downloadKind, initialSection]);
 
   useEffect(() => {
     if (!isDirty) return;
@@ -535,7 +538,7 @@ export function SettingsClient({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) router.push("/chat");
+        if (!open) onNavigate("/chat");
       }}
     >
       <DialogContent
@@ -845,6 +848,7 @@ export function SettingsClient({
               settingsAvailable={settingsWritable}
               downloadKind={downloadKind}
               downloadKey={downloadKey}
+              onNavigate={onNavigate}
             />
             <div className="mt-10">
               <LoraLibrarySettings initialLoras={imageLoras} />
@@ -903,6 +907,7 @@ export function SettingsClient({
                 installedImageModels={imageModels.filter((model) => model.installed).length}
                 videoModelCount={videoModels.length}
                 installedVideoModels={videoModels.filter((model) => model.installed).length}
+                onNavigate={onNavigate}
               />
             </section>
           )}

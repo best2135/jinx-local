@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { Check, CircleAlert, Cpu, HardDrive, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
@@ -16,6 +15,7 @@ interface SettingsSystemPanelProps {
   installedImageModels: number;
   videoModelCount: number;
   installedVideoModels: number;
+  onNavigate?: (path: string) => void;
 }
 
 function formatMemory(mb: number) {
@@ -32,6 +32,7 @@ export function SettingsSystemPanel({
   installedImageModels,
   videoModelCount,
   installedVideoModels,
+  onNavigate,
 }: SettingsSystemPanelProps) {
   const client = useJinxClient();
   const [health, setHealth] = useState<JinxSystemHealth | null>(null);
@@ -134,7 +135,11 @@ export function SettingsSystemPanel({
         <div className="px-4 py-4">
           <div className="flex items-center justify-between gap-3">
             <span className="flex items-center gap-2 text-sm font-medium"><HardDrive className="size-4 text-muted-foreground" /> Model library</span>
-            <Link href="/settings?section=models" className="text-xs font-medium text-primary underline-offset-4 hover:underline">manage</Link>
+            {onNavigate ? (
+              <button type="button" onClick={() => onNavigate("/settings?section=models")} className="text-xs font-medium text-primary underline-offset-4 hover:underline">manage</button>
+            ) : (
+              <a href="/settings?section=models" className="text-xs font-medium text-primary underline-offset-4 hover:underline">manage</a>
+            )}
           </div>
           <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
             <div className="min-w-0"><dt className="text-muted-foreground">Chat</dt><dd className="mt-1 font-mono text-foreground">{installedChatModels}</dd></div>

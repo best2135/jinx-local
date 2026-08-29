@@ -1480,3 +1480,62 @@ h2 {
     width: 100%;
   }
 }
+
+/* Authenticated static desktop workspace shell. Onboarding above keeps its
+   quiet paper palette; workspaces use the shared semantic tokens from
+   src/app/globals.css. */
+.desktop-product-shell {
+  isolation: isolate;
+}
+
+.desktop-navigation {
+  min-height: 100dvh;
+}
+
+.desktop-workspace-main {
+  scrollbar-gutter: stable;
+}
+
+.desktop-runtime-dot {
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.desktop-runtime-dot.starting {
+  animation: desktop-runtime-pulse 1.3s ease-in-out infinite;
+  background: var(--muted-foreground);
+}
+
+.desktop-runtime-dot.ready {
+  background: #3f8b5e;
+}
+
+.desktop-runtime-dot.degraded {
+  background: #a97828;
+}
+
+.desktop-runtime-dot.incompatible,
+.desktop-runtime-dot.failed {
+  background: var(--destructive);
+}
+
+@keyframes desktop-runtime-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-runtime-dot.starting {
+    animation: none;
+  }
+}

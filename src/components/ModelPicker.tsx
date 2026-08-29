@@ -18,6 +18,7 @@ interface ModelPickerProps {
   onSelectionChange: (key: string) => void;
   loadError: string | null;
   compact?: boolean;
+  onManage?: () => void;
 }
 
 const MODEL_SELECTION_STORAGE_VERSION = "v1";
@@ -78,6 +79,7 @@ export function ModelPicker({
   onSelectionChange,
   loadError,
   compact = false,
+  onManage,
 }: ModelPickerProps) {
   useEffect(() => {
     if (loadError) return;
@@ -121,6 +123,7 @@ export function ModelPicker({
           : `No ${kind} models are installed yet. Download one in Settings to continue.`
       }
       menuPlacement="auto"
+      onManage={onManage}
     />
   );
 }

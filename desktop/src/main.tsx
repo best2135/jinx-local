@@ -28,6 +28,11 @@ import {
   type ModelCatalogDownloadStatus,
 } from "./catalog";
 import { UpdateSurface } from "./update";
+import { DesktopWorkspaceHost } from "./workspace-host";
+import { createDesktopJinxClient } from "@/lib/jinx-client/desktop";
+import type { JinxClient } from "@/lib/jinx-client/port";
+import type { DesktopHandshake } from "@/lib/jinx-client/types";
+import "../../src/app/globals.css";
 import "./styles.css";
 
 type ShellState = "starting" | "ready" | "degraded" | "incompatible" | "failed";
@@ -347,6 +352,8 @@ function App() {
   const [shellDetail, setShellDetail] = useState("Checking the managed runtime.");
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
   const [handshake, setHandshake] = useState<HandshakeSnapshot | null>(null);
+  const [desktopHandshake, setDesktopHandshake] = useState<DesktopHandshake | null>(null);
+  const [desktopClient, setDesktopClient] = useState<JinxClient | null>(null);
   const [startupProblem, setStartupProblem] = useState<StartupProblem | null>(null);
   const [preflight, setPreflight] = useState<PreflightReport | null>(null);
   const [libraryPath, setLibraryPath] = useState("");
@@ -389,19 +396,15 @@ function App() {
       const endpoint = await invoke<RuntimeEndpoint>("desktop_runtime_endpoint");
       validateEndpoint(endpoint);
       secret = endpoint.accessToken;
-      const response = await fetch(`${endpoint.baseUrl}/desktop/handshake/v1`, {
-        headers: { "X-Internal-Secret": secret },
-        cache: "no-store",
-        credentials: "omit",
-        redirect: "error",
-      });
-      if (!response.ok) throw new Error(`The local runtime returned HTTP ${response.status}.`);
-      const payload: unknown = await response.json();
-      const checked = validateHandshake(payload, secret);
+      const client = createDesktopJinxClient({ baseUrl: endpoint.baseUrl, accessToken: endpoint.accessToken });
+      const checked = await client.handshake();
       if (!mounted.current) return;
-      setHandshake(checked);
+      const checkedSnapshot = snapshotHandshake(checked, secret);
+      setDesktopClient(client);
+      setDesktopHandshake(checked);
+      setHandshake(checkedSnapshot);
       setStartupProblem(null);
-      if (checked.state === "ready") {
+      if (checkedSnapshot.state === "ready") {
         setShellState("ready");
         setShellDetail("The authenticated runtime is ready on this machine.");
       } else {
@@ -410,7 +413,12 @@ function App() {
       }
     } catch (cause) {
       if (!mounted.current) return;
-      const problem = isStartupProblem(cause) ? cause : { kind: "failed" as const, message: safeMessage(cause, secret) };
+      const message = safeMessage(cause, secret);
+      const problem = isStartupProblem(cause)
+        ? cause
+        : { kind: /unsupported desktop handshake|incompatible pair|contract/i.test(message) ? "incompatible" as const : "failed" as const, message };
+      setDesktopClient(null);
+      setDesktopHandshake(null);
       setHandshake(null);
       setStartupProblem(problem);
       setShellState(problem.kind);
@@ -426,6 +434,8 @@ function App() {
     if (!mounted.current) return;
     setRuntimeStatus(next);
     if (next.phase === "error") {
+      setDesktopClient(null);
+      setDesktopHandshake(null);
       setShellState("failed");
       setShellDetail("The managed FastAPI process stopped. Review diagnostics and retry once.");
       setStartupProblem({ kind: "failed", message: safeMessage(next.error ?? "The managed runtime stopped.") });
@@ -434,6 +444,8 @@ function App() {
       setShellDetail("Runtime is listening. Checking its authenticated contract.");
       void checkHandshake();
     } else {
+      setDesktopClient(null);
+      setDesktopHandshake(null);
       setHandshake(null);
       setStartupProblem(null);
       setShellState("starting");
@@ -833,6 +845,8 @@ function App() {
 
   const restartRuntime = useCallback(async () => {
     await perform("runtime:restart", async () => {
+      setDesktopClient(null);
+      setDesktopHandshake(null);
       setHandshake(null);
       setStartupProblem(null);
       setShellState("starting");
@@ -1036,6 +1050,18 @@ function App() {
     diagnostics: renderDiagnostics(),
   };
 
+  if (view === "workspace" && desktopClient && desktopHandshake) {
+    return (
+      <DesktopWorkspaceHost
+        client={desktopClient}
+        handshake={desktopHandshake}
+        runtimeState={shellState}
+        runtimeDetail={shellDetail}
+        onRetryRuntime={() => void restartRuntime()}
+      />
+    );
+  }
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -1077,25 +1103,20 @@ function validateEndpoint(endpoint: RuntimeEndpoint): void {
   }
 }
 
-function validateHandshake(payload: unknown, secret: string): HandshakeSnapshot {
-  if (!isRecord(payload) || payload.contract_version !== 1) throw { kind: "incompatible", message: "This desktop and local runtime use different handshake contracts." } satisfies StartupProblem;
-  if (payload.api_version !== "0.1.0") throw { kind: "incompatible", message: "This desktop and local backend API are not a compatible pair." } satisfies StartupProblem;
-  if (payload.runtime_manifest_version !== "desktop-v1") throw { kind: "incompatible", message: "This desktop and local runtime manifest are not a compatible pair." } satisfies StartupProblem;
+function snapshotHandshake(payload: DesktopHandshake, secret: string): HandshakeSnapshot {
   const components = {} as HandshakeSnapshot["components"];
   for (const name of COMPONENT_NAMES) {
-    const component = isRecord(payload.components) ? payload.components[name] : null;
-    if (!isRecord(component) || !["healthy", "degraded", "unavailable"].includes(String(component.status))) throw { kind: "incompatible", message: "The local runtime returned an invalid component contract." } satisfies StartupProblem;
+    const component = payload.components[name];
     components[name] = { status: component.status as ComponentHealth["status"], detail: typeof component.detail === "string" ? safeMessage(component.detail, secret) : null };
   }
   const capabilities = {} as HandshakeSnapshot["capabilities"];
   for (const name of CAPABILITY_NAMES) {
-    const capability = isRecord(payload.capabilities) ? payload.capabilities[name] : null;
-    if (!isRecord(capability) || !["supported", "limited", "unavailable"].includes(String(capability.status))) throw { kind: "incompatible", message: "The local runtime returned an invalid capability contract." } satisfies StartupProblem;
+    const capability = payload.capabilities[name];
     capabilities[name] = { status: capability.status as CapabilitySupport["status"], reason: typeof capability.reason === "string" ? safeMessage(capability.reason, secret) : null };
   }
   const allHealthy = COMPONENT_NAMES.every((name) => components[name].status === "healthy");
   const allSupported = CAPABILITY_NAMES.every((name) => capabilities[name].status === "supported");
-  return { state: allHealthy && allSupported ? "ready" : "degraded", apiVersion: String(payload.api_version), runtimeManifestVersion: String(payload.runtime_manifest_version), components, capabilities };
+  return { state: allHealthy && allSupported ? "ready" : "degraded", apiVersion: payload.api_version, runtimeManifestVersion: payload.runtime_manifest_version, components, capabilities };
 }
 
 function isStartupProblem(value: unknown): value is StartupProblem {

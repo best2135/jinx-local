@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
 
@@ -32,23 +31,30 @@ interface InstalledModelPickerProps {
   disabled?: boolean;
   compact?: boolean;
   menuPlacement?: "above" | "below" | "auto";
+  /** Host-owned navigation for static desktop builds. */
+  onManage?: () => void;
   /** Overrides the default hf.co-path-based shortening (e.g. video's verbose
    * registry labels need their own rule) — the full label is still always
    * available via the trigger's `title` and each option's `title`. */
   shortLabel?: (model: ModelInfo) => string;
 }
 
-function ManageModelsLink({ compact = false }: { compact?: boolean }) {
+function ManageModelsLink({ compact = false, onManage }: { compact?: boolean; onManage?: () => void }) {
+  const className = cn(
+    "shrink-0 font-medium whitespace-nowrap underline-offset-4 hover:underline",
+    compact ? "text-xs text-muted-foreground hover:text-foreground" : "text-sm text-primary",
+  );
+  if (onManage) {
+    return (
+      <button type="button" onClick={onManage} className={className}>
+        {compact ? "manage in Settings" : "manage models"}
+      </button>
+    );
+  }
   return (
-    <Link
-      href="/settings?section=models"
-      className={cn(
-        "shrink-0 font-medium whitespace-nowrap underline-offset-4 hover:underline",
-        compact ? "text-xs text-muted-foreground hover:text-foreground" : "text-sm text-primary",
-      )}
-    >
+    <a href="/settings?section=models" className={className}>
       {compact ? "manage in Settings" : "manage models"}
-    </Link>
+    </a>
   );
 }
 
@@ -96,6 +102,7 @@ export function InstalledModelPicker({
   compact = false,
   menuPlacement = "above",
   shortLabel = shortModelLabel,
+  onManage,
 }: InstalledModelPickerProps) {
   const id = useId();
   const controlId = `${kind}-model-${id}`;
@@ -145,7 +152,7 @@ export function InstalledModelPicker({
               {loadError}
             </p>
           </div>
-          <ManageModelsLink compact />
+          <ManageModelsLink compact onManage={onManage} />
         </div>
       ) : installedModels.length === 0 ? (
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -155,7 +162,7 @@ export function InstalledModelPicker({
               {resolvedEmptyMessage}
             </p>
           </div>
-          <ManageModelsLink compact />
+          <ManageModelsLink compact onManage={onManage} />
         </div>
       ) : (
         <>
@@ -206,7 +213,7 @@ export function InstalledModelPicker({
               </Command>
               <div className="flex items-center justify-between gap-3 border-t border-border px-3 py-2.5">
                 <span className="font-mono text-xs text-muted-foreground">{installedModels.length} installed</span>
-                <ManageModelsLink compact />
+                <ManageModelsLink compact onManage={onManage} />
               </div>
             </PopoverContent>
           </Popover>

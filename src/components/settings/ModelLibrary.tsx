@@ -67,6 +67,8 @@ interface ModelLibraryProps {
   settingsAvailable: boolean;
   downloadKind: ModelKind | null;
   downloadKey: string | null;
+  /** Host-owned navigation for the desktop static build. */
+  onNavigate?: (path: string) => void;
 }
 
 interface LibraryItem {
@@ -435,6 +437,7 @@ function SettingsModelSelector({
   onSelectionChange,
   available,
   disabled,
+  onNavigate,
 }: {
   kind: "image" | "video";
   models: ModelInfo[];
@@ -442,6 +445,7 @@ function SettingsModelSelector({
   onSelectionChange: (key: string) => void;
   available: boolean;
   disabled: boolean;
+  onNavigate?: (path: string) => void;
 }) {
   return (
     <div className="min-w-0">
@@ -464,6 +468,7 @@ function SettingsModelSelector({
         emptyMessage={`No ${kind} models are installed yet. Download one below.`}
         disabled={disabled}
         menuPlacement="below"
+        onManage={onNavigate ? () => onNavigate("/settings?section=models") : undefined}
       />
     </div>
   );
@@ -798,6 +803,7 @@ export function ModelLibrary({
   settingsAvailable,
   downloadKind,
   downloadKey,
+  onNavigate,
 }: ModelLibraryProps) {
   const { models } = useGeneration();
   const [filter, setFilter] = useState<LibraryFilter>("all");
@@ -989,6 +995,7 @@ export function ModelLibrary({
                   emptyMessage="No chat models are installed yet. Add one below."
                   disabled={!settingsAvailable}
                   menuPlacement="below"
+                  onManage={onNavigate ? () => onNavigate("/settings?section=models") : undefined}
                 />
                 <Badge variant="secondary" className="font-mono text-xs">
                   {installedChatModels.some((model) => model.key === chatModel) || (models.kind === "chat" && models.status === "done")
@@ -1014,6 +1021,7 @@ export function ModelLibrary({
               onSelectionChange={onImageModelChange}
               available={imageModelsAvailable}
               disabled={!settingsAvailable}
+              onNavigate={onNavigate}
             />
             <SettingsModelSelector
               kind="video"
@@ -1022,6 +1030,7 @@ export function ModelLibrary({
               onSelectionChange={onVideoModelChange}
               available={videoModelsAvailable}
               disabled={!settingsAvailable}
+              onNavigate={onNavigate}
             />
           </div>
         </div>

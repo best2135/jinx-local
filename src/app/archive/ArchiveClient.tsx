@@ -27,6 +27,8 @@ type GenerationInfo = ArchiveGeneration;
 export interface ArchiveClientProps {
   /** Navigation is injected so the workspace can run outside Next.js. */
   onNavigate?: (path: "/chat" | "/video") => void;
+  /** Video actions stay hidden until the desktop release audit passes. */
+  supportsVideo?: boolean;
 }
 
 function defaultNavigate(path: "/chat" | "/video") {
@@ -56,7 +58,7 @@ function operationLabel(g: GenerationInfo): string | null {
  * otherwise resolve to the slower plain wan22_i2v. */
 const QUICK_ANIMATE_MODEL = "wan22_i2v_lightning";
 
-export function ArchiveClient({ onNavigate = defaultNavigate }: ArchiveClientProps = {}) {
+export function ArchiveClient({ onNavigate = defaultNavigate, supportsVideo = true }: ArchiveClientProps = {}) {
   const client = useJinxClient();
   const { archive } = client;
   const video = useGeneration().video;
@@ -109,6 +111,7 @@ export function ArchiveClient({ onNavigate = defaultNavigate }: ArchiveClientPro
   }
 
   async function animateGeneration(g: GenerationInfo) {
+    if (!supportsVideo) return;
     setAnimatingId(g.id);
     setError(null);
     try {
@@ -421,20 +424,24 @@ export function ArchiveClient({ onNavigate = defaultNavigate }: ArchiveClientPro
                             <ScanLine />
                             {operationPendingKey === `${active.id}:upscale_image` ? "Upscaling…" : "Upscale"}
                           </DropdownMenuItem>
-                          <DropdownMenuItem
-                            disabled={operationPendingKey !== null}
-                            onSelect={() => void runOperation("image_to_video", active)}
-                          >
-                            <WandSparkles />
-                            {operationPendingKey === `${active.id}:image_to_video` ? "Animating…" : "Quick animate"}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            disabled={animatingId === active.id}
-                            onSelect={() => void animateGeneration(active)}
-                          >
-                            <Video />
-                            {animatingId === active.id ? "Opening Video…" : "Open in Video"}
-                          </DropdownMenuItem>
+                          {supportsVideo && (
+                            <>
+                              <DropdownMenuItem
+                                disabled={operationPendingKey !== null}
+                                onSelect={() => void runOperation("image_to_video", active)}
+                              >
+                                <WandSparkles />
+                                {operationPendingKey === `${active.id}:image_to_video` ? "Animating…" : "Quick animate"}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                disabled={animatingId === active.id}
+                                onSelect={() => void animateGeneration(active)}
+                              >
+                                <Video />
+                                {animatingId === active.id ? "Opening Video…" : "Open in Video"}
+                              </DropdownMenuItem>
+                            </>
+                          )}
                           <DropdownMenuSeparator />
                           <DropdownMenuItem
                             variant="destructive"

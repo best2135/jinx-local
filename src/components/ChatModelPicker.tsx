@@ -14,6 +14,7 @@ interface ChatModelPickerProps {
   updating?: boolean;
   compact?: boolean;
   disabled?: boolean;
+  onManage?: () => void;
 }
 
 export function ChatModelPicker(props: ChatModelPickerProps) {

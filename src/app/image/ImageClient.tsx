@@ -22,6 +22,8 @@ export interface ImageClientProps {
   loraCatalog: JinxImageLoraInfo[];
   maxLoraStackSize: number;
   onAnimate?: () => void;
+  /** Host-owned navigation for static desktop builds. */
+  onNavigate?: (path: "/settings?section=models") => void;
 }
 
 type Stage = "idle" | "queued" | "generating" | "error" | "cancelled" | "ready";
@@ -30,7 +32,7 @@ function formatResolution(value: string) {
   return value === "auto" ? "auto resolution" : value.replace("x", " × ");
 }
 
-export function ImageClient({ models, modelLoadError, preferredModelKey, loraCatalog, maxLoraStackSize, onAnimate }: ImageClientProps) {
+export function ImageClient({ models, modelLoadError, preferredModelKey, loraCatalog, maxLoraStackSize, onAnimate, onNavigate }: ImageClientProps) {
   const {
     prompt,
     setPrompt,
@@ -171,6 +173,7 @@ export function ImageClient({ models, modelLoadError, preferredModelKey, loraCat
                 preferredKey={preferredModelKey}
                 onSelectionChange={setModel}
                 loadError={modelLoadError}
+                onManage={onNavigate ? () => onNavigate("/settings?section=models") : undefined}
               />
             </div>
 
@@ -349,9 +352,11 @@ export function ImageClient({ models, modelLoadError, preferredModelKey, loraCat
                     <Button type="button" variant="outline" size="sm" onClick={() => void generate()} disabled={pending}>
                       Regenerate
                     </Button>
-                    <Button type="button" variant="outline" size="sm" onClick={animateResult}>
-                      Animate
-                    </Button>
+                    {onAnimate ? (
+                      <Button type="button" variant="outline" size="sm" onClick={animateResult}>
+                        Animate
+                      </Button>
+                    ) : null}
                   </div>
                 </div>
               </div>

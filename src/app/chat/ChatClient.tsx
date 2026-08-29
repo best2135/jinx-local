@@ -156,6 +156,10 @@ function timestamp(iso?: string) {
   return new Date(iso ?? Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function defaultWorkspaceNavigate(path: string) {
+  if (typeof window !== "undefined") window.location.assign(path);
+}
+
 function isAbortError(error: unknown) {
   return (
     (typeof DOMException !== "undefined" && error instanceof DOMException && error.name === "AbortError") ||
@@ -263,6 +267,8 @@ export interface ChatClientProps {
   internetEnabledByDefault: boolean;
   initialCharacters: CharacterInfo[];
   defaultCharacterId: string | null;
+  /** Host-owned navigation for desktop/static builds. */
+  onNavigate?: (path: "/settings?section=characters" | "/settings?section=models") => void;
 }
 
 export function ChatClient({
@@ -277,6 +283,7 @@ export function ChatClient({
   internetEnabledByDefault,
   initialCharacters,
   defaultCharacterId,
+  onNavigate = defaultWorkspaceNavigate,
 }: ChatClientProps) {
   const client = useJinxClient();
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
@@ -1905,8 +1912,8 @@ export function ChatClient({
                       <DropdownMenuItem disabled={characterPickerLocked} onSelect={() => void importSavedContext()}>
                         <Upload /> Import saved Context
                       </DropdownMenuItem>
-                      <DropdownMenuItem asChild>
-                        <a href="/settings?section=characters"><Bot /> Manage characters</a>
+                      <DropdownMenuItem onSelect={() => onNavigate("/settings?section=characters")}>
+                        <Bot /> Manage characters
                       </DropdownMenuItem>
                     </DropdownMenuSubContent>
                   </DropdownMenuSub>
@@ -1954,6 +1961,7 @@ export function ChatClient({
                     selectedKey={imageModel}
                     onSelectionChange={setImageModel}
                     loadError={imageModelsError}
+                    onManage={() => onNavigate("/settings?section=models")}
                     compact
                   />
                 </div>
@@ -2002,6 +2010,7 @@ export function ChatClient({
                   loadError={modelsError}
                   selectionError={modelError}
                   updating={modelUpdatePending}
+                  onManage={() => onNavigate("/settings?section=models")}
                   compact
                   disabled={pending || conversationLoading || creatingSession || deletingSessionId !== null || branchingMessageIndex !== null}
                 />
