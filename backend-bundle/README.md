@@ -21,6 +21,19 @@ python scripts/backend_bundle.py build backend-bundle/backend.lock.json \
   --output dist/jinx-backend-0.1.0-windows-x86_64.zip
 ```
 
+Before creating the wheelhouse, verify that the source inputs remain separated
+and exactly pinned:
+
+```text
+python scripts/check_python_requirements.py --json
+```
+
+The lock and wheelhouse must be derived from `api/requirements.txt` only.
+`api/requirements-dev.txt` is a separately hash-locked development input and
+must not be resolved, copied, or staged into this bundle. Generated bundle
+inventory records explicitly identify `dependency_scope: production`, the
+`api/requirements.txt` input, and production scope on every component.
+
 The lock is validated before any files are staged. The output is an atomic,
 deterministic ZIP. A sibling `.metadata` directory contains the final archive
 size/digest plus `inventory.json`, `provenance.json`, `sbom.cyclonedx.json`,

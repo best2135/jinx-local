@@ -919,6 +919,7 @@ def _build_staging(
             "schema_version": BUNDLE_SCHEMA_VERSION,
             "bundle_id": _bundle_id(lock),
             "bundle_version": lock.bundle_version,
+            "dependency_scope": "production",
             "target": {"os": "windows", "arch": "x86_64", "python": lock.python.version},
             "runtime": {
                 "python_executable": "python/python.exe",
@@ -949,10 +950,13 @@ def _build_staging(
             "schema_version": 1,
             "bundle_id": _bundle_id(lock),
             "bundle_version": lock.bundle_version,
+            "dependency_scope": "production",
             "target": {"os": "windows", "arch": "x86_64", "python": lock.python.version},
             "artifact": {
                 "component": "backend",
                 "distribution": "staged-runtime",
+                "scope": "production",
+                "requirements_input": "api/requirements.txt",
                 "manifest_artifact_id": "backend-bundle",
             },
             "components": [
@@ -969,6 +973,7 @@ def _build_staging(
                     "source_url": lock.python.url,
                     "source_revision": lock.python.version,
                     "artifact_path": lock.python.filename,
+                    "scope": "production",
                     "production": True,
                 },
                 *[
@@ -992,6 +997,7 @@ def _build_staging(
                         "source_url": item["source_url"],
                         "source_revision": item["source_revision"],
                         "artifact_path": f"python/Lib/site-packages/{_normalise_distribution(item['name'])}.dist-info",
+                        "scope": "production",
                         "production": True,
                     }
                     for item in wheel_records
@@ -1226,6 +1232,7 @@ def verify_bundle(path: str | os.PathLike[str]) -> dict[str, Any]:
                 "schema_version",
                 "bundle_id",
                 "bundle_version",
+                "dependency_scope",
                 "target",
                 "runtime",
                 "api",
@@ -1238,6 +1245,8 @@ def verify_bundle(path: str | os.PathLike[str]) -> dict[str, Any]:
         )
         if bundle["schema"] != BUNDLE_SCHEMA or bundle["schema_version"] != BUNDLE_SCHEMA_VERSION:
             raise BackendBundleError("bundle schema is unsupported")
+        if bundle["dependency_scope"] != "production":
+            raise BackendBundleError("backend bundle dependency scope must be production")
         for path in _iter_staged_files(root):
             relative = path.relative_to(root).as_posix()
             is_registry_file = relative.casefold().startswith("backend/api/models/") and relative.casefold().endswith(".json")

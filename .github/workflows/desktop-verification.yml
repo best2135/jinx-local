@@ -61,6 +61,9 @@ jobs:
       - name: Install JavaScript dependencies
         run: npm ci
 
+      - name: Verify Python dependency scopes and pins
+        run: python scripts/check_python_requirements.py --json
+
       - name: Install Python dependencies
         shell: pwsh
         run: |

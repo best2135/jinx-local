@@ -111,7 +111,17 @@ npm install
 cp .env.local.example .env.local
 python3.12 -m venv api/.venv
 api/.venv/bin/pip install -r api/requirements.txt
+api/.venv/bin/pip install -r api/requirements-dev.txt
 ./scripts/dev.sh
+```
+
+`api/requirements.txt` is the production/runtime input. The separate
+`api/requirements-dev.txt` input is hash-locked and contains lint/test tooling
+only; it is never installed in the Docker API image or staged backend bundle.
+The dependency boundary can be checked without installing Python packages:
+
+```bash
+python3 scripts/check_python_requirements.py --json
 ```
 
 Set `API_SHARED_SECRET` in `.env.local`. Point `LOCAL_LLM_URL`,

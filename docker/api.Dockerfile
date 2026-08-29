@@ -8,8 +8,8 @@ ENV CREWAI_DISABLE_TELEMETRY=true
 
 WORKDIR /app
 
-COPY api/requirements.txt /tmp/requirements.txt
-RUN pip install --requirement /tmp/requirements.txt
+COPY api/requirements.txt /tmp/jinx-production-requirements.txt
+RUN pip install --requirement /tmp/jinx-production-requirements.txt
 
 # Self-contained — no sibling-repo imports, no discord.py dependency.
 COPY api ./api

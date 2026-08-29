@@ -1,7 +1,8 @@
 # jinx-local's FastAPI backend deps — fully local. Python 3.12 or 3.13 is
 # required because CrewAI currently excludes Python 3.14. The experimental
 # LangChain/LangGraph workflow engine is retained for a later opt-in and is
-# disabled in live chat by default.
+# disabled in live chat by default. Every runtime entry is an exact pin; use
+# api/requirements-dev.txt for linting and test tooling.
 fastapi==0.141.1
 uvicorn[standard]==0.52.0
 python-multipart==0.0.32
@@ -10,7 +11,7 @@ httpx==0.28.1
 python_dotenv==1.2.2
 pydantic==2.12.5
 pillow==12.3.0
-ddgs>=9,<10
+ddgs==9.15.0
 mcp==1.28.1
 # Base CrewAI only. Jinx supplies its own Ollama BaseLLM adapter, so the
 # LiteLLM and tools extras are deliberately not installed.
@@ -18,8 +19,8 @@ crewai==1.15.17
 # Optional workflow-engine dependencies. Set JINX_ENABLE_CHAT_WORKFLOWS=1 to
 # use them; LangFlow remains an optional local service configured through
 # LANGFLOW_BASE_URL/LANGFLOW_FLOW_IDS.
-langchain-core>=0.3,<2
-langgraph>=0.2,<2
+langchain-core==1.6.0
+langgraph==1.2.11
 # Native Windows PTY support for the Code workspace terminal. POSIX hosts use
 # the standard-library pty module instead.
-pywinpty>=2.0,<4; sys_platform == "win32"
+pywinpty==2.0.15; sys_platform == "win32"
