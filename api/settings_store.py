@@ -1,9 +1,15 @@
-"""User-editable assistant settings (name, system prompt, Hugging Face token,
-active chat and generation models) — thin async wrappers around db.py's sync sqlite3 calls,
+"""User-editable assistant settings and credential boundary.
+
+Self-hosted mode retains the legacy SQLite Hugging Face token. Desktop mode
+never reads or writes that key: native Credential Manager injection is exposed
+to the managed API process only through a short-lived process environment.
+The rest of the settings remain thin async wrappers around db.py's sync calls,
 same shape as chat_store.py.
 """
 import asyncio
 import json
+import os
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -29,6 +35,26 @@ _TOOL_ROUTER_MODEL_KEY = "tool_router_model"
 _DEFAULT_CHARACTER_ID_KEY = "default_character_id"
 DEFAULT_TOOL_ROUTER_MODEL = "qwen3.5:9b"
 
+DESKTOP_RUNTIME_ENV = "JINX_DESKTOP_RUNTIME"
+DESKTOP_HF_TOKEN_ENV = "JINX_DESKTOP_HF_TOKEN"
+_CREDENTIAL_REFERENCE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+class DesktopCredentialInjectionUnavailable(RuntimeError):
+    """The native desktop has not supplied a credential to the API process."""
+
+
+def desktop_mode() -> bool:
+    return os.getenv(DESKTOP_RUNTIME_ENV, "").strip().casefold() in {"1", "true", "yes", "on"}
+
+
+def _credential_reference(value: object, *, field: str = "credential reference") -> str | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not _CREDENTIAL_REFERENCE.fullmatch(value.strip()):
+        raise ValueError(f"{field} is invalid")
+    return value.strip()
+
 
 def normalize_mcp_servers(value: object) -> list[dict]:
     if not isinstance(value, list):
@@ -39,51 +65,55 @@ def normalize_mcp_servers(value: object) -> list[dict]:
             raise ValueError("Each MCP server must be an object")
         name = str(item.get("name") or "").strip()[:80]
         url = str(item.get("url") or "").strip()[:500]
+        credential_ref = _credential_reference(item.get("credential_ref"))
         parsed = urlparse(url)
         if not name:
             raise ValueError("Each MCP server needs a name")
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError(f"MCP server '{name}' needs an http:// or https:// URL")
-        normalized.append({"name": name, "url": url, "enabled": item.get("enabled") is True})
+        server = {"name": name, "url": url, "enabled": item.get("enabled") is True}
+        if credential_ref:
+            server["credential_ref"] = credential_ref
+        normalized.append(server)
     return normalized
 
 
 async def ensure_defaults():
-    await asyncio.to_thread(
-        db.seed_setting_defaults,
-        {
-            _NAME_KEY: DEFAULT_NAME,
-            _TAGLINE_KEY: DEFAULT_TAGLINE,
-            _PROMPT_KEY: _DEFAULT_SYSTEM_PROMPT,
-            _HF_TOKEN_KEY: "",
-            _CHAT_MODEL_KEY: LOCAL_LLM_MODEL,
-            _IMAGE_MODEL_KEY: image_models.DEFAULT_MODEL,
-            _VIDEO_MODEL_KEY: video_models.DEFAULT_MODEL,
-            _INTERNET_ENABLED_KEY: "false",
-            _MCP_SERVERS_KEY: "[]",
-            _TOOL_ROUTER_MODEL_KEY: DEFAULT_TOOL_ROUTER_MODEL,
-            _DEFAULT_CHARACTER_ID_KEY: "",
-        },
-    )
+    defaults = {
+        _NAME_KEY: DEFAULT_NAME,
+        _TAGLINE_KEY: DEFAULT_TAGLINE,
+        _PROMPT_KEY: _DEFAULT_SYSTEM_PROMPT,
+        _CHAT_MODEL_KEY: LOCAL_LLM_MODEL,
+        _IMAGE_MODEL_KEY: image_models.DEFAULT_MODEL,
+        _VIDEO_MODEL_KEY: video_models.DEFAULT_MODEL,
+        _INTERNET_ENABLED_KEY: "false",
+        _MCP_SERVERS_KEY: "[]",
+        _TOOL_ROUTER_MODEL_KEY: DEFAULT_TOOL_ROUTER_MODEL,
+        _DEFAULT_CHARACTER_ID_KEY: "",
+    }
+    # Desktop secrets are owned by the native Credential Manager. Do not even
+    # seed or query the legacy SQLite key in that mode.
+    if not desktop_mode():
+        defaults[_HF_TOKEN_KEY] = ""
+    await asyncio.to_thread(db.seed_setting_defaults, defaults)
 
 
 async def get_assistant_settings() -> dict:
-    values = await asyncio.to_thread(
-        db.get_settings,
-        [
-            _NAME_KEY,
-            _TAGLINE_KEY,
-            _PROMPT_KEY,
-            _HF_TOKEN_KEY,
-            _CHAT_MODEL_KEY,
-            _IMAGE_MODEL_KEY,
-            _VIDEO_MODEL_KEY,
-            _INTERNET_ENABLED_KEY,
-            _MCP_SERVERS_KEY,
-            _TOOL_ROUTER_MODEL_KEY,
-            _DEFAULT_CHARACTER_ID_KEY,
-        ],
-    )
+    keys = [
+        _NAME_KEY,
+        _TAGLINE_KEY,
+        _PROMPT_KEY,
+        _CHAT_MODEL_KEY,
+        _IMAGE_MODEL_KEY,
+        _VIDEO_MODEL_KEY,
+        _INTERNET_ENABLED_KEY,
+        _MCP_SERVERS_KEY,
+        _TOOL_ROUTER_MODEL_KEY,
+        _DEFAULT_CHARACTER_ID_KEY,
+    ]
+    if not desktop_mode():
+        keys.insert(3, _HF_TOKEN_KEY)
+    values = await asyncio.to_thread(db.get_settings, keys)
     try:
         mcp_servers = normalize_mcp_servers(json.loads(values.get(_MCP_SERVERS_KEY, "[]")))
     except (json.JSONDecodeError, ValueError):
@@ -92,7 +122,9 @@ async def get_assistant_settings() -> dict:
         "name": values.get(_NAME_KEY, DEFAULT_NAME),
         "tagline": values.get(_TAGLINE_KEY, DEFAULT_TAGLINE),
         "system_prompt": values.get(_PROMPT_KEY, _DEFAULT_SYSTEM_PROMPT),
-        "hf_token": values.get(_HF_TOKEN_KEY, ""),
+        # The desktop response intentionally has the same field for wire
+        # compatibility, but it is always empty and never comes from SQLite.
+        "hf_token": "" if desktop_mode() else values.get(_HF_TOKEN_KEY, ""),
         "chat_model": values.get(_CHAT_MODEL_KEY, LOCAL_LLM_MODEL),
         "image_model": values.get(_IMAGE_MODEL_KEY, image_models.DEFAULT_MODEL),
         "video_model": values.get(_VIDEO_MODEL_KEY, video_models.DEFAULT_MODEL),
@@ -111,12 +143,37 @@ async def set_assistant_settings(name: str, system_prompt: str, tagline: str | N
 
 
 async def set_hf_token(token: str):
+    if desktop_mode():
+        raise DesktopCredentialInjectionUnavailable(
+            "desktop credentials are owned by Windows Credential Manager"
+        )
     await asyncio.to_thread(db.set_settings, {_HF_TOKEN_KEY: token})
 
 
 async def get_hf_token() -> str:
+    if desktop_mode():
+        # Keep the general settings accessor from becoming an accidental
+        # secret-returning API in desktop mode. Gated download code uses the
+        # narrower synchronous injection seam below instead.
+        raise DesktopCredentialInjectionUnavailable(
+            "desktop credentials are available only to the managed download process"
+        )
     values = await asyncio.to_thread(db.get_settings, [_HF_TOKEN_KEY])
     return values.get(_HF_TOKEN_KEY, "")
+
+
+def get_download_hf_token() -> str:
+    """Read the gated-download credential from the active delivery boundary.
+
+    Desktop FastAPI is launched with ``JINX_DESKTOP_HF_TOKEN`` only when the
+    native process has explicitly injected the value for that API process.
+    Until then this returns no token and callers must fail closed. Self-hosted
+    mode retains the existing SQLite setting for compatibility.
+    """
+
+    if desktop_mode():
+        return os.getenv(DESKTOP_HF_TOKEN_ENV, "").strip()
+    return (db.get_settings([_HF_TOKEN_KEY]).get(_HF_TOKEN_KEY) or "").strip()
 
 
 async def set_chat_model(model: str):

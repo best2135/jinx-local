@@ -25,7 +25,15 @@ function mcpServers(value: unknown) {
     if (!item || typeof item !== "object" || Array.isArray(item)) return [];
     const candidate = item as Record<string, unknown>;
     if (typeof candidate.name !== "string" || typeof candidate.url !== "string") return [];
-    return [{ name: candidate.name, url: candidate.url, enabled: candidate.enabled === true }];
+    const credentialRef = typeof candidate.credential_ref === "string" && candidate.credential_ref.trim()
+      ? candidate.credential_ref.trim()
+      : null;
+    return [{
+      name: candidate.name,
+      url: candidate.url,
+      enabled: candidate.enabled === true,
+      ...(credentialRef ? { credentialRef } : {}),
+    }];
   });
 }
 
@@ -46,17 +54,26 @@ export function fromSettingsWire(payload: SettingsWireResponse, hfToken = string
   };
 }
 
-export function toSettingsWire(input: JinxSettingsUpdate): Record<string, unknown> {
-  return {
+export function toSettingsWire(
+  input: JinxSettingsUpdate,
+  options: { includeHfToken?: boolean } = {},
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
     name: input.name,
     tagline: input.tagline,
     system_prompt: input.systemPrompt,
-    hf_token: input.hfToken,
+    ...(options.includeHfToken !== false ? { hf_token: input.hfToken } : {}),
     chat_model: input.chatModel,
     image_model: input.imageModel,
     video_model: input.videoModel,
     internet_enabled: input.internetEnabled,
-    mcp_servers: input.mcpServers,
+    mcp_servers: input.mcpServers.map((server) => ({
+      name: server.name,
+      url: server.url,
+      enabled: server.enabled,
+      ...(server.credentialRef ? { credential_ref: server.credentialRef } : {}),
+    })),
     tool_router_model: input.toolRouterModel,
   };
+  return payload;
 }

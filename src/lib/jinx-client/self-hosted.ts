@@ -1,5 +1,6 @@
 import { JinxClientError } from "./errors";
 import { consumeChatStream } from "./chat-stream";
+import { createUnavailableCredentialPort } from "./credentials";
 import type { ArchiveOperationName, JinxClient } from "./port";
 import { fromSettingsWire, toSettingsWire, type SettingsWireResponse } from "./settings-contract";
 import {
@@ -328,6 +329,7 @@ export function createSelfHostedJinxClient({
         credentialStore: "self-hosted",
         mcpCredentialStore: "self-hosted",
       },
+      credentials: createUnavailableCredentialPort("self-hosted settings keep credentials in local settings"),
       async get() {
         const payload = await requestJson<SettingsWireResponse>("/api/settings", undefined, "couldn't load settings");
         return fromSettingsWire(payload);

@@ -1013,6 +1013,7 @@ export interface McpServerConfig {
   name: string;
   url: string;
   enabled: boolean;
+  credential_ref?: string | null;
 }
 
 export interface CharacterInfo {

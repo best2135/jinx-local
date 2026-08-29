@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, Bot, Cpu, Globe2, Plus, Search, SlidersHorizontal, Smartphone, Trash2 } from "lucide-react";
+import { Activity, Bot, Cpu, Globe2, KeyRound, Loader2, Plus, Search, SlidersHorizontal, Smartphone, Trash2 } from "lucide-react";
 import QRCode from "qrcode";
 import { useEffect, useMemo, useState } from "react";
 
@@ -23,6 +23,7 @@ import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import type {
   JinxCharacterInfo as CharacterInfo,
+  JinxCredentialMetadata,
   JinxDeviceInfo as DeviceInfo,
   JinxImageLoraInfo as ImageLoraInfo,
   JinxMcpServerConfig as McpServerConfig,
@@ -31,6 +32,148 @@ import type {
 } from "@/lib/jinx-client/types";
 
 const DEVICE_POLL_MS = 3000;
+
+const MCP_CREDENTIAL_ID = /^[A-Za-z0-9._-]{1,128}$/;
+
+function DesktopMcpCredentialsSection({
+  defaultCredentialId,
+}: {
+  defaultCredentialId?: string;
+}) {
+  const client = useJinxClient();
+  const [metadata, setMetadata] = useState<JinxCredentialMetadata[]>([]);
+  const [credentialId, setCredentialId] = useState(defaultCredentialId ?? "default");
+  const [secret, setSecret] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void client.settings.credentials
+      .listMetadata()
+      .then((next) => {
+        if (!cancelled) setMetadata(next);
+      })
+      .catch((cause) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : "couldn't read saved credentials");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
+
+  const mcpCredentials = metadata.filter((item) => item.reference.kind === "mcp");
+
+  async function saveCredential() {
+    const id = credentialId.trim();
+    if (!MCP_CREDENTIAL_ID.test(id)) {
+      setError("Credential reference may use only letters, numbers, dots, underscores, and hyphens.");
+      return;
+    }
+    if (!secret.trim()) {
+      setError("Enter an MCP credential first.");
+      return;
+    }
+    setPending(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await client.settings.credentials.store({ kind: "mcp", id, secret });
+      setSecret("");
+      setMessage("MCP credential saved in Windows Credential Manager.");
+      setMetadata(await client.settings.credentials.listMetadata());
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't save the MCP credential");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function removeCredential(id: string) {
+    setPending(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await client.settings.credentials.delete({ kind: "mcp", id });
+      setMessage("MCP credential removed from Windows Credential Manager.");
+      setMetadata(await client.settings.credentials.listMetadata());
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't remove the MCP credential");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <section aria-labelledby="mcp-credentials-heading" className="mt-8 flex flex-col gap-4">
+      <div>
+        <h3 id="mcp-credentials-heading" className="text-lg font-semibold tracking-[-0.02em]">MCP credentials</h3>
+        <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+          Save credentials by opaque reference. Jinx never displays a saved value; enter the same reference in an MCP server row above when the managed runtime supports it.
+        </p>
+      </div>
+      <div className="flex flex-col gap-4 rounded-xl border px-5 py-5">
+        <div className="grid gap-3 sm:grid-cols-[minmax(10rem,0.7fr)_minmax(14rem,1.3fr)_auto] sm:items-end">
+          <div className="space-y-2">
+            <Label htmlFor="mcp-credential-id">Credential reference</Label>
+            <Input
+              id="mcp-credential-id"
+              value={credentialId}
+              onChange={(event) => {
+                setCredentialId(event.target.value);
+                setError(null);
+                setMessage(null);
+              }}
+              placeholder="default"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={pending}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="mcp-credential-secret">Secret</Label>
+            <Input
+              id="mcp-credential-secret"
+              type="password"
+              value={secret}
+              onChange={(event) => {
+                setSecret(event.target.value);
+                setError(null);
+                setMessage(null);
+              }}
+              autoComplete="new-password"
+              spellCheck={false}
+              placeholder="Enter a new credential"
+              disabled={pending}
+            />
+          </div>
+          <Button type="button" onClick={() => void saveCredential()} disabled={pending || !secret.trim()}>
+            {pending ? <Loader2 className="animate-spin" aria-hidden="true" /> : <KeyRound aria-hidden="true" />}
+            {pending ? "Saving…" : "Save credential"}
+          </Button>
+        </div>
+        {mcpCredentials.length > 0 && (
+          <div className="divide-y rounded-lg border" aria-label="Saved MCP credentials">
+            {mcpCredentials.map((item) => (
+              <div key={item.reference.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-3">
+                <div className="min-w-0">
+                  <span className="block text-sm font-medium">{item.reference.id}</span>
+                  <span className="block text-xs text-muted-foreground">MCP credential saved; value hidden</span>
+                </div>
+                <Button type="button" variant="outline" size="sm" onClick={() => void removeCredential(item.reference.id)} disabled={pending}>
+                  Remove
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+        {message && <p role="status" className="text-sm text-muted-foreground">{message}</p>}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      </div>
+    </section>
+  );
+}
 
 function PairedDevicesSection() {
   const client = useJinxClient();
@@ -753,7 +896,7 @@ export function SettingsClient({
                 </div>
                 <div className="divide-y rounded-xl border">
                   {mcpServers.map((server, index) => (
-                    <div key={`mcp-server-${index}`} className="grid gap-4 px-5 py-5 sm:grid-cols-[minmax(10rem,0.7fr)_minmax(16rem,1.3fr)_auto_auto] sm:items-end">
+                    <div key={`mcp-server-${index}`} className="grid gap-4 px-5 py-5 sm:grid-cols-[minmax(10rem,0.7fr)_minmax(16rem,1.3fr)_minmax(9rem,0.8fr)_auto_auto] sm:items-end">
                       <div className="space-y-2">
                         <Label htmlFor={`mcp-name-${index}`}>Name</Label>
                         <Input
@@ -777,6 +920,20 @@ export function SettingsClient({
                           onChange={(event) => {
                             const url = event.target.value;
                             setMcpServers((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, url } : item));
+                            setSaved(false);
+                          }}
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor={`mcp-credential-ref-${index}`}>Credential reference</Label>
+                        <Input
+                          id={`mcp-credential-ref-${index}`}
+                          value={server.credentialRef ?? ""}
+                          placeholder="optional"
+                          autoComplete="off"
+                          onChange={(event) => {
+                            const credentialRef = event.target.value;
+                            setMcpServers((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, credentialRef } : item));
                             setSaved(false);
                           }}
                         />
@@ -812,6 +969,11 @@ export function SettingsClient({
                 </div>
               </div>
             </fieldset>
+            {client.settings.capabilities.mcpCredentialStore === "windows-credential-manager" && (
+              <DesktopMcpCredentialsSection
+                defaultCredentialId={mcpServers.find((server) => server.credentialRef)?.credentialRef ?? undefined}
+              />
+            )}
           </section>
         )}
 

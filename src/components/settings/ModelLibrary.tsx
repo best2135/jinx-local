@@ -29,7 +29,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { ModelInfo, ModelKind } from "@/lib/api";
-import type { ModelCatalogEntry, ModelCatalogEntryAction, ModelCatalogSnapshot } from "@/lib/jinx-client/types";
+import type { JinxCredentialMetadata, ModelCatalogEntry, ModelCatalogEntryAction, ModelCatalogSnapshot } from "@/lib/jinx-client/types";
 import { cn } from "@/lib/utils";
 
 const CHAT_MODEL_SUGGESTIONS = [
@@ -172,6 +172,127 @@ function formatBytes(size: number | null) {
   if (size == null) return "Size not reported";
   if (size < 1024 * 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(0)} MB`;
   return `${(size / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+const HUGGING_FACE_CREDENTIAL = { kind: "huggingFace" as const, id: "default" };
+
+function isHuggingFaceCredential(metadata: JinxCredentialMetadata) {
+  return metadata.reference.kind === HUGGING_FACE_CREDENTIAL.kind && metadata.reference.id === HUGGING_FACE_CREDENTIAL.id;
+}
+
+function SecureHuggingFaceAccess({
+  saved,
+  onSavedChange,
+}: {
+  saved: boolean;
+  onSavedChange: (saved: boolean) => void;
+}) {
+  const client = useJinxClient();
+  const [secret, setSecret] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void client.settings.credentials
+      .listMetadata()
+      .then((metadata) => {
+        if (!cancelled) onSavedChange(metadata.some(isHuggingFaceCredential));
+      })
+      .catch((cause) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : "couldn't read saved credentials");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, onSavedChange]);
+
+  async function saveCredential() {
+    if (!secret.trim()) {
+      setError("Enter a Hugging Face token first.");
+      return;
+    }
+    setPending(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await client.settings.credentials.store({ ...HUGGING_FACE_CREDENTIAL, secret });
+      setSecret("");
+      onSavedChange(true);
+      setMessage(saved ? "Token replaced in Windows Credential Manager." : "Token saved in Windows Credential Manager.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't save the token");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function removeCredential() {
+    setPending(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await client.settings.credentials.delete(HUGGING_FACE_CREDENTIAL);
+      setSecret("");
+      onSavedChange(false);
+      setMessage("Token removed from Windows Credential Manager.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "couldn't remove the token");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-4 rounded-xl border px-5 py-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-3">
+          <KeyRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <div>
+            <Label htmlFor="hf-token-secure" className="text-sm font-semibold">Hugging Face access token</Label>
+            <p id="hf-token-secure-help" className="mt-1 max-w-xl text-sm leading-relaxed text-muted-foreground">
+              Used only for gated model downloads. The token stays in Windows Credential Manager and is never shown after saving.
+            </p>
+          </div>
+        </div>
+        <Badge variant={saved ? "secondary" : "outline"} className="font-mono text-xs">{saved ? "saved" : "not saved"}</Badge>
+      </div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+        <Input
+          id="hf-token-secure"
+          type="password"
+          value={secret}
+          onChange={(event) => {
+            setSecret(event.target.value);
+            setError(null);
+            setMessage(null);
+          }}
+          aria-describedby="hf-token-secure-help"
+          autoComplete="new-password"
+          spellCheck={false}
+          placeholder={saved ? "Enter a new token to replace it" : "hf_…"}
+          className="text-sm sm:max-w-sm"
+          disabled={pending}
+        />
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" onClick={() => void saveCredential()} disabled={pending || !secret.trim()}>
+            {pending ? "Saving…" : saved ? "Replace token" : "Save token"}
+          </Button>
+          {saved && (
+            <Button type="button" variant="outline" onClick={() => void removeCredential()} disabled={pending}>
+              Remove token
+            </Button>
+          )}
+        </div>
+      </div>
+      {message && <p role="status" className="text-sm text-muted-foreground">{message}</p>}
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noreferrer" className="inline-flex min-h-11 w-fit items-center text-sm font-medium text-primary underline-offset-4 hover:underline">
+        Manage Hugging Face tokens <ExternalLink className="ml-1 size-3.5" aria-hidden="true" />
+      </a>
+    </div>
+  );
 }
 
 function catalogKindLabel(kind: ModelCatalogEntry["kind"]) {
@@ -839,6 +960,11 @@ export function ModelLibrary({
   onNavigate,
 }: ModelLibraryProps) {
   const { models } = useGeneration();
+  const client = useJinxClient();
+  const secureCredentialStore = client.settings.capabilities.credentialStore === "windows-credential-manager";
+  const [hfCredentialSaved, setHfCredentialSaved] = useState(false);
+  const hfTokenSaved = secureCredentialStore ? hfCredentialSaved : Boolean(hfToken.trim());
+  const handleHfCredentialSavedChange = useCallback((saved: boolean) => setHfCredentialSaved(saved), []);
   const [filter, setFilter] = useState<LibraryFilter>("all");
   const [installationFilter, setInstallationFilter] = useState<InstallationFilter>("all");
   const [search, setSearch] = useState("");
@@ -883,7 +1009,7 @@ export function ModelLibrary({
 
   return (
     <div className="flex flex-col gap-8">
-      <ModelCatalogSection hfTokenSaved={Boolean(hfToken.trim())} />
+      <ModelCatalogSection hfTokenSaved={hfTokenSaved} />
 
       <section aria-labelledby="model-library-heading" className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">
@@ -993,7 +1119,7 @@ export function ModelLibrary({
               {selectedItem ? (
                 <ModelDetails
                   item={selectedItem}
-                  hfTokenSaved={Boolean(hfToken.trim())}
+                  hfTokenSaved={hfTokenSaved}
                   onChatModelChange={onChatModelChange}
                   chatModel={chatModel}
                 />
@@ -1073,10 +1199,12 @@ export function ModelLibrary({
         <div>
           <h3 id="download-access-heading" className="text-lg font-semibold tracking-[-0.02em]">Download access</h3>
           <p id="hf-token-help" className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-            Only gated Hugging Face downloads need a token. It is stored with your local settings and never sent to inference services.
+            Only gated Hugging Face downloads need a token. Jinx uses it only for the declared model source and never for inference.
           </p>
         </div>
-        <div className="flex flex-col gap-3 rounded-xl border px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
+        {secureCredentialStore ? (
+          <SecureHuggingFaceAccess saved={hfTokenSaved} onSavedChange={handleHfCredentialSavedChange} />
+        ) : <div className="flex flex-col gap-3 rounded-xl border px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex min-w-0 items-start gap-3">
             <KeyRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <div>
@@ -1102,7 +1230,7 @@ export function ModelLibrary({
               Manage Hugging Face tokens <ExternalLink className="ml-1 size-3.5" aria-hidden="true" />
             </a>
           </div>
-        </div>
+        </div>}
       </section>
 
     </div>

@@ -311,6 +311,24 @@ export interface JinxMcpServerConfig {
   name: string;
   url: string;
   enabled: boolean;
+  /** Opaque native credential reference; the secret never enters settings. */
+  credentialRef?: string | null;
+}
+
+export type JinxCredentialKind = "huggingFace" | "mcp";
+
+export interface JinxCredentialReference {
+  kind: JinxCredentialKind;
+  id: string;
+}
+
+export interface JinxCredentialInput extends JinxCredentialReference {
+  secret: string;
+}
+
+export interface JinxCredentialMetadata {
+  reference: JinxCredentialReference;
+  updatedAtUnixMs: number | null;
 }
 
 /** Product-facing settings shape shared by web and desktop workspaces. */
@@ -318,7 +336,7 @@ export interface JinxSettings {
   name: string;
   tagline: string;
   systemPrompt: string;
-  /** Empty in desktop mode until Windows Credential Manager commands exist. */
+  /** Always empty in desktop mode; native storage never returns secrets to JS. */
   hfToken: string;
   chatModel: string;
   imageModel: string;
@@ -334,8 +352,9 @@ export type JinxCredentialStore = "self-hosted" | "windows-credential-manager" |
 export interface JinxSettingsCapabilities {
   /** Mobile pairing is intentionally unavailable in the desktop beta. */
   mobilePairing: boolean;
-  /** Credential writes are blocked until the native secure store exists. */
+  /** The store used for Hugging Face credentials. */
   credentialStore: JinxCredentialStore;
+  /** The store used for MCP credentials. */
   mcpCredentialStore: JinxCredentialStore;
 }
 

@@ -1,7 +1,8 @@
 import { consumeChatStream } from "./chat-stream";
+import { createTauriCredentialPort, createUnavailableCredentialPort, type CredentialInvoker } from "./credentials";
 import { JinxClientError } from "./errors";
 import type { ArchiveOperationName, JinxClient } from "./port";
-import { fromSettingsWire, type SettingsWireResponse } from "./settings-contract";
+import { fromSettingsWire, toSettingsWire, type SettingsWireResponse } from "./settings-contract";
 import {
   type ArchiveGeneration,
   type BackupImportResult,
@@ -62,6 +63,8 @@ export interface DesktopJinxEndpoint {
 export interface DesktopJinxClientDependencies {
   fetcher?: DesktopFetcher;
   sleep?: (delayMs: number) => Promise<void>;
+  /** Native bridge injection keeps credential commands out of the HTTP adapter. */
+  credentialInvoker?: CredentialInvoker;
 }
 
 export interface DesktopJinxClientInlineOptions extends DesktopJinxEndpoint, DesktopJinxClientDependencies {}
@@ -407,6 +410,8 @@ export function createDesktopJinxClient(
   const accessToken = validateAccessToken(endpoint);
   const fetcher = dependencies.fetcher ?? inlineDependencies.fetcher ?? globalThis.fetch;
   const sleep = dependencies.sleep ?? inlineDependencies.sleep ?? ((delayMs: number) => new Promise<void>((resolve) => setTimeout(resolve, delayMs)));
+  const credentialInvoker = dependencies.credentialInvoker ?? inlineDependencies.credentialInvoker;
+  const credentials = credentialInvoker ? createTauriCredentialPort(credentialInvoker) : createUnavailableCredentialPort();
 
   function buildUrl(path: string): string {
     return new URL(path.replace(/^\/+/, ""), `${baseUrl}/`).toString();
@@ -466,25 +471,36 @@ export function createDesktopJinxClient(
     settings: {
       capabilities: {
         mobilePairing: false,
-        credentialStore: "unavailable",
-        mcpCredentialStore: "unavailable",
+        credentialStore: credentials.available ? "windows-credential-manager" : "unavailable",
+        mcpCredentialStore: credentials.available ? "windows-credential-manager" : "unavailable",
       },
+      credentials,
       async get() {
         const payload = await requestJson<SettingsWireResponse>("/settings", undefined, "couldn't load settings");
-        // FastAPI's legacy response includes the secret for the self-hosted
-        // UI. Desktop intentionally discards it at the adapter boundary until
-        // a Tauri Credential Manager command can own that exchange.
+        // FastAPI keeps the legacy wire field for compatibility. Desktop
+        // intentionally discards it because secrets never return to JS; the
+        // native bridge owns the write/delete flow and runtime injection.
         return fromSettingsWire(payload, "");
       },
-      async update(_input: JinxSettingsUpdate) {
-        void _input;
-        // Sending a full legacy settings payload would either persist a new HF
-        // token through SQLite or clear an existing one. Fail closed until the
-        // native secure-store command and a partial settings endpoint exist.
-        throw new JinxClientError(
-          "desktop credential storage is unavailable until Windows Credential Manager integration is installed",
-          501,
+      async update(input: JinxSettingsUpdate) {
+        if (!credentials.available) {
+          throw new JinxClientError(
+            "desktop credential storage is unavailable until Windows Credential Manager integration is installed",
+            501,
+          );
+        }
+        const payload = await requestJson<SettingsWireResponse>(
+          "/settings",
+          {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            // HF secrets are sent only to the native credential store. The
+            // desktop API receives non-secret settings and opaque MCP refs.
+            body: JSON.stringify(toSettingsWire(input, { includeHfToken: false })),
+          },
+          "couldn't save settings",
         );
+        return fromSettingsWire(payload, "");
       },
     },
     characters: {

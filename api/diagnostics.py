@@ -37,6 +37,7 @@ _SECRET_ASSIGNMENT = re.compile(
     r"\s*(?:=|:)\s*[^\s,;]+"
 )
 _BEARER_TOKEN = re.compile(r"(?i)\bBearer\s+[^\s,;]+")
+_CREDENTIAL_TARGET = re.compile(r"(?i)Jinx\\Credentials\\v1\\[^\s,;)}\]]+")
 _USER_CONTENT_ASSIGNMENT = re.compile(
     r"(?i)\b(prompt|message|conversation|content|attachment|params_json|system_prompt|backstory)\b"
     r"\s*(?:=|:)\s*.*"
@@ -124,6 +125,7 @@ def _safe_text(value: object, *, fallback: str, limit: int = MAX_FAILURE_MESSAGE
     text = _USER_CONTENT_ASSIGNMENT.sub(lambda match: f"{match.group(1)}=<redacted>", text)
     text = _SECRET_ASSIGNMENT.sub(lambda match: f"{match.group(1)}=<redacted>", text)
     text = _BEARER_TOKEN.sub("Bearer <redacted>", text)
+    text = _CREDENTIAL_TARGET.sub("<credential-target>", text)
     text = _QUOTED_LITERAL.sub("<redacted>", text)
     text = _WINDOWS_PATH.sub("<path>", text)
     text = _POSIX_PATH.sub("<path>", text)

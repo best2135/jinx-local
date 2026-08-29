@@ -415,7 +415,11 @@ function App() {
       const endpoint = await invoke<RuntimeEndpoint>("desktop_runtime_endpoint");
       validateEndpoint(endpoint);
       secret = endpoint.accessToken;
-      const client = createDesktopJinxClient({ baseUrl: endpoint.baseUrl, accessToken: endpoint.accessToken });
+      const client = createDesktopJinxClient({
+        baseUrl: endpoint.baseUrl,
+        accessToken: endpoint.accessToken,
+        credentialInvoker: invoke,
+      });
       const checked = await client.handshake();
       if (!mounted.current) return;
       const checkedSnapshot = snapshotHandshake(checked, secret);

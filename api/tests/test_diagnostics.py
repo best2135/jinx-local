@@ -36,6 +36,14 @@ class DiagnosticsPrivacyTests(unittest.TestCase):
         self.assertIn("<redacted>", failures[0].message)
         self.assertLessEqual(len(failures[0].message), diagnostics.MAX_FAILURE_MESSAGE_LENGTH)
 
+    def test_credential_manager_targets_are_not_exported(self):
+        safe = diagnostics._safe_text(
+            r"credential target Jinx\Credentials\v1\hfdefault secret=PRIVATE_SECRET",
+            fallback="fallback",
+        )
+        self.assertNotIn(r"Jinx\Credentials\v1\hfdefault", safe)
+        self.assertNotIn("PRIVATE_SECRET", safe)
+
     def test_support_bundle_contains_only_reviewable_metadata(self):
         snapshot = {
             "gpu": [],

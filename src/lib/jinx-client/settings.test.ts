@@ -85,6 +85,25 @@ describe("settings client boundary", () => {
     });
   });
 
+  it("saves desktop preferences without sending an HF secret to FastAPI", async () => {
+    const fetcher = vi.fn(async (...args: [RequestInfo | URL, RequestInit?]) => {
+      void args;
+      return Response.json({ ...settingsWire, hf_token: "" });
+    });
+    const credentialInvoker = vi.fn(async (): Promise<unknown> => ({ kind: "huggingFace", id: "default" }));
+    const client = createDesktopJinxClient({
+      baseUrl: "http://127.0.0.1:8123",
+      accessToken: "launch-secret",
+      fetcher,
+      credentialInvoker,
+    });
+
+    await expect(client.settings.update(settingsUpdate)).resolves.toMatchObject({ hfToken: "" });
+    const request = fetcher.mock.calls[0]?.[1];
+    expect(JSON.parse(String(request?.body))).not.toHaveProperty("hf_token");
+    expect(client.settings.capabilities.credentialStore).toBe("windows-credential-manager");
+  });
+
   it("fails closed before a desktop settings update can persist credentials", async () => {
     const fetcher = vi.fn(async () => Response.json({ ok: true }));
     const client = createDesktopJinxClient({ baseUrl: "http://127.0.0.1:8123", accessToken: "launch-secret", fetcher });

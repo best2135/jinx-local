@@ -472,6 +472,7 @@ class McpServerConfig(BaseModel):
     name: str
     url: str
     enabled: bool = True
+    credential_ref: str | None = None
 
 
 class GenerationInfo(BaseModel):
@@ -529,7 +530,9 @@ class SettingsUpdateRequest(BaseModel):
     name: str
     tagline: str = ""
     system_prompt: str
-    hf_token: str = ""
+    # Optional so the desktop loopback client can omit the secret entirely.
+    # Self-hosted requests keep the legacy empty-string behavior below.
+    hf_token: str | None = None
     chat_model: str = ""
     image_model: str = ""
     video_model: str = ""
@@ -3053,6 +3056,8 @@ async def update_settings(req: SettingsUpdateRequest, x_internal_secret: str | N
     system_prompt = req.system_prompt.strip()
     if not name:
         raise HTTPException(status_code=400, detail="name can't be empty")
+    if storage.desktop_mode() and req.hf_token not in {None, ""}:
+        raise HTTPException(status_code=400, detail="desktop credentials must be saved through the native credential store")
 
     tagline = req.tagline.strip() or settings_store.DEFAULT_TAGLINE
     image_model = req.image_model.strip()
@@ -3069,7 +3074,8 @@ async def update_settings(req: SettingsUpdateRequest, x_internal_secret: str | N
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     await settings_store.set_assistant_settings(name, system_prompt, tagline)
-    await settings_store.set_hf_token(req.hf_token.strip())
+    if not storage.desktop_mode():
+        await settings_store.set_hf_token((req.hf_token or "").strip())
     chat_model = req.chat_model.strip()
     if chat_model:
         await settings_store.set_chat_model(chat_model)

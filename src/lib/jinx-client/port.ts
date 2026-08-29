@@ -15,6 +15,9 @@ import type {
   JinxCharacterInput,
   JinxCharacterInfo,
   JinxCharacterNote,
+  JinxCredentialInput,
+  JinxCredentialMetadata,
+  JinxCredentialReference,
   JinxDeviceInfo,
   JinxImageJob,
   JinxImageLoraInfo,
@@ -71,6 +74,12 @@ export interface DiagnosticsPort {
 
 export interface SettingsPort {
   readonly capabilities: JinxSettingsCapabilities;
+  readonly credentials: {
+    readonly available: boolean;
+    listMetadata(): Promise<JinxCredentialMetadata[]>;
+    store(input: JinxCredentialInput): Promise<JinxCredentialReference>;
+    delete(reference: JinxCredentialReference): Promise<void>;
+  };
   get(): Promise<JinxSettings>;
   update(input: JinxSettingsUpdate): Promise<JinxSettings>;
 }

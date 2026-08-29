@@ -22,7 +22,7 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 
-from api import db, job_runner, job_states, models_download
+from api import db, job_runner, job_states, models_download, settings_store
 from api.config import COMFYUI_MODELS_DIR
 
 try:
@@ -385,7 +385,10 @@ def _token_for_entry(entry: Mapping[str, object]) -> str | None:
     provider = source["provider"] if isinstance(source, Mapping) else None
     if provider != "huggingface":
         raise ModelCatalogAuthorizationError("this gated source has no configured local credential adapter")
-    token = db.get_settings(["hf_token"]).get("hf_token", "").strip()
+    # Self-hosted keeps its legacy SQLite credential. Desktop FastAPI may only
+    # receive a per-process native injection; absent that injection, this is
+    # intentionally empty and the download remains blocked.
+    token = settings_store.get_download_hf_token()
     if not token:
         raise ModelCatalogAuthorizationError("add a Hugging Face token in Settings before downloading")
     return token

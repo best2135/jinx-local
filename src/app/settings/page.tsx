@@ -61,7 +61,16 @@ export default async function SettingsPage() {
     image_model: typeof remoteSettings?.image_model === "string" ? remoteSettings.image_model : fallbackSettings.image_model,
     video_model: typeof remoteSettings?.video_model === "string" ? remoteSettings.video_model : fallbackSettings.video_model,
     internet_enabled: remoteSettings?.internet_enabled === true,
-    mcp_servers: Array.isArray(remoteSettings?.mcp_servers) ? remoteSettings.mcp_servers : fallbackSettings.mcp_servers,
+    mcp_servers: Array.isArray(remoteSettings?.mcp_servers)
+      ? remoteSettings.mcp_servers.map((server) => ({
+          name: server.name,
+          url: server.url,
+          enabled: server.enabled,
+          ...(typeof server.credential_ref === "string" && server.credential_ref.trim()
+            ? { credentialRef: server.credential_ref.trim() }
+            : {}),
+        }))
+      : fallbackSettings.mcp_servers,
     tool_router_model:
       typeof remoteSettings?.tool_router_model === "string" && remoteSettings.tool_router_model
         ? remoteSettings.tool_router_model

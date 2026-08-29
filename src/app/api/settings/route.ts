@@ -46,11 +46,14 @@ export async function PUT(request: Request) {
         ? mcpServers
             .filter((server) => server && typeof server === "object")
             .map((server) => {
-              const candidate = server as { name?: unknown; url?: unknown; enabled?: unknown };
+              const candidate = server as { name?: unknown; url?: unknown; enabled?: unknown; credential_ref?: unknown };
               return {
                 name: typeof candidate.name === "string" ? candidate.name.trim() : "",
                 url: typeof candidate.url === "string" ? candidate.url.trim() : "",
                 enabled: candidate.enabled === true,
+                ...(typeof candidate.credential_ref === "string" && candidate.credential_ref.trim()
+                  ? { credential_ref: candidate.credential_ref.trim() }
+                  : {}),
               };
             })
         : [],

@@ -11,6 +11,7 @@ use std::{
 };
 
 mod components;
+pub(crate) mod credentials;
 mod runtime;
 mod manifest;
 mod manifest_download;
@@ -459,7 +460,10 @@ fn main() {
             update_stage,
             update_cancel,
             update_apply_on_restart,
-            update_rollback
+            update_rollback,
+            credentials::credential_store,
+            credentials::credential_delete,
+            credentials::credential_list_metadata
         ])
         .build(tauri::generate_context!())
         .expect("error while building Jinx desktop shell")

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import requests
 
-from api import db, image_models, job_runner, job_states, video_models
+from api import db, image_models, job_runner, job_states, settings_store, video_models
 from api.chat_capabilities import infer_chat_capabilities
 from api.config import COMFYUI_MODELS_DIR, LOCAL_LLM_URL
 from api.providers.ollama import OllamaProvider
@@ -298,7 +298,9 @@ def _run_image_video_download(job_id: str, kind: str, key: str) -> dict | None:
 
     hf_token = None
     if install.get("license") == "gated-hf":
-        hf_token = (db.get_settings(["hf_token"]).get("hf_token") or "").strip() or None
+        # Desktop credentials arrive only through the managed API process
+        # environment; self-hosted mode continues to read its local setting.
+        hf_token = settings_store.get_download_hf_token() or None
         if not hf_token:
             raise RuntimeError("add a Hugging Face token in Settings first, this model needs one")
 

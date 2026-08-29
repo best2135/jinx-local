@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The default Jinx desktop capability set.",
+  "description": "The default Jinx desktop capability set. Credential Manager access is limited to opaque store, delete, and metadata-list commands; no secret read command is exposed to the webview.",
   "windows": ["main"],
   "permissions": ["core:default", "dialog:default"]
 }
