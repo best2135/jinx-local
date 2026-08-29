@@ -198,8 +198,10 @@ fn onboarding_record_starter_model(
     manager: State<'_, OnboardingManager>,
     app: tauri::AppHandle,
     model_key: String,
+    first_chat_session_id: Option<String>,
+    complete: Option<bool>,
 ) -> Result<OnboardingState, String> {
-    manager.record_starter_model(&app, model_key)
+    manager.record_starter_model(&app, model_key, first_chat_session_id, complete)
 }
 
 #[tauri::command(rename_all = "camelCase")]

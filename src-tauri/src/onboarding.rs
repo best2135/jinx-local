@@ -11,6 +11,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,16 @@ const STAGES: [&str; 6] = [
     "starter",
     "workspace",
 ];
+const COMPLETION_VERSION: u64 = 1;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OnboardingCompletion {
+    pub(crate) version: u64,
+    pub(crate) session_id: String,
+    pub(crate) model_key: String,
+    pub(crate) completed_at_unix: u64,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -41,6 +52,14 @@ pub(crate) struct OnboardingState {
     pub(crate) starter_model_key: Option<String>,
     #[serde(default)]
     pub(crate) starter_download_job_id: Option<String>,
+    /// The API session created for the first-chat attempt.  This is an
+    /// opaque identifier only; message contents stay in the chat store.
+    #[serde(default)]
+    pub(crate) first_chat_session_id: Option<String>,
+    /// A sanitized receipt proving that the first local chat completed.
+    /// It deliberately contains no prompt, reply, or diagnostic text.
+    #[serde(default)]
+    pub(crate) completion: Option<OnboardingCompletion>,
 }
 
 impl Default for OnboardingState {
@@ -52,6 +71,8 @@ impl Default for OnboardingState {
             preflight_completed: false,
             starter_model_key: None,
             starter_download_job_id: None,
+            first_chat_session_id: None,
+            completion: None,
         }
     }
 }
@@ -145,6 +166,9 @@ impl OnboardingManager {
         let _guard = lock(&self.lock);
         let mut state = read_state(app).map_err(to_string)?;
         validate_stage(&stage)?;
+        if state.completion.is_some() && stage != "workspace" {
+            return Err("onboarding is already complete".to_owned());
+        }
         let target_index = stage_index(&stage).expect("stage was validated");
         // Reaching the Library screen is the point at which the user chooses
         // a location; only later stages require a validated selection.
@@ -181,6 +205,8 @@ impl OnboardingManager {
         if changed {
             state.starter_model_key = None;
             state.starter_download_job_id = None;
+            state.first_chat_session_id = None;
+            state.completion = None;
         }
         if stage_index(&state.stage).is_some_and(|index| index > stage_index("library").unwrap_or(2)) {
             state.stage = "library".to_owned();
@@ -207,6 +233,8 @@ impl OnboardingManager {
             if changed {
                 state.starter_model_key = None;
                 state.starter_download_job_id = None;
+                state.first_chat_session_id = None;
+                state.completion = None;
             }
             state.library_path.clone()
         } else {
@@ -224,17 +252,25 @@ impl OnboardingManager {
         &self,
         app: &AppHandle,
         key: String,
+        first_chat_session_id: Option<String>,
+        complete: Option<bool>,
     ) -> Result<OnboardingState, String> {
         let _guard = lock(&self.lock);
         let key = key.trim();
-        if key.is_empty()
-            || key.len() > 64
-            || !key.chars().all(|character| {
-                character.is_ascii_alphanumeric()
-                    || matches!(character, '.' | '_' | ':' | '-')
-            })
-        {
+        if !valid_model_key(key) {
             return Err("starter model reference is invalid".to_owned());
+        }
+        let complete = complete.unwrap_or(false);
+        let first_chat_session_id = first_chat_session_id
+            .map(|session_id| session_id.trim().to_owned())
+            .filter(|session_id| !session_id.is_empty());
+        if complete && first_chat_session_id.is_none() {
+            return Err("a first chat session is required before completing onboarding".to_owned());
+        }
+        if let Some(session_id) = first_chat_session_id.as_deref() {
+            if !valid_session_id(session_id) {
+                return Err("first chat session reference is invalid".to_owned());
+            }
         }
         let mut state = read_state(app).map_err(to_string)?;
         if stage_index(&state.stage).unwrap_or(usize::MAX) < stage_index("starter").unwrap_or(4) {
@@ -243,9 +279,49 @@ impl OnboardingManager {
         if state.library_path.is_none() || !state.preflight_completed {
             return Err("complete the Library and hardware preflight before choosing a starter model".to_owned());
         }
+        if let Some(existing) = state.completion.as_ref() {
+            if complete
+                && existing.model_key == key
+                && Some(existing.session_id.as_str()) == first_chat_session_id.as_deref()
+            {
+                return Ok(state);
+            }
+            if existing.model_key != key {
+                return Err("onboarding is already complete with another starter model".to_owned());
+            }
+            return Err("onboarding is already complete".to_owned());
+        }
+
+        if state.starter_model_key.as_deref() != Some(key) {
+            state.first_chat_session_id = None;
+            state.completion = None;
+        }
+
+        if let Some(session_id) = first_chat_session_id.as_deref() {
+            if let Some(existing_session_id) = state.first_chat_session_id.as_deref()
+                && complete
+                && existing_session_id != session_id
+            {
+                return Err("the first chat session changed; retry the first chat from the beginning".to_owned());
+            }
+            state.first_chat_session_id = Some(session_id.to_owned());
+        } else if complete {
+            return Err("a first chat session is required before completing onboarding".to_owned());
+        }
+
         state.starter_model_key = Some(key.to_owned());
         state.starter_download_job_id = None;
         state.stage = "workspace".to_owned();
+        if complete {
+            let session_id = first_chat_session_id
+                .expect("complete requires a first chat session");
+            state.completion = Some(OnboardingCompletion {
+                version: COMPLETION_VERSION,
+                session_id,
+                model_key: key.to_owned(),
+                completed_at_unix: current_unix_timestamp(),
+            });
+        }
         write_state(app, &state).map_err(to_string)?;
         Ok(state)
     }
@@ -265,13 +341,7 @@ impl OnboardingManager {
             return Err("starter download job reference is invalid".to_owned());
         }
         let model_key = model_key.trim();
-        if model_key.is_empty()
-            || model_key.len() > 64
-            || !model_key.chars().all(|character| {
-                character.is_ascii_alphanumeric()
-                    || matches!(character, '.' | '_' | ':' | '-')
-            })
-        {
+        if !valid_model_key(model_key) {
             return Err("starter model reference is invalid".to_owned());
         }
         let mut state = read_state(app).map_err(to_string)?;
@@ -280,6 +350,10 @@ impl OnboardingManager {
         }
         if state.library_path.is_none() || !state.preflight_completed {
             return Err("complete the Library and hardware preflight before starting a model download".to_owned());
+        }
+        if state.starter_model_key.as_deref() != Some(model_key) {
+            state.first_chat_session_id = None;
+            state.completion = None;
         }
         state.starter_model_key = Some(model_key.to_owned());
         state.starter_download_job_id = Some(job_id.to_owned());
@@ -341,6 +415,7 @@ fn read_state(app: &AppHandle) -> Result<OnboardingState, String> {
             return Err("onboarding state contains a non-absolute Library path".to_owned());
         }
     }
+    validate_state_receipt(&state)?;
     Ok(state)
 }
 
@@ -349,6 +424,7 @@ fn write_state(app: &AppHandle, state: &OnboardingState) -> Result<(), String> {
     if state.version != STATE_VERSION {
         return Err("onboarding state version is unsupported".to_owned());
     }
+    validate_state_receipt(state)?;
     let path = state_path(app)?;
     let parent = path
         .parent()
@@ -373,6 +449,47 @@ fn write_state(app: &AppHandle, state: &OnboardingState) -> Result<(), String> {
     }
     reject_path(&path, false)?;
     replace_file(&temporary, &path)
+}
+
+fn valid_model_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 64
+        && key.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | ':' | '-')
+        })
+}
+
+fn valid_session_id(session_id: &str) -> bool {
+    session_id.len() == 32 && session_id.chars().all(|character| character.is_ascii_hexdigit())
+}
+
+fn validate_state_receipt(state: &OnboardingState) -> Result<(), String> {
+    if let Some(session_id) = state.first_chat_session_id.as_deref()
+        && !valid_session_id(session_id)
+    {
+        return Err("onboarding state contains an invalid first chat session".to_owned());
+    }
+    let Some(completion) = state.completion.as_ref() else {
+        return Ok(());
+    };
+    if completion.version != COMPLETION_VERSION
+        || !valid_session_id(&completion.session_id)
+        || !valid_model_key(&completion.model_key)
+        || completion.completed_at_unix == 0
+        || state.stage != "workspace"
+        || state.starter_model_key.as_deref() != Some(completion.model_key.as_str())
+        || state.first_chat_session_id.as_deref() != Some(completion.session_id.as_str())
+    {
+        return Err("onboarding state contains an invalid completion receipt".to_owned());
+    }
+    Ok(())
+}
+
+fn current_unix_timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
 }
 
 fn state_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -759,5 +876,53 @@ mod tests {
     fn byte_format_is_human_readable() {
         assert_eq!(format_bytes(512), "512 B available");
         assert!(format_bytes(1024 * 1024 * 1024).contains("GB available"));
+    }
+
+    #[test]
+    fn first_chat_receipt_accepts_only_opaque_identifiers() {
+        assert!(valid_model_key("qwen3:8b"));
+        assert!(valid_session_id("0123456789abcdef0123456789abcdef"));
+        assert!(!valid_session_id("first-chat"));
+        assert!(!valid_model_key("model with spaces"));
+    }
+
+    #[test]
+    fn completion_receipt_contains_no_prompt_or_reply_content() {
+        let state = OnboardingState {
+            version: STATE_VERSION,
+            stage: "workspace".to_owned(),
+            library_path: Some("C:\\Jinx Library".to_owned()),
+            preflight_completed: true,
+            starter_model_key: Some("qwen3:8b".to_owned()),
+            starter_download_job_id: None,
+            first_chat_session_id: Some("0123456789abcdef0123456789abcdef".to_owned()),
+            completion: Some(OnboardingCompletion {
+                version: COMPLETION_VERSION,
+                session_id: "0123456789abcdef0123456789abcdef".to_owned(),
+                model_key: "qwen3:8b".to_owned(),
+                completed_at_unix: 1,
+            }),
+        };
+        let encoded = serde_json::to_string(&state).expect("state serializes");
+        assert!(encoded.contains("firstChatSessionId"));
+        assert!(encoded.contains("completedAtUnix"));
+        assert!(!encoded.contains("prompt"));
+        assert!(!encoded.contains("reply"));
+        assert!(!encoded.contains("message"));
+    }
+
+    #[test]
+    fn legacy_state_deserializes_without_completion_fields() {
+        let state: OnboardingState = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "stage": "starter",
+            "libraryPath": "C:\\Jinx Library",
+            "preflightCompleted": true,
+            "starterModelKey": "qwen3:8b",
+            "starterDownloadJobId": null
+        }))
+        .expect("legacy state remains readable");
+        assert!(state.first_chat_session_id.is_none());
+        assert!(state.completion.is_none());
     }
 }

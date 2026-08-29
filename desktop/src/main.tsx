@@ -97,6 +97,15 @@ interface OnboardingState {
   preflightCompleted: boolean;
   starterModelKey: string | null;
   starterDownloadJobId: string | null;
+  firstChatSessionId: string | null;
+  completion: OnboardingCompletion | null;
+}
+
+interface OnboardingCompletion {
+  version: number;
+  sessionId: string;
+  modelKey: string;
+  completedAtUnix: number;
 }
 
 interface LibraryValidation {
@@ -223,6 +232,8 @@ const DEFAULT_ONBOARDING: OnboardingState = {
   preflightCompleted: false,
   starterModelKey: null,
   starterDownloadJobId: null,
+  firstChatSessionId: null,
+  completion: null,
 };
 
 const STAGE_ORDER: Stage[] = ["welcome", "preflight", "library", "runtime", "starter", "workspace"];
@@ -232,7 +243,7 @@ const STAGE_LABELS: Record<Stage, string> = {
   library: "Choose Library",
   runtime: "Prepare runtime",
   starter: "Choose a first model",
-  workspace: "Open workspace",
+  workspace: "First local chat",
 };
 
 const SHELL_LABELS: Record<ShellState, string> = {
@@ -410,6 +421,9 @@ function App() {
   const [selectedStarterKey, setSelectedStarterKey] = useState<string | null>(null);
   const [modelDownload, setModelDownload] = useState<CatalogDownloadState | null>(null);
   const [backendActivity, setBackendActivity] = useState<DownloadsActivity>({ activeJobs: 0, activeTransfers: 0 });
+  const [firstChatPrompt, setFirstChatPrompt] = useState("What can you help me create locally?");
+  const [firstChatReply, setFirstChatReply] = useState("");
+  const [firstChatStatus, setFirstChatStatus] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -1000,9 +1014,93 @@ function App() {
       const next = await invoke<OnboardingState>("onboarding_record_starter_model", { modelKey: entry.key });
       setOnboarding(next);
       setView("workspace");
-      setNotice("A verified starter model is ready for the first local chat.");
+      setNotice("A verified starter model is ready. Send one local message to finish setup.");
     });
   }, [catalog, handshake, perform, preflight, selectedStarterKey]);
+
+  const completeFirstChat = useCallback(async () => {
+    const client = desktopClient;
+    const modelKey = onboarding.starterModelKey;
+    const prompt = firstChatPrompt.trim();
+    if (!client || !desktopHandshake || !modelKey) {
+      setError("The authenticated local chat is not ready yet. Retry the runtime, then try again.");
+      return;
+    }
+    if (desktopHandshake.capabilities.chat.status !== "supported") {
+      setError("A supported local chat capability is required before setup can finish.");
+      return;
+    }
+    if (!prompt) {
+      setError("Enter a short message to start your first local chat.");
+      return;
+    }
+
+    await perform("onboarding:first-chat", async () => {
+      setFirstChatReply("");
+      setFirstChatStatus("Starting your local conversation…");
+      let sessionId = onboarding.firstChatSessionId;
+
+      if (sessionId) {
+        const existing = await client.chat.getSession(sessionId);
+        const assistantMessage = existing.messages.find((message) =>
+          /^(assistant|chatbot)$/i.test(message.role) && message.message.trim().length > 0,
+        );
+        if (assistantMessage) {
+          const completed = await invoke<OnboardingState>("onboarding_record_starter_model", {
+            modelKey,
+            firstChatSessionId: sessionId,
+            complete: true,
+          });
+          setOnboarding(completed);
+          setNotice("Your first local chat was saved. Jinx is ready to use.");
+          return;
+        }
+
+        // A failed stream can leave its user turn in the durable chat store.
+        // Start a fresh session instead of duplicating that turn on retry.
+        if (existing.messages.some((message) => /^(user|human)$/i.test(message.role))) {
+          sessionId = null;
+        }
+      }
+
+      if (!sessionId) {
+        const created = await client.chat.createSession({
+          model: modelKey,
+          workflow: "general",
+          internetEnabled: false,
+        });
+        if (!created.session_id) throw new Error("The local chat session could not be created.");
+        sessionId = created.session_id;
+        const prepared = await invoke<OnboardingState>("onboarding_record_starter_model", {
+          modelKey,
+          firstChatSessionId: sessionId,
+          complete: false,
+        });
+        setOnboarding(prepared);
+      }
+
+      const reply = await client.chat.streamMessage(
+        { sessionId, message: prompt },
+        {
+          onStatus: (status) => setFirstChatStatus(status),
+          onToken: (token) => setFirstChatReply((current) => current + token),
+        },
+      );
+      if (typeof reply.reply !== "string" || !reply.reply.trim()) {
+        throw new Error("The local model returned no answer. Retry the first chat.");
+      }
+
+      const completed = await invoke<OnboardingState>("onboarding_record_starter_model", {
+        modelKey,
+        firstChatSessionId: sessionId,
+        complete: true,
+      });
+      setOnboarding(completed);
+      setFirstChatReply(reply.reply);
+      setNotice("Your first local chat was saved. Jinx is ready to use.");
+    });
+    setFirstChatStatus(null);
+  }, [desktopHandshake, desktopClient, firstChatPrompt, onboarding.firstChatSessionId, onboarding.starterModelKey, perform]);
 
   useEffect(() => {
     if (view !== "starter") return;
@@ -1169,7 +1267,6 @@ function App() {
   const renderStarter = () => {
     const catalogPending = (catalogLoading || catalogRefreshing) && !catalog;
     const catalogVerified = catalog?.status === "verified";
-    const canContinueWithoutModel = chatAvailable && preflight?.overall === "ready" && onboarding.preflightCompleted && Boolean(onboarding.libraryPath);
     return (
       <>
         <p className="eyebrow">Step 4 of 4 · model readiness</p>
@@ -1206,21 +1303,33 @@ function App() {
           </article>;
         })}</div> : null}
         {catalogVerified && starterEntries.length === 0 ? <Callout tone="neutral" title="No chat model is available in this catalog" detail="The verified catalog contains no chat entry authorized for onboarding. Image/video entries are intentionally not substituted for a first chat." /> : null}
-        <div className="action-row split-actions"><button className="quiet-button" type="button" onClick={() => setView("diagnostics")}>Open diagnostics</button><div className="button-cluster">{verifiedStarterReady ? <button className="primary-button" type="button" disabled={isBusy} onClick={() => void recordStarterModel()}>Open ready workspace <ArrowRight size={17} /></button> : canContinueWithoutModel ? <button className="secondary-button" type="button" disabled={isBusy} onClick={() => void moveTo("workspace")}>Continue without a starter model <ArrowRight size={17} /></button> : <button className="primary-button" type="button" disabled>Chat capability required <ArrowRight size={17} /></button>}</div></div>
+        <div className="action-row split-actions"><button className="quiet-button" type="button" onClick={() => setView("diagnostics")}>Open diagnostics</button><div className="button-cluster">{verifiedStarterReady ? <button className="primary-button" type="button" disabled={isBusy} onClick={() => void recordStarterModel()}>Start first local chat <ArrowRight size={17} /></button> : <span className="field-help">{chatAvailable ? "Install a verified starter model to continue." : "A supported chat capability is required before setup can continue."}</span>}</div></div>
       </>
     );
   };
 
-  const renderWorkspace = () => (
-    <>
-      <p className="eyebrow">Local workspace · authenticated handoff</p>
-      <h1>Your local workspace is ready.</h1>
-      <p className="lede">The desktop shell has authenticated the managed runtime. Start with a first chat when a compatible chat model is installed from Model Library.</p>
-      <div className="workspace-handoff"><div className="handoff-icon"><Check size={22} /></div><div><strong>Runtime connection verified</strong><p>{shellState === "ready" ? "Loopback API is ready and the desktop token remains in memory only." : "The runtime handoff is available, with the current capability limits shown below."}</p></div></div>
-      <div className="capability-grid">{CAPABILITY_NAMES.map((name) => { const capability = handshake?.capabilities[name]; return <div className="capability-row" key={name}><span className={`status-mark ${capability?.status ?? "pending"}`}>{statusIcon(capability?.status ?? "pending")}</span><span><strong>{name[0].toUpperCase() + name.slice(1)}</strong><small>{capability?.reason ?? (capability?.status === "supported" ? "Available locally" : "Waiting for a verified component")}</small></span></div>; })}</div>
-      <div className="chat-handoff"><p className="eyebrow">First chat</p><p>{chatAvailable ? "A chat-capable component is available. Model Library will handle the next explicit download and license acceptance." : "Install a verified chat model from Model Library to begin."}</p><button className="secondary-button" type="button" onClick={() => setView("diagnostics")}>View runtime details</button></div>
-    </>
-  );
+  const renderWorkspace = () => {
+    const firstChatBusy = busyAction === "onboarding:first-chat";
+    const firstChatReady = Boolean(desktopClient && desktopHandshake && chatAvailable && onboarding.starterModelKey);
+    return (
+      <>
+        <p className="eyebrow">Final step · first local chat</p>
+        <h1>Send your first local message.</h1>
+        <p className="lede">Your first conversation is the last setup check. Jinx will save the conversation in the local chat store and record only a sanitized completion receipt—never the prompt or reply—in onboarding state.</p>
+        <div className="workspace-handoff"><div className="handoff-icon"><Check size={22} /></div><div><strong>{onboarding.firstChatSessionId ? "First chat can resume safely" : "Runtime connection verified"}</strong><p>{shellState === "ready" ? "The authenticated loopback runtime is ready. Nothing leaves this PC unless you explicitly enable a network tool later." : "The runtime handoff is available, but the local chat capability still needs attention."}</p></div></div>
+        <div className="capability-grid">{CAPABILITY_NAMES.map((name) => { const capability = handshake?.capabilities[name]; return <div className="capability-row" key={name}><span className={`status-mark ${capability?.status ?? "pending"}`}>{statusIcon(capability?.status ?? "pending")}</span><span><strong>{name[0].toUpperCase() + name.slice(1)}</strong><small>{capability?.reason ?? (capability?.status === "supported" ? "Available locally" : "Waiting for a verified component")}</small></span></div>; })}</div>
+        <div className="folder-form">
+          <label htmlFor="first-chat-prompt">First message</label>
+          <div className="input-row"><input id="first-chat-prompt" value={firstChatPrompt} onChange={(event) => setFirstChatPrompt(event.target.value.slice(0, 500))} disabled={firstChatBusy} autoComplete="off" /></div>
+          <p className="field-help">This message creates a normal durable conversation. If the app restarts, Jinx can detect a completed response and finish setup without sending it twice.</p>
+        </div>
+        {firstChatStatus ? <div className="empty-check" role="status" aria-live="polite"><LoaderCircle className="spin" size={19} /><span>{firstChatStatus}</span></div> : null}
+        {firstChatReply ? <Callout tone="success" title="Local response received" detail={firstChatReply} /> : null}
+        {!firstChatReady ? <Callout tone="warning" title="Local chat is not ready" detail="Retry the managed runtime or open Diagnostics. Setup remains unfinished until a verified local response is saved." /> : null}
+        <div className="action-row split-actions"><button className="quiet-button" type="button" onClick={() => setView("diagnostics")}>Open diagnostics</button><button className="primary-button" type="button" disabled={isBusy || !firstChatReady} onClick={() => void completeFirstChat()}>{firstChatBusy ? "Waiting for local response…" : onboarding.firstChatSessionId ? "Resume first chat" : "Start first local chat"} <ArrowRight size={17} /></button></div>
+      </>
+    );
+  };
 
   const renderDiagnostics = () => (
     <>
@@ -1249,7 +1358,7 @@ function App() {
     diagnostics: renderDiagnostics(),
   };
 
-  if (view === "workspace" && desktopClient && desktopHandshake) {
+  if (view === "workspace" && onboarding.completion && desktopClient && desktopHandshake) {
     return (
       <DesktopWorkspaceHost
         client={desktopClient}
