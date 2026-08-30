@@ -255,7 +255,8 @@ jobs:
           }
           "JINX_DESKTOP_BOOTSTRAP_PREFLIGHT=$bootstrap" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Build the release candidate NSIS installer
+      - name: Build the release candidate with Tauri-managed Authenticode signing
+        shell: pwsh
         env:
           JINX_DESKTOP_TRUST_MODE: production
           JINX_UPDATE_PUBLIC_KEY: ${{ secrets.JINX_UPDATE_PUBLIC_KEY }}
@@ -264,7 +265,35 @@ jobs:
           JINX_RUNTIME_MANIFEST_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_KEY_ID }}
           JINX_MODEL_CATALOG_PUBLIC_KEY: ${{ secrets.JINX_MODEL_CATALOG_PUBLIC_KEY }}
           JINX_MODEL_CATALOG_KEY_ID: ${{ secrets.JINX_MODEL_CATALOG_KEY_ID }}
-        run: npm run desktop:build
+          WINDOWS_CODESIGN_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CODESIGN_CERTIFICATE_BASE64 }}
+          WINDOWS_CODESIGN_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_CERTIFICATE_PASSWORD }}
+          JINX_CODESIGN_TIMESTAMP_URL: https://timestamp.digicert.com
+        run: |
+          $signScript = (Resolve-Path (Join-Path $env:GITHUB_WORKSPACE "scripts/desktop_sign.ps1")).Path
+          $signConfigPath = Join-Path $env:RUNNER_TEMP "jinx-tauri-signing.json"
+          $signConfig = [ordered]@{
+            bundle = [ordered]@{
+              windows = [ordered]@{
+                signCommand = [ordered]@{
+                  cmd = "pwsh"
+                  args = @(
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    $signScript,
+                    "%1"
+                  )
+                }
+              }
+            }
+          }
+          $json = $signConfig | ConvertTo-Json -Depth 8
+          [IO.File]::WriteAllText($signConfigPath, $json, [Text.UTF8Encoding]::new($false))
+          "JINX_TAURI_SIGN_CONFIG=$signConfigPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          npm run desktop:build -- --config $signConfigPath
 
       - name: Verify installer exists before signing
         shell: pwsh
@@ -281,19 +310,19 @@ jobs:
           "JINX_INSTALLER_PATH=$($installer.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "JINX_BUNDLE_PATH=$bundle" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Sign the installer and packaged application executables
+      - name: Sign the restored standalone application executable
         shell: pwsh
         env:
           WINDOWS_CODESIGN_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CODESIGN_CERTIFICATE_BASE64 }}
           WINDOWS_CODESIGN_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_CERTIFICATE_PASSWORD }}
+          JINX_CODESIGN_TIMESTAMP_URL: https://timestamp.digicert.com
         run: |
           $binaryRoot = Join-Path $env:GITHUB_WORKSPACE "src-tauri\target\release"
           $application = Join-Path $binaryRoot "jinx-desktop.exe"
           & "$env:GITHUB_WORKSPACE\scripts\desktop_smoke.ps1" `
             -Mode sign `
-            -InstallerPath $env:JINX_INSTALLER_PATH `
             -ApplicationPath $application `
-            -PackageRoot $binaryRoot
+            -RequireTimestamp
 
       - name: Verify signed installer metadata and forbidden payload policy
         shell: pwsh
@@ -307,7 +336,20 @@ jobs:
             -ExpectedVersion $env:JINX_DESKTOP_VERSION `
             -TauriConfigPath "$env:GITHUB_WORKSPACE\src-tauri\tauri.conf.json" `
             -PackageRoot $env:JINX_BUNDLE_PATH `
-            -RequireAuthenticodeSignature
+            -RequireAuthenticodeSignature `
+            -RequireTimestamp
+
+      - name: Verify signed NSIS install payload
+        shell: pwsh
+        run: |
+          $installRoot = Join-Path $env:RUNNER_TEMP "jinx-signed-install"
+          & "$env:GITHUB_WORKSPACE\scripts\desktop_smoke.ps1" `
+            -Mode install `
+            -InstallerPath $env:JINX_INSTALLER_PATH `
+            -InstallRoot $installRoot `
+            -ExpectedApplicationName "jinx-desktop.exe" `
+            -RequireAuthenticodeSignature `
+            -RequireTimestamp
 
       - name: Generate and verify the production compliance bundle
         shell: pwsh
@@ -424,7 +466,7 @@ jobs:
             -RequireProcessSmoke
 
       - name: Upload signed candidate and compliance bundle
-        if: always()
+        if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: jinx-desktop-signed-candidate-${{ github.run_id }}
@@ -439,7 +481,7 @@ jobs:
             ${{ runner.temp }}/jinx-compliance-release
 
       - name: Upload staged runtime evidence separately from the installer
-        if: always()
+        if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: jinx-desktop-runtime-staging-${{ github.run_id }}

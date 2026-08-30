@@ -19,6 +19,7 @@ from scripts.desktop_release import (
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP_RELEASE_SCRIPT = ROOT / "scripts" / "desktop_release.py"
 SMOKE_SCRIPT = ROOT / "scripts" / "desktop_smoke.ps1"
+SIGN_SCRIPT = ROOT / "scripts" / "desktop_sign.ps1"
 RUNTIME_ENVELOPE = ROOT / "runtime-manifests" / "development" / "envelope.json"
 RUNTIME_PUBLIC_KEY = ROOT / "runtime-manifests" / "development" / "public-key.pub"
 CATALOG_ENVELOPE = ROOT / "model-catalog" / "development" / "envelope.json"
@@ -224,6 +225,41 @@ class DesktopReleaseHelperTests(unittest.TestCase):
             "[redacted]",
         ):
             self.assertIn(required, source)
+
+    def test_release_signing_uses_tauri_hook_and_verifies_clean_install(self):
+        release = (ROOT / ".github" / "workflows" / "desktop-release.yml").read_text(encoding="utf-8")
+        sign_script = SIGN_SCRIPT.read_text(encoding="utf-8")
+        smoke = SMOKE_SCRIPT.read_text(encoding="utf-8")
+
+        self.assertIn("scripts/desktop_sign.ps1", release)
+        self.assertIn("signCommand =", release)
+        self.assertIn("--config $signConfigPath", release)
+        self.assertIn("-Mode install", release)
+        self.assertIn("-RequireTimestamp", release)
+        self.assertIn("TimeStamperCertificate", sign_script)
+        self.assertIn("/tr", sign_script)
+        self.assertIn("/td", sign_script)
+        self.assertIn('"install"', smoke)
+        self.assertIn("Start-Process -FilePath $installer.FullName", smoke)
+
+        build_index = release.index("--config $signConfigPath")
+        standalone_sign_index = release.index("-Mode sign", build_index)
+        install_verify_index = release.index("-Mode install", standalone_sign_index)
+        upload_index = release.index("name: jinx-desktop-signed-candidate-")
+        self.assertLess(build_index, standalone_sign_index)
+        self.assertLess(standalone_sign_index, install_verify_index)
+        self.assertLess(install_verify_index, upload_index)
+
+    def test_signed_release_uploads_only_after_all_verification(self):
+        release = (ROOT / ".github" / "workflows" / "desktop-release.yml").read_text(encoding="utf-8")
+        signed_upload = release.index("name: jinx-desktop-signed-candidate-")
+        runtime_upload = release.index("name: jinx-desktop-runtime-staging-")
+        signed_block = release[signed_upload - 180 : signed_upload + 700]
+        runtime_block = release[runtime_upload - 180 : runtime_upload + 500]
+        self.assertIn("if: success()", signed_block)
+        self.assertIn("if: success()", runtime_block)
+        self.assertNotIn("if: always()", signed_block)
+        self.assertNotIn("if: always()", runtime_block)
 
     def test_workflows_are_sha_pinned_and_release_is_manual_protected(self):
         verification = (ROOT / ".github" / "workflows" / "desktop-verification.yml").read_text(encoding="utf-8")

@@ -1,11 +1,13 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("metadata", "package", "handshake", "process", "redaction", "sign", "all")]
+    [ValidateSet("metadata", "package", "handshake", "process", "redaction", "sign", "install", "all")]
     [string]$Mode = "metadata",
     [string]$InstallerPath,
     [string]$ApplicationPath,
     [string]$ExpectedVersion = "0.1.0",
     [string]$PackageRoot,
+    [string]$InstallRoot,
+    [string]$ExpectedApplicationName = "jinx-desktop.exe",
     [string]$TauriConfigPath,
     [string]$Endpoint,
     [string]$ProcessExecutable,
@@ -13,6 +15,7 @@ param(
     [string]$ExpectedApiVersion,
     [string]$ExpectedRuntimeManifestVersion,
     [switch]$RequireAuthenticodeSignature,
+    [switch]$RequireTimestamp,
     [switch]$RequireProcessSmoke
 )
 
@@ -95,6 +98,21 @@ function Assert-TauriBundleConfig {
     Write-Safe "Tauri bundle metadata verified: current-user NSIS with Evergreen WebView2"
 }
 
+function Assert-AuthenticodeSignature {
+    param(
+        [System.IO.FileInfo]$File,
+        [switch]$RequireTimestamp
+    )
+    $signature = Get-AuthenticodeSignature -FilePath $File.FullName
+    if ($signature.Status -ne "Valid") {
+        throw "Authenticode signature is not valid for $($File.Name) (status: $($signature.Status))"
+    }
+    if ($RequireTimestamp -and $null -eq $signature.TimeStamperCertificate) {
+        throw "Authenticode signature has no trusted timestamp: $($File.Name)"
+    }
+    $signature
+}
+
 function Assert-InstallerMetadata {
     if ([string]::IsNullOrWhiteSpace($InstallerPath)) {
         throw "installer metadata check requires -InstallerPath"
@@ -115,9 +133,8 @@ function Assert-InstallerMetadata {
     if ($item.Length -le 0) {
         throw "installer is empty: $InstallerPath"
     }
-    $signature = Get-AuthenticodeSignature -FilePath $item.FullName
-    if ($RequireAuthenticodeSignature -and $signature.Status -ne "Valid") {
-        throw "Authenticode signature is not valid (status: $($signature.Status))"
+    if ($RequireAuthenticodeSignature) {
+        $null = Assert-AuthenticodeSignature -File $item -RequireTimestamp:$RequireTimestamp
     }
     if (-not [string]::IsNullOrWhiteSpace($ApplicationPath)) {
         $application = Get-Item -LiteralPath $ApplicationPath -ErrorAction Stop
@@ -125,10 +142,7 @@ function Assert-InstallerMetadata {
             throw "packaged application must be a regular .exe file: $ApplicationPath"
         }
         if ($RequireAuthenticodeSignature) {
-            $applicationSignature = Get-AuthenticodeSignature -FilePath $application.FullName
-            if ($applicationSignature.Status -ne "Valid") {
-                throw "packaged application Authenticode signature is not valid (status: $($applicationSignature.Status))"
-            }
+            $null = Assert-AuthenticodeSignature -File $application -RequireTimestamp:$RequireTimestamp
         }
     }
     Write-Safe ("installer metadata verified: {0} ({1} bytes)" -f $item.Name, $item.Length)
@@ -339,12 +353,108 @@ function Assert-SecretRedaction {
     Write-Safe "secret redaction check passed"
 }
 
+function Assert-InstalledApplication {
+    if ([string]::IsNullOrWhiteSpace($InstallerPath)) {
+        throw "install check requires -InstallerPath"
+    }
+    if ([string]::IsNullOrWhiteSpace($InstallRoot)) {
+        throw "install check requires -InstallRoot"
+    }
+    if ([string]::IsNullOrWhiteSpace($ExpectedApplicationName) -or $ExpectedApplicationName -notmatch "^[A-Za-z0-9_.-]+\.exe$") {
+        throw "install check requires a simple executable name in -ExpectedApplicationName"
+    }
+    $installer = Get-Item -LiteralPath $InstallerPath -ErrorAction Stop
+    if ($installer.PSIsContainer -or $installer.Extension -ine ".exe") {
+        throw "installer must be a regular .exe file: $InstallerPath"
+    }
+    if (($installer.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "installer must not be a reparse-point link: $InstallerPath"
+    }
+    $rootPath = [IO.Path]::GetFullPath($InstallRoot)
+    if ([IO.Path]::GetPathRoot($rootPath) -eq $rootPath) {
+        throw "install check refuses a filesystem root: $InstallRoot"
+    }
+    if (Test-Path -LiteralPath $rootPath) {
+        throw "install check requires a new empty install root: $InstallRoot"
+    }
+    $createdRoot = $false
+    try {
+        $arguments = @("/S", "/D=$rootPath")
+        $process = Start-Process -FilePath $installer.FullName -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+        if ($process.ExitCode -ne 0) {
+            throw "silent installer exited with code $($process.ExitCode)"
+        }
+        $createdRoot = Test-Path -LiteralPath $rootPath -PathType Container
+        if (-not $createdRoot) {
+            throw "silent installer did not create the requested install root"
+        }
+        $installedApplication = Get-Item -LiteralPath (Join-Path $rootPath $ExpectedApplicationName) -ErrorAction Stop
+        if ($installedApplication.PSIsContainer -or $installedApplication.Extension -ine ".exe") {
+            throw "installed application is not a regular executable: $($installedApplication.FullName)"
+        }
+        if (($installedApplication.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "installed application must not be a reparse-point link: $($installedApplication.FullName)"
+        }
+        $null = Assert-AuthenticodeSignature -File $installedApplication -RequireTimestamp:$RequireTimestamp
+        Write-Safe ("clean install verified: {0} ({1})" -f $installedApplication.Name, $installedApplication.FullName)
+    } finally {
+        if ($createdRoot) {
+            $uninstaller = Join-Path $rootPath "uninstall.exe"
+            if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
+                try {
+                    $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @("/S") -Wait -PassThru -WindowStyle Hidden
+                    if ($uninstall.ExitCode -ne 0) {
+                        throw "silent uninstall exited with code $($uninstall.ExitCode)"
+                    }
+                } catch {
+                    Write-Safe ("clean install teardown warning: {0}" -f $_.Exception.Message)
+                }
+            }
+            Remove-Item -LiteralPath $rootPath -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Find-SignTool {
     $command = Get-Command "signtool.exe" -ErrorAction SilentlyContinue
-    if ($null -eq $command) {
-        throw "signtool.exe is unavailable; a Windows SDK signing tool is required for release evidence"
+    if ($null -ne $command) {
+        return $command.Source
     }
-    $command.Source
+
+    $kitRoots = @()
+    try {
+        $registry = Get-ItemProperty `
+            -Path "HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots" `
+            -Name "KitsRoot10" `
+            -ErrorAction Stop
+        if (-not [string]::IsNullOrWhiteSpace([string]$registry.KitsRoot10)) {
+            $kitRoots += [string]$registry.KitsRoot10
+        }
+    } catch {
+        # Fall back to the standard Windows SDK installation location.
+    }
+    $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    if (-not [string]::IsNullOrWhiteSpace($programFilesX86)) {
+        $kitRoots += (Join-Path $programFilesX86 "Windows Kits\10")
+    }
+    foreach ($kitRoot in @($kitRoots | Sort-Object -Unique)) {
+        $binRoot = Join-Path $kitRoot "bin"
+        if (-not (Test-Path -LiteralPath $binRoot -PathType Container)) {
+            continue
+        }
+        $versionedBins = @(Get-ChildItem -LiteralPath $binRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+        foreach ($versionedBin in $versionedBins) {
+            $candidate = Join-Path $versionedBin.FullName "x64\signtool.exe"
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                return $candidate
+            }
+        }
+        $candidate = Join-Path $binRoot "x64\signtool.exe"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return $candidate
+        }
+    }
+    throw "signtool.exe is unavailable; a Windows SDK signing tool is required for release evidence"
 }
 
 function Sign-Executables {
@@ -381,17 +491,20 @@ function Sign-Executables {
         } catch {
             throw "code-signing certificate secret is not valid base64"
         }
+        $timestampUrl = [Environment]::GetEnvironmentVariable("JINX_CODESIGN_TIMESTAMP_URL")
+        if ([string]::IsNullOrWhiteSpace($timestampUrl)) {
+            $timestampUrl = "https://timestamp.digicert.com"
+        }
         foreach ($path in $paths) {
-            $output = & $signtool sign /fd SHA256 /f $pfxPath /p $password /tr "https://timestamp.digicert.com" /td SHA256 $path 2>&1 | Out-String
+            $output = & $signtool sign /fd SHA256 /f $pfxPath /p $password /tr $timestampUrl /td SHA256 /d "Jinx" $path 2>&1 | Out-String
             if ($LASTEXITCODE -ne 0) {
                 throw (Protect-Text ("signtool failed for {0}: {1}" -f [IO.Path]::GetFileName($path), $output.Trim()))
             }
-            $signature = Get-AuthenticodeSignature -FilePath $path
-            if ($signature.Status -ne "Valid") {
-                throw "Authenticode verification failed after signing: $([IO.Path]::GetFileName($path))"
-            }
+            $signedFile = Get-Item -LiteralPath $path -ErrorAction Stop
+            $null = Assert-AuthenticodeSignature -File $signedFile -RequireTimestamp:$RequireTimestamp
         }
-        Write-Safe ("Authenticode signatures verified for {0} executable(s)" -f $paths.Count)
+        $timestampNote = if ($RequireTimestamp) { " and trusted timestamps" } else { "" }
+        Write-Safe ("Authenticode signatures verified for {0} executable(s){1}" -f $paths.Count, $timestampNote)
     } finally {
         Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
     }
@@ -409,6 +522,7 @@ try {
         "process" { Assert-ProcessLifecycle }
         "redaction" { Assert-SecretRedaction }
         "sign" { Sign-Executables }
+        "install" { Assert-InstalledApplication }
         "all" {
             Assert-TauriBundleConfig
             Assert-InstallerMetadata
