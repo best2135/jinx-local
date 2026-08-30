@@ -85,11 +85,18 @@ class LibraryStorageTests(unittest.TestCase):
         with self.assertRaisesRegex(storage.StorageError, "current storage root"):
             storage.move_library(str(selected / "nested"))
 
-    def test_path_validation_rejects_traversal_and_symlink_roots(self):
+    def test_path_validation_rejects_traversal(self):
         self.assertFalse(storage.validate_library_path("relative/library").valid)
         self.assertFalse(storage.validate_library_path(str(self.root / ".." / "escape")).valid)
+
+    def test_path_validation_rejects_symlink_roots(self):
         link = self.root / "link"
-        link.symlink_to(self.root, target_is_directory=True)
+        try:
+            link.symlink_to(self.root, target_is_directory=True)
+        except OSError as exc:
+            if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                self.skipTest("directory symlinks require Windows Developer Mode or elevation")
+            raise
         result = storage.validate_library_path(str(link))
         self.assertFalse(result.valid)
         self.assertEqual(result.status, "invalid")

@@ -15,7 +15,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 
 #[cfg(windows)]
 use super::manifest::current_compatibility_target;
@@ -31,6 +31,18 @@ const STAGES: [&str; 6] = [
     "workspace",
 ];
 const COMPLETION_VERSION: u64 = 1;
+
+pub(crate) trait OnboardingApp {
+    fn app_data_dir(&self) -> Result<PathBuf, String>;
+}
+
+impl<R: Runtime> OnboardingApp for AppHandle<R> {
+    fn app_data_dir(&self) -> Result<PathBuf, String> {
+        self.path()
+            .app_data_dir()
+            .map_err(|error| format!("could not locate Jinx application data: {error}"))
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -123,7 +135,7 @@ pub(crate) struct OnboardingManager {
 }
 
 impl OnboardingManager {
-    pub(crate) fn state(&self, app: &AppHandle) -> Result<OnboardingState, String> {
+    pub(crate) fn state(&self, app: &impl OnboardingApp) -> Result<OnboardingState, String> {
         let _guard = lock(&self.lock);
         read_state(app).map_err(to_string)
     }
@@ -135,7 +147,7 @@ impl OnboardingManager {
     /// backend instead of silently moving generated media to another location.
     pub(crate) fn canonical_library_path(
         &self,
-        app: &AppHandle,
+        app: &impl OnboardingApp,
     ) -> Result<PathBuf, String> {
         let _guard = lock(&self.lock);
         let state = read_state(app).map_err(to_string)?;
@@ -160,7 +172,7 @@ impl OnboardingManager {
 
     pub(crate) fn set_stage(
         &self,
-        app: &AppHandle,
+        app: &impl OnboardingApp,
         stage: String,
     ) -> Result<OnboardingState, String> {
         let _guard = lock(&self.lock);
@@ -190,7 +202,7 @@ impl OnboardingManager {
 
     pub(crate) fn set_library(
         &self,
-        app: &AppHandle,
+        app: &impl OnboardingApp,
         path: String,
     ) -> Result<(OnboardingState, LibraryValidation), String> {
         let _guard = lock(&self.lock);
@@ -217,7 +229,7 @@ impl OnboardingManager {
 
     pub(crate) fn preflight(
         &self,
-        app: &AppHandle,
+        app: &impl OnboardingApp,
         requested_library: Option<String>,
     ) -> Result<PreflightReport, String> {
         let _guard = lock(&self.lock);
@@ -225,6 +237,8 @@ impl OnboardingManager {
         let selected_library = if let Some(path) = requested_library {
             let validation = validate_library_path(app, &path)?;
             if !validation.valid {
+                state.preflight_completed = false;
+                write_state(app, &state).map_err(to_string)?;
                 return Ok(report_with_library_error(Some(path), validation.detail));
             }
             let changed = state.library_path.as_deref() != Some(validation.path.as_str());
@@ -241,16 +255,14 @@ impl OnboardingManager {
             state.library_path.clone()
         };
         let report = build_preflight(app, selected_library.clone());
-        if report.overall == "ready" {
-            state.preflight_completed = true;
-            write_state(app, &state).map_err(to_string)?;
-        }
+        state.preflight_completed = report.overall == "ready";
+        write_state(app, &state).map_err(to_string)?;
         Ok(report)
     }
 
     pub(crate) fn record_starter_model(
         &self,
-        app: &AppHandle,
+        app: &impl OnboardingApp,
         key: String,
         first_chat_session_id: Option<String>,
         complete: Option<bool>,
@@ -298,11 +310,13 @@ impl OnboardingManager {
         }
 
         if let Some(session_id) = first_chat_session_id.as_deref() {
-            if let Some(existing_session_id) = state.first_chat_session_id.as_deref()
-                && complete
-                && existing_session_id != session_id
-            {
-                return Err("the first chat session changed; retry the first chat from the beginning".to_owned());
+            if let Some(existing_session_id) = state.first_chat_session_id.as_deref() {
+                if complete && existing_session_id != session_id {
+                    return Err(
+                        "the first chat session changed; retry the first chat from the beginning"
+                            .to_owned(),
+                    );
+                }
             }
             state.first_chat_session_id = Some(session_id.to_owned());
         } else if complete {
@@ -328,7 +342,7 @@ impl OnboardingManager {
 
     pub(crate) fn set_starter_download_job(
         &self,
-        app: &AppHandle,
+        app: &impl OnboardingApp,
         job_id: String,
         model_key: String,
     ) -> Result<OnboardingState, String> {
@@ -373,7 +387,7 @@ pub(crate) fn starter_model_status() -> StarterModelStatus {
 }
 
 pub(crate) fn validate_library(
-    app: &AppHandle,
+    app: &impl OnboardingApp,
     path: String,
 ) -> Result<LibraryValidation, String> {
     validate_library_path(app, &path)
@@ -391,7 +405,7 @@ fn stage_index(stage: &str) -> Option<usize> {
     STAGES.iter().position(|candidate| *candidate == stage)
 }
 
-fn read_state(app: &AppHandle) -> Result<OnboardingState, String> {
+fn read_state(app: &impl OnboardingApp) -> Result<OnboardingState, String> {
     let path = state_path(app)?;
     reject_path(&path, false)?;
     let raw = match fs::read(&path) {
@@ -419,7 +433,7 @@ fn read_state(app: &AppHandle) -> Result<OnboardingState, String> {
     Ok(state)
 }
 
-fn write_state(app: &AppHandle, state: &OnboardingState) -> Result<(), String> {
+fn write_state(app: &impl OnboardingApp, state: &OnboardingState) -> Result<(), String> {
     validate_stage(&state.stage)?;
     if state.version != STATE_VERSION {
         return Err("onboarding state version is unsupported".to_owned());
@@ -464,10 +478,10 @@ fn valid_session_id(session_id: &str) -> bool {
 }
 
 fn validate_state_receipt(state: &OnboardingState) -> Result<(), String> {
-    if let Some(session_id) = state.first_chat_session_id.as_deref()
-        && !valid_session_id(session_id)
-    {
-        return Err("onboarding state contains an invalid first chat session".to_owned());
+    if let Some(session_id) = state.first_chat_session_id.as_deref() {
+        if !valid_session_id(session_id) {
+            return Err("onboarding state contains an invalid first chat session".to_owned());
+        }
     }
     let Some(completion) = state.completion.as_ref() else {
         return Ok(());
@@ -492,14 +506,15 @@ fn current_unix_timestamp() -> u64 {
         .unwrap_or(0)
 }
 
-fn state_path(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_data_dir()
+fn state_path(app: &impl OnboardingApp) -> Result<PathBuf, String> {
+    app.app_data_dir()
         .map(|path| path.join("onboarding").join("state.json"))
-        .map_err(|error| format!("could not locate Jinx application data: {error}"))
 }
 
-fn validate_library_path(app: &AppHandle, requested: &str) -> Result<LibraryValidation, String> {
+fn validate_library_path(
+    app: &impl OnboardingApp,
+    requested: &str,
+) -> Result<LibraryValidation, String> {
     let requested = requested.trim();
     if requested.is_empty() {
         return Ok(LibraryValidation {
@@ -548,10 +563,7 @@ fn validate_library_path(app: &AppHandle, requested: &str) -> Result<LibraryVali
     }
     let canonical = fs::canonicalize(&path)
         .map_err(|error| format!("could not resolve the selected Library folder: {error}"))?;
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("could not locate Jinx application data: {error}"))?;
+    let app_data = app.app_data_dir()?;
     let app_data = fs::canonicalize(&app_data).unwrap_or(app_data);
     if same_or_child(&canonical, &app_data) {
         return Ok(LibraryValidation {
@@ -586,7 +598,10 @@ fn report_with_library_error(path: Option<String>, detail: String) -> PreflightR
     }
 }
 
-fn build_preflight(app: &AppHandle, selected_library: Option<String>) -> PreflightReport {
+fn build_preflight(
+    app: &impl OnboardingApp,
+    selected_library: Option<String>,
+) -> PreflightReport {
     let network = check(
         "pending",
         "Internet is required when the signed runtime and starter model are downloaded.",
@@ -636,15 +651,19 @@ fn build_preflight(app: &AppHandle, selected_library: Option<String>) -> Preflig
                 Some(version),
             ),
             None => check(
-                "attention",
-                "Install or update an NVIDIA driver outside Jinx before downloading the runtime.",
+                "unavailable",
+                concat!(
+                    "No compatible NVIDIA GPU and driver were detected. ",
+                    "This desktop beta requires NVIDIA for local runtime staging; ",
+                    "Jinx never installs drivers.",
+                ),
                 None,
             ),
         };
         let disk_path = selected_library
             .as_deref()
             .map(PathBuf::from)
-            .or_else(|| app.path().app_data_dir().ok())
+            .or_else(|| app.app_data_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
         let disk_path = if disk_path.exists() {
             disk_path
@@ -659,11 +678,12 @@ fn build_preflight(app: &AppHandle, selected_library: Option<String>) -> Preflig
             ),
             Err(error) => check("attention", &format!("Could not check free space: {error}"), None),
         };
-        let required_ready = [&platform, &architecture, &windows_build, &driver, &disk]
-            .iter()
-            .all(|item| item.status == "ready");
+        let overall = preflight_overall(
+            &driver,
+            &[&platform, &architecture, &windows_build, &disk],
+        );
         PreflightReport {
-            overall: if required_ready { "ready" } else { "attention" }.to_owned(),
+            overall: overall.to_owned(),
             selected_library,
             platform,
             architecture,
@@ -680,6 +700,17 @@ fn check(status: &str, detail: &str, value: Option<String>) -> PreflightCheck {
         status: status.to_owned(),
         detail: detail.to_owned(),
         value,
+    }
+}
+
+fn preflight_overall(driver: &PreflightCheck, required_checks: &[&PreflightCheck]) -> &'static str {
+    if driver.status == "unavailable" {
+        return "unsupported";
+    }
+    if required_checks.iter().all(|item| item.status == "ready") && driver.status == "ready" {
+        "ready"
+    } else {
+        "attention"
     }
 }
 
@@ -857,6 +888,16 @@ fn disk_free_bytes(path: &Path) -> Result<u64, String> {
 mod tests {
     use super::*;
 
+    struct TestApp {
+        app_data_dir: PathBuf,
+    }
+
+    impl OnboardingApp for TestApp {
+        fn app_data_dir(&self) -> Result<PathBuf, String> {
+            Ok(self.app_data_dir.clone())
+        }
+    }
+
     #[test]
     fn stages_are_ordered_and_unknown_values_reject() {
         assert_eq!(stage_index("welcome"), Some(0));
@@ -876,6 +917,51 @@ mod tests {
     fn byte_format_is_human_readable() {
         assert_eq!(format_bytes(512), "512 B available");
         assert!(format_bytes(1024 * 1024 * 1024).contains("GB available"));
+    }
+
+    #[test]
+    fn missing_nvidia_driver_is_explicitly_unsupported() {
+        let driver = check("unavailable", "No compatible NVIDIA GPU was detected.", None);
+        let platform = check("ready", "Windows detected.", None);
+        let architecture = check("ready", "Supported architecture.", None);
+        let windows_build = check("ready", "Supported Windows build.", None);
+        let disk = check("ready", "Free space detected.", None);
+
+        assert_eq!(
+            preflight_overall(&driver, &[&platform, &architecture, &windows_build, &disk]),
+            "unsupported"
+        );
+    }
+
+    #[test]
+    fn invalid_library_preflight_clears_persisted_readiness() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock is after the Unix epoch")
+            .as_nanos();
+        let app_data = std::env::temp_dir().join(format!(
+            "jinx-onboarding-test-{}-{}",
+            std::process::id(),
+            nonce
+        ));
+        let app = TestApp {
+            app_data_dir: app_data.clone(),
+        };
+        let initial = OnboardingState {
+            preflight_completed: true,
+            ..OnboardingState::default()
+        };
+        write_state(&app, &initial).expect("initial onboarding state writes");
+
+        let missing_library = app_data.join("missing-library");
+        let report = OnboardingManager::default()
+            .preflight(&app, Some(missing_library.to_string_lossy().into_owned()))
+            .expect("invalid Library returns a report");
+        assert_eq!(report.overall, "attention");
+        let reloaded = read_state(&app).expect("onboarding state reloads");
+        assert!(!reloaded.preflight_completed);
+
+        fs::remove_dir_all(app_data).expect("test app data is removed");
     }
 
     #[test]
@@ -909,6 +995,18 @@ mod tests {
         assert!(!encoded.contains("prompt"));
         assert!(!encoded.contains("reply"));
         assert!(!encoded.contains("message"));
+    }
+
+    #[test]
+    fn completion_validation_rejects_invalid_opaque_session_reference() {
+        let state = OnboardingState {
+            first_chat_session_id: Some("first-chat".to_owned()),
+            ..OnboardingState::default()
+        };
+        assert_eq!(
+            validate_state_receipt(&state),
+            Err("onboarding state contains an invalid first chat session".to_owned())
+        );
     }
 
     #[test]

@@ -493,6 +493,10 @@ fn safe_text(value: &str, fallback: &str, limit: usize) -> String {
         .map(|character| if character.is_control() { ' ' } else { character })
         .collect::<String>();
 
+    // Redact bearer tokens before option sanitization can replace the
+    // `Bearer` marker and leave the token as an otherwise ordinary argument.
+    text = redact_bearer(&text);
+
     for key in [
         "api_shared_secret",
         "api-shared-secret",
@@ -534,7 +538,6 @@ fn safe_text(value: &str, fallback: &str, limit: usize) -> String {
         text = redact_cli_option(&text, &key.replace('_', "-"), true);
     }
 
-    text = redact_bearer(&text);
     text = redact_absolute_paths(&text);
     text = redact_quoted_literals(&text);
     text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -548,6 +551,8 @@ fn redact_assignment(input: &str, key: &str, consume_to_end: bool) -> String {
     let lower = input.to_ascii_lowercase();
     let key_lower = key.to_ascii_lowercase();
     let mut cursor = 0;
+    let mut output_cursor = 0;
+    let mut redacted = String::with_capacity(input.len());
     while let Some(relative) = lower[cursor..].find(&key_lower) {
         let start = cursor + relative;
         let end = start + key_lower.len();
@@ -601,80 +606,109 @@ fn redact_assignment(input: &str, key: &str, consume_to_end: bool) -> String {
                 .map(|(offset, _)| value_start + offset)
                 .unwrap_or(input.len())
         };
-        let mut redacted = String::with_capacity(input.len());
-        redacted.push_str(&input[..value_start]);
+        redacted.push_str(&input[output_cursor..value_start]);
         redacted.push_str("<redacted>");
-        redacted.push_str(&input[value_end..]);
-        return redacted;
+        output_cursor = value_end;
+        if consume_to_end {
+            break;
+        }
+        cursor = value_end;
     }
-    input.to_owned()
+    if output_cursor == 0 {
+        input.to_owned()
+    } else {
+        redacted.push_str(&input[output_cursor..]);
+        redacted
+    }
 }
 
 fn redact_cli_option(input: &str, key: &str, consume_to_end: bool) -> String {
     let needle = format!("--{key}");
     let lower = input.to_ascii_lowercase();
     let needle_lower = needle.to_ascii_lowercase();
-    let Some(start) = lower.find(&needle_lower) else {
-        return input.to_owned();
-    };
-    let end = start + needle.len();
-    let boundary_before = start == 0
-        || !input[..start]
-            .chars()
-            .next_back()
-            .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
-    let boundary_after = end == input.len()
-        || !input[end..]
-            .chars()
-            .next()
-            .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
-    if !boundary_before || !boundary_after {
-        return input.to_owned();
-    }
-    let mut value_start = end;
-    while value_start < input.len()
-        && input[value_start..]
-            .chars()
-            .next()
-            .map_or(false, |character| character.is_whitespace())
-    {
-        value_start += input[value_start..].chars().next().unwrap().len_utf8();
-    }
-    if value_start == end {
-        return input.to_owned();
-    }
-    let value_end = if consume_to_end {
-        input.len()
-    } else {
-        input[value_start..]
-            .char_indices()
-            .find(|(_, character)| character.is_whitespace() || matches!(*character, ',' | ';' | ')' | ']' | '}'))
-            .map(|(offset, _)| value_start + offset)
-            .unwrap_or(input.len())
-    };
+    let mut cursor = 0;
+    let mut output_cursor = 0;
     let mut redacted = String::with_capacity(input.len());
-    redacted.push_str(&input[..value_start]);
-    redacted.push_str("<redacted>");
-    redacted.push_str(&input[value_end..]);
-    redacted
+    while let Some(relative) = lower[cursor..].find(&needle_lower) {
+        let start = cursor + relative;
+        let end = start + needle.len();
+        let boundary_before = start == 0
+            || !input[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
+        let boundary_after = end == input.len()
+            || !input[end..]
+                .chars()
+                .next()
+                .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
+        if !boundary_before || !boundary_after {
+            cursor = end;
+            continue;
+        }
+        let mut value_start = end;
+        while value_start < input.len()
+            && input[value_start..]
+                .chars()
+                .next()
+                .map_or(false, |character| character.is_whitespace())
+        {
+            value_start += input[value_start..].chars().next().unwrap().len_utf8();
+        }
+        if value_start == end {
+            cursor = end;
+            continue;
+        }
+        let value_end = if consume_to_end {
+            input.len()
+        } else {
+            input[value_start..]
+                .char_indices()
+                .find(|(_, character)| character.is_whitespace() || matches!(*character, ',' | ';' | ')' | ']' | '}'))
+                .map(|(offset, _)| value_start + offset)
+                .unwrap_or(input.len())
+        };
+        redacted.push_str(&input[output_cursor..value_start]);
+        redacted.push_str("<redacted>");
+        output_cursor = value_end;
+        if consume_to_end {
+            break;
+        }
+        cursor = value_end;
+    }
+    if output_cursor == 0 {
+        input.to_owned()
+    } else {
+        redacted.push_str(&input[output_cursor..]);
+        redacted
+    }
 }
 
 fn redact_bearer(input: &str) -> String {
     let lower = input.to_ascii_lowercase();
-    let Some(start) = lower.find("bearer ") else {
-        return input.to_owned();
-    };
-    let token_start = start + "bearer ".len();
-    let token_end = input[token_start..]
-        .char_indices()
-        .find(|(_, character)| character.is_whitespace() || matches!(*character, ',' | ';' | ')' | ']' | '}'))
-        .map(|(offset, _)| token_start + offset)
-        .unwrap_or(input.len());
+    let marker = "bearer ";
+    let mut cursor = 0;
+    let mut output_cursor = 0;
     let mut redacted = String::with_capacity(input.len());
-    redacted.push_str(&input[..token_start]);
-    redacted.push_str("<redacted>");
-    redacted.push_str(&input[token_end..]);
-    redacted
+    while let Some(relative) = lower[cursor..].find(marker) {
+        let start = cursor + relative;
+        let token_start = start + marker.len();
+        let token_end = input[token_start..]
+            .char_indices()
+            .find(|(_, character)| character.is_whitespace() || matches!(*character, ',' | ';' | ')' | ']' | '}'))
+            .map(|(offset, _)| token_start + offset)
+            .unwrap_or(input.len());
+        redacted.push_str(&input[output_cursor..token_start]);
+        redacted.push_str("<redacted>");
+        output_cursor = token_end;
+        cursor = token_end.max(token_start);
+    }
+    if output_cursor == 0 {
+        input.to_owned()
+    } else {
+        redacted.push_str(&input[output_cursor..]);
+        redacted
+    }
 }
 
 fn looks_like_command_line(value: &str) -> bool {
@@ -844,6 +878,46 @@ mod tests {
         assert!(!json.contains("secret /home"));
         assert!(json.contains("<redacted>"));
         assert!(json.contains("<path>"));
+    }
+
+    #[test]
+    fn redacts_bearer_tokens_before_cli_option_sanitization() {
+        let sanitized = safe_text(
+            "python --token Bearer bearer-secret-value",
+            "fallback",
+            MAX_ERROR_CHARS,
+        );
+
+        assert!(!sanitized.contains("bearer-secret-value"));
+        assert!(sanitized.contains("<redacted>"));
+    }
+
+    #[test]
+    fn redacts_repeated_bearer_tokens() {
+        assert_eq!(
+            redact_bearer("Bearer first-token; bEaReR second-token"),
+            "Bearer <redacted>; bEaReR <redacted>"
+        );
+    }
+
+    #[test]
+    fn redacts_repeated_secret_assignments() {
+        assert_eq!(
+            redact_assignment("secret=first secret=second keep=visible", "secret", false),
+            "secret=<redacted> secret=<redacted> keep=visible"
+        );
+    }
+
+    #[test]
+    fn redacts_repeated_cli_options() {
+        assert_eq!(
+            redact_cli_option(
+                "cmd --token first --token second --keep visible",
+                "token",
+                false
+            ),
+            "cmd --token <redacted> --token <redacted> --keep visible"
+        );
     }
 
     #[test]

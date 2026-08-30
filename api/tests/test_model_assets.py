@@ -1,11 +1,14 @@
 import asyncio
+import ctypes
 import hashlib
+import json
+import os
 import shutil
 import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
 
@@ -66,10 +69,349 @@ class ModelAssetTests(unittest.TestCase):
         selected.mkdir()
         target = self.root / "real"
         target.mkdir()
-        (selected / "models").symlink_to(target, target_is_directory=True)
+        try:
+            (selected / "models").symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                self.skipTest("directory symlinks require Windows Developer Mode or elevation")
+            raise
 
         with self.assertRaisesRegex(model_assets.ModelAssetError, "symlink"):
             model_assets.import_folder(str(selected / "models"), "image")
+
+    def test_write_journal_fsyncs_before_promotion_and_syncs_new_parent(self):
+        db._DB_FILE = self.root / "journal-parent" / "jinx.db"
+        journal = {"version": 2, "move_id": "f" * 32, "phase": "copying"}
+        original_open = Path.open
+        original_fsync = model_assets.os.fsync
+        original_replace = model_assets._replace_durably
+        original_sync_directory = model_assets._fsync_directory
+        events = []
+        directory_syncing = False
+
+        def track_open(path, mode="r", *args, **kwargs):
+            events.append(("open", mode))
+            return original_open(path, mode, *args, **kwargs)
+
+        def track_fsync(file_descriptor):
+            events.append("directory_fsync" if directory_syncing else "file_fsync")
+            return original_fsync(file_descriptor)
+
+        def track_replace(source, destination):
+            events.append("durable_replace")
+            return original_replace(source, destination)
+
+        def track_directory_sync(path):
+            nonlocal directory_syncing
+            events.append(("directory_fsync", Path(path)))
+            directory_syncing = True
+            try:
+                return original_sync_directory(path)
+            finally:
+                directory_syncing = False
+
+        with patch.object(model_assets, "_is_windows", return_value=False), patch.object(
+            Path, "open", new=track_open
+        ), patch.object(model_assets.os, "fsync", new=track_fsync), patch.object(
+            model_assets, "_replace_durably", new=track_replace
+        ), patch.object(model_assets, "_fsync_directory", new=track_directory_sync):
+            model_assets._write_journal(journal)
+
+        labels = [event[0] if isinstance(event, tuple) else event for event in events]
+        self.assertEqual(labels[:3], ["open", "file_fsync", "durable_replace"])
+        self.assertNotIn(("open", "rb"), events)
+        self.assertLess(labels.index("file_fsync"), labels.index("durable_replace"))
+        directory_events = [event for event in events if isinstance(event, tuple) and event[0] == "directory_fsync"]
+        self.assertEqual(
+            [event[1] for event in directory_events],
+            [db._DB_FILE.parent, db._DB_FILE.parent.parent],
+        )
+        directory_fsync_supported = bool(getattr(model_assets.os, "O_DIRECTORY", 0))
+        self.assertEqual(labels.count("directory_fsync"), 4 if directory_fsync_supported else 2)
+        self.assertEqual(model_assets._read_journal(), journal)
+
+    def test_write_journal_preserves_primary_promotion_error_when_cleanup_also_fails(self):
+        old_journal = {"version": 2, "move_id": "1" * 32, "phase": "copying"}
+        new_journal = {"version": 2, "move_id": "2" * 32, "phase": "ready_to_switch"}
+        model_assets._write_journal(old_journal)
+        original_unlink = Path.unlink
+
+        def reject_temp_cleanup(path, *args, **kwargs):
+            if path.parent == model_assets._journal_path().parent and path.name.startswith(".") and path.name.endswith(".tmp"):
+                raise PermissionError("simulated Windows cleanup sharing violation")
+            return original_unlink(path, *args, **kwargs)
+
+        def reject_replace(source, destination):
+            raise OSError("simulated journal promotion failure")
+
+        with patch.object(model_assets, "_replace_durably", new=reject_replace), patch.object(
+            Path, "unlink", new=reject_temp_cleanup
+        ):
+            with self.assertRaises(model_assets.ModelAssetError) as raised:
+                model_assets._write_journal(new_journal)
+
+        self.assertEqual(str(raised.exception), "could not write the model move journal")
+        self.assertIsInstance(raised.exception.__cause__, OSError)
+        self.assertEqual(str(raised.exception.__cause__), "simulated journal promotion failure")
+        self.assertEqual(model_assets._read_journal(), old_journal)
+
+    def test_write_journal_windows_fsyncs_before_write_through_promotion(self):
+        journal = {"version": 2, "move_id": "3" * 32, "phase": "switching"}
+        original_open = Path.open
+        original_fsync = model_assets.os.fsync
+        original_os_replace = model_assets.os.replace
+        events = []
+
+        def track_open(path, mode="r", *args, **kwargs):
+            events.append(("open", mode))
+            return original_open(path, mode, *args, **kwargs)
+
+        def track_fsync(file_descriptor):
+            events.append("file_fsync")
+            return original_fsync(file_descriptor)
+
+        def write_through(source, destination):
+            events.append("write_through")
+            return original_os_replace(source, destination)
+
+        with patch.object(model_assets, "_is_windows", return_value=True), patch.object(
+            Path, "open", new=track_open
+        ), patch.object(model_assets.os, "fsync", new=track_fsync), patch.object(
+            model_assets, "_replace_windows_write_through", new=write_through
+        ):
+            model_assets._write_journal(journal)
+
+        self.assertEqual(events, [("open", "w"), "file_fsync", "write_through"])
+        self.assertEqual(model_assets._read_journal(), journal)
+
+    def test_write_journal_windows_failure_preserves_active_journal(self):
+        old_journal = {"version": 2, "move_id": "4" * 32, "phase": "copying"}
+        new_journal = {"version": 2, "move_id": "5" * 32, "phase": "switching"}
+        model_assets._write_journal(old_journal)
+
+        with patch.object(model_assets, "_is_windows", return_value=True), patch.object(
+            model_assets,
+            "_replace_windows_write_through",
+            side_effect=OSError("simulated write-through failure"),
+        ):
+            with self.assertRaises(model_assets.ModelAssetError) as raised:
+                model_assets._write_journal(new_journal)
+
+        self.assertEqual(str(raised.exception), "could not write the model move journal")
+        self.assertIsInstance(raised.exception.__cause__, OSError)
+        self.assertEqual(model_assets._read_journal(), old_journal)
+
+    def test_archive_journal_fsyncs_before_replace_and_clears_active_journal_last(self):
+        journal = {
+            "version": 2,
+            "move_id": "a" * 32,
+            "job_id": "job-1",
+            "phase": "completed",
+        }
+        model_assets._write_journal(journal)
+        original_open = Path.open
+        original_fsync = model_assets.os.fsync
+        original_replace = model_assets.os.replace
+        original_clear = model_assets._clear_journal
+        original_sync_directory = model_assets._fsync_directory
+        events = []
+        directory_syncing = False
+
+        def track_open(path, mode="r", *args, **kwargs):
+            events.append(("open", mode))
+            return original_open(path, mode, *args, **kwargs)
+
+        def track_fsync(file_descriptor):
+            events.append("directory_fsync" if directory_syncing else "file_fsync")
+            return original_fsync(file_descriptor)
+
+        def track_replace(source, destination):
+            events.append("replace")
+            return original_replace(source, destination)
+
+        def track_clear():
+            events.append("clear")
+            return original_clear()
+
+        def track_directory_sync(path):
+            nonlocal directory_syncing
+            events.append(("directory_fsync", Path(path)))
+            directory_syncing = True
+            try:
+                return original_sync_directory(path)
+            finally:
+                directory_syncing = False
+
+        with patch.object(Path, "open", new=track_open), patch.object(
+            model_assets.os, "fsync", new=track_fsync
+        ), patch.object(model_assets.os, "replace", new=track_replace), patch.object(
+            model_assets, "_clear_journal", new=track_clear
+        ), patch.object(model_assets, "_fsync_directory", new=track_directory_sync):
+            model_assets._archive_journal(journal)
+
+        labels = [event[0] if isinstance(event, tuple) else event for event in events]
+        self.assertEqual(labels[:3], ["open", "file_fsync", "replace"])
+        directory_fsync_supported = os.name != "nt" and bool(getattr(os, "O_DIRECTORY", 0))
+        expected_directory_fsyncs = 6 if directory_fsync_supported else 3
+        self.assertEqual(labels.count("directory_fsync"), expected_directory_fsyncs)
+        self.assertLess(labels.index("replace"), labels.index("clear"))
+        self.assertEqual(events[0], ("open", "w"))
+        self.assertNotIn(("open", "rb"), events)
+        directory_events = [event for event in events if isinstance(event, tuple) and event[0] == "directory_fsync"]
+        self.assertEqual(
+            [event[1] for event in directory_events],
+            [model_assets._history_dir(), model_assets._journal_path().parent, model_assets._journal_path().parent],
+        )
+        archive = model_assets._history_dir() / f"{journal['move_id']}.json"
+        self.assertEqual(json.loads(archive.read_text(encoding="utf-8")), journal)
+        self.assertFalse(model_assets._journal_path().exists())
+
+    def test_archive_journal_preserves_replace_error_when_temp_cleanup_also_fails(self):
+        journal = {
+            "version": 2,
+            "move_id": "b" * 32,
+            "job_id": "job-2",
+            "phase": "completed",
+        }
+        model_assets._write_journal(journal)
+        original_unlink = Path.unlink
+
+        def reject_temp_cleanup(path, *args, **kwargs):
+            if path.parent == model_assets._history_dir() and path.name.startswith(".") and path.name.endswith(".tmp"):
+                error = PermissionError("simulated Windows cleanup sharing violation")
+                error.winerror = 32
+                raise error
+            return original_unlink(path, *args, **kwargs)
+
+        def reject_replace(source, destination):
+            raise OSError("simulated archive replace failure")
+
+        with patch.object(model_assets.os, "replace", new=reject_replace), patch.object(
+            Path, "unlink", new=reject_temp_cleanup
+        ):
+            with self.assertRaises(model_assets.ModelAssetError) as raised:
+                model_assets._archive_journal(journal)
+
+        self.assertEqual(str(raised.exception), "could not archive the model move journal")
+        self.assertIsInstance(raised.exception.__cause__, OSError)
+        self.assertEqual(str(raised.exception.__cause__), "simulated archive replace failure")
+        self.assertTrue(model_assets._journal_path().exists())
+
+    def test_windows_replace_uses_write_through_flags(self):
+        source = self.root / "source.tmp"
+        destination = self.root / "archive.json"
+        with patch.object(ctypes, "WinDLL", create=True) as win_dll:
+            move_file_ex = win_dll.return_value.MoveFileExW
+            move_file_ex.return_value = 1
+            model_assets._replace_windows_write_through(source, destination)
+
+        move_file_ex.assert_called_once_with(
+            str(source),
+            str(destination),
+            model_assets.MOVEFILE_REPLACE_EXISTING | model_assets.MOVEFILE_WRITE_THROUGH,
+        )
+
+    def test_windows_replace_converts_move_file_error(self):
+        source = self.root / "source.tmp"
+        destination = self.root / "archive.json"
+        with patch.object(ctypes, "WinDLL", create=True) as win_dll, patch.object(
+            ctypes, "get_last_error", create=True, return_value=5
+        ), patch.object(ctypes, "FormatError", create=True, return_value="Access is denied"):
+            move_file_ex = win_dll.return_value.MoveFileExW
+            move_file_ex.return_value = 0
+            with self.assertRaises(OSError) as raised:
+                model_assets._replace_windows_write_through(source, destination)
+
+        self.assertEqual(raised.exception.strerror, "Access is denied")
+        self.assertEqual(raised.exception.filename, str(source))
+        self.assertEqual(raised.exception.filename2, str(destination))
+
+    def test_windows_move_error_passes_integer_winerror_and_both_filenames(self):
+        source = self.root / "source.tmp"
+        destination = self.root / "archive.json"
+        constructor = Mock(side_effect=RuntimeError("captured OSError constructor"))
+        with patch.object(model_assets, "OSError", new=constructor, create=True):
+            with self.assertRaisesRegex(RuntimeError, "captured OSError constructor"):
+                model_assets._windows_move_error(5, "Access is denied", source, destination)
+
+        args = constructor.call_args.args
+        self.assertEqual(len(args), 5)
+        self.assertIsInstance(args[0], int)
+        self.assertEqual(args[2], str(source))
+        self.assertIsInstance(args[3], int)
+        self.assertEqual(args[3], 5)
+        self.assertEqual(args[4], str(destination))
+
+    def test_archive_windows_clears_active_journal_only_after_write_through(self):
+        journal = {
+            "version": 2,
+            "move_id": "c" * 32,
+            "job_id": "job-3",
+            "phase": "completed",
+        }
+        model_assets._write_journal(journal)
+        events = []
+        original_clear = model_assets._clear_journal
+
+        def write_through(source, destination):
+            events.append("write_through")
+
+        def clear_journal():
+            events.append("clear")
+            return original_clear()
+
+        with patch.object(model_assets, "_is_windows", return_value=True), patch.object(
+            model_assets, "_replace_windows_write_through", new=write_through
+        ), patch.object(model_assets, "_clear_journal", new=clear_journal):
+            model_assets._archive_journal(journal)
+
+        self.assertEqual(events, ["write_through", "clear"])
+        self.assertFalse(model_assets._journal_path().exists())
+
+    def test_archive_windows_write_through_failure_preserves_active_journal(self):
+        journal = {
+            "version": 2,
+            "move_id": "d" * 32,
+            "job_id": "job-4",
+            "phase": "completed",
+        }
+        model_assets._write_journal(journal)
+        clear_journal = patch.object(model_assets, "_clear_journal")
+
+        with patch.object(model_assets, "_is_windows", return_value=True), patch.object(
+            model_assets,
+            "_replace_windows_write_through",
+            side_effect=OSError("simulated write-through failure"),
+        ), clear_journal as clear:
+            with self.assertRaises(model_assets.ModelAssetError) as raised:
+                model_assets._archive_journal(journal)
+
+        self.assertEqual(str(raised.exception), "could not archive the model move journal")
+        clear.assert_not_called()
+        self.assertTrue(model_assets._journal_path().exists())
+
+    def test_archive_rearchives_both_record_crash_state_idempotently(self):
+        journal = {
+            "version": 2,
+            "move_id": "e" * 32,
+            "job_id": "job-5",
+            "phase": "completed",
+        }
+        model_assets._write_journal(journal)
+        history = model_assets._history_dir()
+        history.mkdir(parents=True, exist_ok=True)
+        archive = history / f"{journal['move_id']}.json"
+        archive.write_text(json.dumps(journal), encoding="utf-8")
+
+        model_assets._archive_journal(journal)
+
+        self.assertFalse(model_assets._journal_path().exists())
+        self.assertEqual(json.loads(archive.read_text(encoding="utf-8")), journal)
+
+    def test_directory_fsync_is_explicitly_skipped_on_windows(self):
+        with patch.object(model_assets, "_is_windows", return_value=True), patch.object(model_assets.os, "open") as opened:
+            model_assets._fsync_directory(self.root)
+        opened.assert_not_called()
 
     def test_connected_remove_keeps_user_file_and_managed_remove_requires_reference_clear(self):
         external = self._file("external/style.safetensors", b"style")

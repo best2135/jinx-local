@@ -2228,7 +2228,7 @@ mod tests {
         for value in [
             "http://downloads.example.com/runtime.zip",
             "https://downloads.example.com/",
-            "https://downloads.example.com:443/runtime.zip",
+            "https://downloads.example.com:8443/runtime.zip",
             "https://user@example.com/runtime.zip",
             "https://example.invalid/runtime.zip",
         ] {

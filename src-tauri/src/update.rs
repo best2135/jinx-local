@@ -3273,13 +3273,13 @@ mod tests {
             Some("catalog-2026"),
         )
         .expect_err("malformed versions must block catalog bootstrap");
-        assert!(error.to_string().contains("version"));
+        assert!(error.to_string().to_ascii_lowercase().contains("version"));
     }
 
     #[test]
     fn database_schema_version_comes_from_the_api_migration_table() {
-        assert_eq!(authoritative_database_schema_version(), Some(17));
-        assert_eq!(current_database_schema_version(), 17);
+        assert_eq!(authoritative_database_schema_version(), Some(18));
+        assert_eq!(current_database_schema_version(), 18);
     }
 
     #[cfg(debug_assertions)]

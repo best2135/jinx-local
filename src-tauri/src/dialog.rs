@@ -174,7 +174,9 @@ fn normalize_suggested_filename(filename: &str) -> Result<String, String> {
     let mut path = PathBuf::from(trimmed);
     match path.extension().and_then(|extension| extension.to_str()) {
         Some(extension) if extension.eq_ignore_ascii_case(BACKUP_EXTENSION) => {}
-        None => path.set_extension(BACKUP_EXTENSION),
+        None => {
+            path.set_extension(BACKUP_EXTENSION);
+        }
         _ => return Err("the backup filename must use the .zip extension".to_owned()),
     }
     path.file_name()

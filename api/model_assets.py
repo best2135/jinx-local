@@ -13,6 +13,7 @@ desktop installer.  Generated media continues to be owned by ``api.storage``.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -32,6 +33,8 @@ MAX_SCAN_FILES = 10_000
 HASH_CHUNK_BYTES = 8 * 1024 * 1024
 MOVE_JOURNAL_NAME = "model-asset-move.json"
 MOVE_HISTORY_DIR_NAME = "model-asset-move-history"
+MOVEFILE_REPLACE_EXISTING = 0x00000001
+MOVEFILE_WRITE_THROUGH = 0x00000008
 MOVE_PHASES = frozenset(
     {
         "queued",
@@ -1099,14 +1102,34 @@ def _read_journal() -> dict | None:
 
 
 def _write_journal(value: dict) -> None:
+    """Durably publish a recovery journal without replacing a valid record early."""
+
     path = _journal_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    parent = path.parent
+    parent_was_present = parent.exists()
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    primary_error: BaseException | None = None
     try:
-        temporary.write_text(json.dumps(value, indent=2, sort_keys=True), encoding="utf-8")
-        os.replace(temporary, path)
+        parent.mkdir(parents=True, exist_ok=True)
+        with temporary.open("w", encoding="utf-8") as handle:
+            json.dump(value, handle, indent=2, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _replace_durably(temporary, path)
+        if not parent_was_present:
+            _fsync_directory(parent.parent)
+    except OSError as exc:
+        primary_error = ModelAssetError("could not write the model move journal")
+        raise primary_error from exc
+    except BaseException as exc:
+        primary_error = exc
+        raise
     finally:
-        temporary.unlink(missing_ok=True)
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError as cleanup_error:
+            if primary_error is None:
+                raise ModelAssetError("could not clean up the model move journal temporary file") from cleanup_error
 
 
 def _clear_journal() -> None:
@@ -1114,6 +1137,76 @@ def _clear_journal() -> None:
         _journal_path().unlink(missing_ok=True)
     except OSError as exc:
         raise ModelAssetError("could not clear the model move journal") from exc
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _fsync_directory(directory: Path) -> None:
+    """Persist directory entries where the host exposes directory fsync.
+
+    Windows does not provide a portable directory handle that Python can pass
+    to ``os.fsync``.  File contents are still flushed before replacement, and
+    the replacement primitive remains atomic; the directory-entry flush is
+    therefore an explicit no-op on Windows rather than an unsupported open
+    attempt.
+    """
+
+    if _is_windows():
+        return
+    directory_flag = getattr(os, "O_DIRECTORY", 0)
+    if not directory_flag:
+        return
+    try:
+        descriptor = os.open(directory, os.O_RDONLY | directory_flag)
+    except OSError as exc:
+        if exc.errno in {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}:
+            return
+        raise
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _replace_durably(source: Path, destination: Path) -> None:
+    """Atomically replace a file and persist the replacement where possible."""
+
+    if _is_windows():
+        _replace_windows_write_through(source, destination)
+        return
+    os.replace(source, destination)
+    _fsync_directory(destination.parent)
+
+
+def _replace_windows_write_through(source: Path, destination: Path) -> None:
+    """Replace a file through Win32 with write-through durability."""
+
+    import ctypes
+    from ctypes import wintypes
+
+    move_file_ex = ctypes.WinDLL("kernel32", use_last_error=True).MoveFileExW
+    move_file_ex.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+    move_file_ex.restype = wintypes.BOOL
+    flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+    if move_file_ex(str(source), str(destination), flags):
+        return
+    error_code = ctypes.get_last_error()
+    detail = ctypes.FormatError(error_code).strip() or "MoveFileExW failed"
+    raise _windows_move_error(error_code, detail, source, destination)
+
+
+def _windows_move_error(error_code: int, detail: str, source: Path, destination: Path) -> OSError:
+    """Build a Windows-shaped error while retaining both path names."""
+
+    return OSError(
+        int(error_code),
+        detail,
+        str(source),
+        int(error_code),
+        str(destination),
+    )
 
 
 def _journal_archive_path(journal: Mapping[str, object]) -> Path:
@@ -1136,22 +1229,46 @@ def _archive_journal(journal: Mapping[str, object]) -> None:
     but before the generic jobs row reached ``done``.  The active slot is
     removed only after the archive has been durably replaced, so a failure
     cannot make an in-flight move look untracked.
+
+    On Windows, ``MoveFileExW`` uses ``MOVEFILE_WRITE_THROUGH`` before the
+    active slot is deleted.  Windows has no portable directory-entry flush in
+    Python, so a crash after that deletion may leave both records; startup
+    retries the same opaque move-id archive and treats terminal history and
+    the active record idempotently without recopying model files.
+
+    On POSIX, a first-use history directory is synced through its parent before
+    the active slot is removed, and that parent is synced again afterward.
     """
 
     archive = _journal_archive_path(journal)
     history = archive.parent
+    history_was_present = history.exists()
     history.mkdir(parents=True, exist_ok=True)
     temporary = archive.with_name(f".{archive.name}.{uuid.uuid4().hex}.tmp")
+    journal_parent = _journal_path().parent
+    primary_error: BaseException | None = None
     try:
-        temporary.write_text(json.dumps(dict(journal), indent=2, sort_keys=True), encoding="utf-8")
-        with temporary.open("rb") as handle:
+        with temporary.open("w", encoding="utf-8") as handle:
+            json.dump(dict(journal), handle, indent=2, sort_keys=True)
+            handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, archive)
+        _replace_durably(temporary, archive)
+        if not history_was_present:
+            _fsync_directory(journal_parent)
         _clear_journal()
+        _fsync_directory(journal_parent)
     except OSError as exc:
-        raise ModelAssetError("could not archive the model move journal") from exc
+        primary_error = ModelAssetError("could not archive the model move journal")
+        raise primary_error from exc
+    except BaseException as exc:
+        primary_error = exc
+        raise
     finally:
-        temporary.unlink(missing_ok=True)
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError as cleanup_error:
+            if primary_error is None:
+                raise ModelAssetError("could not clean up the model move journal temporary file") from cleanup_error
 
 
 def _read_history(*, move_id: object = None, job_id: object = None) -> dict | None:

@@ -164,7 +164,7 @@ impl Drop for SensitiveString {
 pub(crate) struct CredentialSecret(Vec<u8>);
 
 impl CredentialSecret {
-    fn new(bytes: Vec<u8>) -> Self {
+    pub(crate) fn new(bytes: Vec<u8>) -> Self {
         Self(bytes)
     }
 
