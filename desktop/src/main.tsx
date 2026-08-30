@@ -32,6 +32,7 @@ import { UpdateSurface } from "./update";
 import { DesktopWorkspaceHost } from "./workspace-host";
 import { createNativeFileDialogBridge, installNativeFileDialogBridge } from "./native-file-dialog";
 import type { DownloadsActivity } from "@/components/workspaces/DownloadsWorkspace";
+import { Logomark } from "@/components/Logomark";
 import { createDesktopJinxClient } from "@/lib/jinx-client/desktop";
 import type { JinxClient } from "@/lib/jinx-client/port";
 import type { DesktopHandshake } from "@/lib/jinx-client/types";
@@ -872,6 +873,16 @@ function App() {
     }
   }, [refreshNativeDiagnostics, repairManifest, restartRuntime]);
 
+  const saveNativeSupportBundle = useCallback(async () => {
+    if (!nativeFileDialogs) return;
+    await perform("diagnostics:save-support-bundle", async () => {
+      const saved = await nativeFileDialogs.saveSupportBundle();
+      if (saved && mounted.current) {
+        setNotice("The support bundle was saved. Review it before sharing.");
+      }
+    });
+  }, [perform]);
+
   const loadCatalog = useCallback(async (refresh = false) => {
     if (refresh) setCatalogRefreshing(true);
     else setCatalogLoading(true);
@@ -1315,7 +1326,7 @@ function App() {
       <>
         <p className="eyebrow">Final step · first local chat</p>
         <h1>Send your first local message.</h1>
-        <p className="lede">Your first conversation is the last setup check. Jinx will save the conversation in the local chat store and record only a sanitized completion receipt—never the prompt or reply—in onboarding state.</p>
+        <p className="lede">Your first conversation is the last setup check. Jinx saves the conversation in the local chat store and records only a sanitized completion receipt. The prompt and reply stay out of onboarding state.</p>
         <div className="workspace-handoff"><div className="handoff-icon"><Check size={22} /></div><div><strong>{onboarding.firstChatSessionId ? "First chat can resume safely" : "Runtime connection verified"}</strong><p>{shellState === "ready" ? "The authenticated loopback runtime is ready. Nothing leaves this PC unless you explicitly enable a network tool later." : "The runtime handoff is available, but the local chat capability still needs attention."}</p></div></div>
         <div className="capability-grid">{CAPABILITY_NAMES.map((name) => { const capability = handshake?.capabilities[name]; return <div className="capability-row" key={name}><span className={`status-mark ${capability?.status ?? "pending"}`}>{statusIcon(capability?.status ?? "pending")}</span><span><strong>{name[0].toUpperCase() + name.slice(1)}</strong><small>{capability?.reason ?? (capability?.status === "supported" ? "Available locally" : "Waiting for a verified component")}</small></span></div>; })}</div>
         <div className="folder-form">
@@ -1337,9 +1348,10 @@ function App() {
       <h1>See what Jinx knows.</h1>
       <p className="lede">Diagnostics only shows the managed process, the authenticated handshake, and checks from this setup. It never prints or stores the loopback access token.</p>
       <div className="diagnostic-summary"><span className={`status-mark ${shellState}`}>{statusIcon(shellState)}</span><div><strong>{SHELL_LABELS[shellState]}</strong><p>{shellDiagnostics}</p></div></div>
-      <div className="diagnostic-grid"><div><span className="summary-label">Runtime phase</span><strong>{runtimeStatus?.phase ?? "unknown"}</strong><small>{runtimeStatus?.baseUrl ? `Loopback port ${runtimeStatus.port}` : "No endpoint exposed"}</small></div><div><span className="summary-label">Handshake</span><strong>{handshake ? handshake.state : "not checked"}</strong><small>{handshake?.apiVersion ?? "—"} · {handshake?.runtimeManifestVersion ?? "—"}</small></div></div>
+      <div className="diagnostic-grid"><div><span className="summary-label">Runtime phase</span><strong>{runtimeStatus?.phase ?? "unknown"}</strong><small>{runtimeStatus?.baseUrl ? `Loopback port ${runtimeStatus.port}` : "No endpoint exposed"}</small></div><div><span className="summary-label">Handshake</span><strong>{handshake ? handshake.state : "not checked"}</strong><small>{handshake?.apiVersion ?? "not available"} · {handshake?.runtimeManifestVersion ?? "not available"}</small></div></div>
       {nativeDiagnostics ? <div className="diagnostic-native" aria-live="polite"><div className="diagnostic-grid"><div><span className="summary-label">Native snapshot</span><strong>{nativeDiagnostics.runtime.phase}</strong><small>Collected {nativeDiagnostics.collectedAt}</small></div><div><span className="summary-label">Updater</span><strong>{nativeDiagnostics.updater.phase}</strong><small>Catalog {nativeDiagnostics.updater.currentCatalogVersion}</small></div></div><div className="action-row"><div className="button-cluster">{nativeDiagnostics.repairActions.filter((action) => action.command !== "update_rollback").map((action) => <button className={action.id === "check-again" ? "quiet-button" : "secondary-button"} type="button" key={action.id} disabled={isBusy || action.status !== "supported"} title={action.reason ?? action.description} onClick={() => void runNativeRepair(action)}>{action.label}</button>)}</div></div></div> : null}
       {nativeDiagnosticsError ? <Callout tone="warning" title="Native diagnostics unavailable" detail={nativeDiagnosticsError} /> : null}
+      {nativeFileDialogs ? <div className="diagnostic-native support-bundle-review"><p className="summary-label">Support bundle</p><p className="field-help">Review the included facts, then save a sanitized JSON snapshot locally. Nothing is uploaded automatically.</p><div className="support-bundle-lists"><div><strong>Included</strong><span>Versions, component and capability status, plus bounded redacted errors and logs.</span></div><div><strong>Excluded</strong><span>Credentials, tokens, prompts, conversations, media, model weights, databases, and absolute paths.</span></div></div><button className="secondary-button" type="button" disabled={isBusy} onClick={() => void saveNativeSupportBundle()}><Download size={16} />{busyAction === "diagnostics:save-support-bundle" ? "Preparing bundle…" : "Save support bundle"}</button></div> : null}
       {handshake ? <div className="check-list compact">{COMPONENT_NAMES.map((name) => <div className="check-row" key={name}><span className={`status-mark ${handshake.components[name].status}`}>{statusIcon(handshake.components[name].status)}</span><span className="check-copy"><span className="check-label">{name}</span><span className="check-detail">{handshake.components[name].detail ?? "No detail reported."}</span></span></div>)}</div> : null}
       {runtimeStatus?.logTail.length ? <details className="log-details"><summary>Managed runtime log tail</summary><pre>{runtimeStatus.logTail.join("\n")}</pre></details> : null}
       {startupProblem ? <Callout tone={startupProblem.kind === "incompatible" ? "warning" : "danger"} title={startupProblem.kind === "incompatible" ? "Contract mismatch" : "Startup failed"} detail={startupProblem.message} /> : null}
@@ -1374,13 +1386,14 @@ function App() {
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">skip to content</a>
       <aside className="sidebar">
-        <div className="brand"><span className="brand-mark">J</span><span><strong>Jinx</strong><small>Private AI on your PC</small></span></div>
+        <div className="brand"><span className="brand-mark"><Logomark size={18} /></span><span><strong>Jinx</strong><small>Private AI on your PC</small></span></div>
         <div className="sidebar-rule" />
         <ProgressRail view={view} onboarding={onboarding} />
         <div className="sidebar-footer"><span>Windows 11 · NVIDIA first</span><span>Desktop beta</span></div>
       </aside>
-      <main className="main-content">
+      <main id="main-content" tabIndex={-1} className="main-content">
         <header className="topbar"><div><p className="eyebrow">Local-first workspace</p><p className="topbar-title">Get set up, then get to work.</p></div><span className="secure-label"><LockKeyhole size={14} /> On-device inference</span></header>
         <ShellStatus state={shellState} detail={shellDetail} onDiagnostics={() => setView("diagnostics")} />
         {notice ? <div className="notice" role="status"><Check size={16} />{notice}<button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notice"><X size={14} /></button></div> : null}
@@ -1434,7 +1447,7 @@ function isStartupProblem(value: unknown): value is StartupProblem {
 }
 
 function formatBytes(bytes: number | null): string {
-  if (bytes === null || !Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes === null || !Number.isFinite(bytes) || bytes < 0) return "not available";
   if (bytes < 1024) return `${bytes} B`;
   const units = ["KB", "MB", "GB", "TB"];
   let value = bytes;
@@ -1453,5 +1466,20 @@ function formatCatalogTimestamp(value: string | null): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(timestamp);
 }
 
+function initializeDesktopTheme() {
+  try {
+    const stored = localStorage.getItem("theme");
+    const theme = stored === "light" || stored === "dark"
+      ? stored
+      : window.matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark"
+        : "light";
+    document.documentElement.setAttribute("data-theme", theme);
+  } catch {
+    document.documentElement.setAttribute("data-theme", "light");
+  }
+}
+
+initializeDesktopTheme();
 if (nativeFileDialogs) installNativeFileDialogBridge(nativeFileDialogs);
 createRoot(document.getElementById("root")!).render(<App />);

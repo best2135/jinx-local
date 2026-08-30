@@ -31,6 +31,17 @@ describe("native file-dialog bridge", () => {
     });
   });
 
+  it("saves the reviewed native diagnostics snapshot through the native command", async () => {
+    const invoke = vi.fn() as unknown as ReturnType<typeof vi.fn> & NativeDialogInvoker;
+    invoke.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const bridge = createNativeFileDialogBridge(invoke);
+
+    await expect(bridge.saveSupportBundle()).resolves.toBe(true);
+    await expect(bridge.saveSupportBundle()).resolves.toBe(false);
+    expect(invoke).toHaveBeenNthCalledWith(1, "desktop_save_support_bundle");
+    expect(invoke).toHaveBeenNthCalledWith(2, "desktop_save_support_bundle");
+  });
+
   it("turns the native open response into a browser-compatible File selection", async () => {
     const invoke = vi.fn() as unknown as ReturnType<typeof vi.fn> & NativeDialogInvoker;
     invoke.mockResolvedValueOnce({ filename: "selected.zip", bytesBase64: btoa("selected-bytes") });

@@ -12,6 +12,7 @@ export interface NativeBackupFileSelection {
 export interface NativeFileDialogBridge {
   pickFolder(): Promise<string | null>;
   saveBackup(blob: Blob, filename: string): Promise<boolean>;
+  saveSupportBundle(): Promise<boolean>;
   pickBackup(): Promise<NativeBackupFileSelection | null>;
 }
 
@@ -74,6 +75,12 @@ export function createNativeFileDialogBridge(invoke: NativeDialogInvoker): Nativ
         request: { filename, bytesBase64: encodeBase64(bytes) },
       }).then((saved) => {
         if (typeof saved !== "boolean") throw new Error("the native backup save response was invalid");
+        return saved;
+      });
+    },
+    async saveSupportBundle() {
+      return invoke<boolean>("desktop_save_support_bundle").then((saved) => {
+        if (typeof saved !== "boolean") throw new Error("the native support-bundle save response was invalid");
         return saved;
       });
     },

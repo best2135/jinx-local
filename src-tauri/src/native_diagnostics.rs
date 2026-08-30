@@ -5,10 +5,18 @@
 //! credentials; callers inject their already-available status values here.
 //! Nothing in this module reads the filesystem, environment, child-process
 //! output, databases, or credential stores.  The resulting DTO is safe to
-//! return from a Tauri command and its exported JSON can later be added to the
-//! user-reviewed API support bundle as `native-diagnostics.json`.
+//! return from a Tauri command and can be explicitly saved as a
+//! user-reviewed JSON support bundle named `native-diagnostics.json`.
+
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use serde::Serialize;
+use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::{
     components::{CapabilitiesStatus, ComponentsStatus},
@@ -22,6 +30,15 @@ pub(crate) const MAX_LOG_LINES: usize = 40;
 pub(crate) const MAX_LOG_LINE_CHARS: usize = 240;
 pub(crate) const MAX_ERROR_CHARS: usize = 500;
 pub(crate) const MAX_IDENTIFIER_CHARS: usize = 120;
+const SUPPORT_BUNDLE_EXTENSION: &str = "json";
+const MAX_SUPPORT_BUNDLE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_FILENAME_BYTES: usize = 240;
+const MAX_COMPONENTS: usize = 16;
+const MAX_CAPABILITIES: usize = 16;
+// Reject an oversized untrusted value as a whole instead of copying it before
+// truncation.  Keeping the fallback also means a secret beyond the limit can
+// never survive into the exported snapshot.
+const MAX_SANITIZE_INPUT_CHARS: usize = 16 * 1024;
 
 /// Unserialized input copied from native managers.
 ///
@@ -178,6 +195,7 @@ impl NativeDiagnosticsCollector {
         let components = input
             .components
             .iter()
+            .take(MAX_COMPONENTS)
             .map(|component| NativeComponentStatus {
                 name: safe_identifier(&component.name, "local component"),
                 phase: safe_status(&component.phase, "unknown"),
@@ -198,6 +216,7 @@ impl NativeDiagnosticsCollector {
         let capabilities = input
             .capabilities
             .iter()
+            .take(MAX_CAPABILITIES)
             .map(|capability| NativeCapabilityStatus {
                 name: safe_identifier(&capability.name, "capability"),
                 status: safe_status(&capability.status, "unavailable"),
@@ -270,7 +289,7 @@ pub(crate) struct NativeDiagnosticsSnapshot {
 }
 
 impl NativeDiagnosticsSnapshot {
-    /// Serialize the already-sanitized DTO for a later user-reviewed support
+    /// Serialize the already-sanitized DTO for the user-reviewed support
     /// bundle.  This never writes or uploads anything by itself.
     pub(crate) fn support_bundle_json(&self) -> Result<Vec<u8>, serde_json::Error> {
         serde_json::to_vec_pretty(self)
@@ -279,6 +298,241 @@ impl NativeDiagnosticsSnapshot {
     pub(crate) fn support_bundle_file_name() -> &'static str {
         SUPPORT_BUNDLE_FILE_NAME
     }
+}
+
+/// Prompt for a destination and atomically write the already-sanitized native
+/// snapshot as a reviewable JSON support bundle.  The native command owns
+/// snapshot collection, so the webview cannot substitute arbitrary content.
+/// `Ok(false)` is an intentional no-op for dialog cancellation.
+pub(crate) fn save_support_bundle(
+    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
+    snapshot: &NativeDiagnosticsSnapshot,
+) -> Result<bool, String> {
+    let bytes = snapshot
+        .support_bundle_json()
+        .map_err(|_| "could not serialize the support bundle".to_owned())?;
+    if bytes.len() > MAX_SUPPORT_BUNDLE_BYTES {
+        return Err("the support bundle is too large to save".to_owned());
+    }
+
+    let selected = app
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title("Save Jinx support bundle")
+        .set_file_name(SUPPORT_BUNDLE_FILE_NAME)
+        .add_filter("Jinx support bundle", &[SUPPORT_BUNDLE_EXTENSION])
+        .blocking_save_file();
+    let Some(selected) = selected else {
+        return Ok(false);
+    };
+
+    let path = selected_support_bundle_path(selected)?;
+    write_support_bundle_atomically(&path, &bytes)?;
+    Ok(true)
+}
+
+fn selected_support_bundle_path(file_path: FilePath) -> Result<PathBuf, String> {
+    let mut path = file_path
+        .into_path()
+        .map_err(|_| "the selected support-bundle path could not be read".to_owned())?;
+    if !path.is_absolute() {
+        return Err("the selected support-bundle path must be absolute".to_owned());
+    }
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "the support-bundle filename is invalid".to_owned())?;
+    let normalized = normalize_support_bundle_filename(filename)?;
+    if normalized != filename {
+        path.set_file_name(normalized);
+    }
+    validate_support_bundle_destination(&path)?;
+    Ok(path)
+}
+
+fn normalize_support_bundle_filename(filename: &str) -> Result<String, String> {
+    let trimmed = filename.trim();
+    if filename != trimmed
+        || trimmed.is_empty()
+        || trimmed.len() > MAX_FILENAME_BYTES
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.ends_with('.')
+        || trimmed.ends_with(' ')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        || trimmed
+            .chars()
+            .any(|character| {
+                character.is_control()
+                    || matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*')
+            })
+    {
+        return Err("the support-bundle filename is invalid".to_owned());
+    }
+
+    let stem = trimmed
+        .rsplit_once('.')
+        .map_or(trimmed, |(stem, _)| stem);
+    if stem
+        .as_bytes()
+        .last()
+        .is_some_and(|character| matches!(character, b'.' | b' '))
+    {
+        return Err("the support-bundle filename is invalid".to_owned());
+    }
+    let stem = stem.to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem[3..].chars().all(|character| character.is_ascii_digit()))
+    {
+        return Err("the support-bundle filename is reserved by Windows".to_owned());
+    }
+
+    let mut path = PathBuf::from(trimmed);
+    match path.extension().and_then(|extension| extension.to_str()) {
+        Some(extension) if extension.eq_ignore_ascii_case(SUPPORT_BUNDLE_EXTENSION) => {}
+        None => {
+            path.set_extension(SUPPORT_BUNDLE_EXTENSION);
+        }
+        _ => return Err("the support-bundle filename must use the .json extension".to_owned()),
+    }
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+        .ok_or_else(|| "the support-bundle filename is invalid".to_owned())
+}
+
+fn validate_support_bundle_destination(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("the support-bundle destination must be absolute".to_owned());
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| "the support-bundle destination is invalid".to_owned())?;
+    validate_real_parent(parent)?;
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        if is_reparse_point(path, &metadata) || !metadata.is_file() {
+            return Err("the support-bundle destination is not a regular file".to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn validate_real_parent(parent: &Path) -> Result<(), String> {
+    let mut current = parent;
+    loop {
+        let metadata = fs::symlink_metadata(current)
+            .map_err(|_| "the support-bundle destination folder could not be read".to_owned())?;
+        if is_reparse_point(current, &metadata) || !metadata.is_dir() {
+            return Err("the support-bundle destination folder is not a real folder".to_owned());
+        }
+
+        let Some(next) = current.parent() else {
+            break;
+        };
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn is_reparse_point(path: &Path, metadata: &fs::Metadata) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileAttributesW, FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES,
+    };
+
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    let wide = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let attributes = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    attributes != INVALID_FILE_ATTRIBUTES
+        && attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_path: &Path, metadata: &fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
+}
+
+fn write_support_bundle_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let temporary = path.with_file_name(format!(
+        ".jinx-support-{}-{nonce}.part",
+        std::process::id()
+    ));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|_| "could not stage the support bundle".to_owned())?;
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|_| "could not write the support bundle".to_owned())?;
+        drop(file);
+        replace_file_atomically(&temporary, path)
+            .map_err(|_| "could not finish saving the support bundle".to_owned())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[cfg(windows)]
+fn replace_file_atomically(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let from_wide = from
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let to_wide = to
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let moved = unsafe {
+        MoveFileExW(
+            from_wide.as_ptr(),
+            to_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_file_atomically(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -488,6 +742,9 @@ fn safe_token(value: &str, fallback: &str, limit: usize) -> String {
 /// Remove secrets, user-content assignments, absolute paths, and quoted
 /// literals from untrusted native text before it enters the DTO.
 fn safe_text(value: &str, fallback: &str, limit: usize) -> String {
+    if value.chars().nth(MAX_SANITIZE_INPUT_CHARS).is_some() {
+        return fallback.to_owned();
+    }
     let mut text = value
         .chars()
         .map(|character| if character.is_control() { ' ' } else { character })
@@ -520,8 +777,12 @@ fn safe_text(value: &str, fallback: &str, limit: usize) -> String {
         "secret",
         "token",
     ] {
-        text = redact_assignment(&text, key, false);
-        text = redact_cli_option(&text, key, false);
+        // Sensitive assignments may contain schemes (for example
+        // `Authorization: Basic <value>`) or delimiters that are not safely
+        // tokenized here.  Once a secret marker is present, discard the rest
+        // of that diagnostic line rather than risk preserving a credential.
+        text = redact_assignment(&text, key, true);
+        text = redact_cli_option(&text, key, true);
     }
     for key in [
         "prompt",
@@ -655,6 +916,19 @@ fn redact_cli_option(input: &str, key: &str, consume_to_end: bool) -> String {
         {
             value_start += input[value_start..].chars().next().unwrap().len_utf8();
         }
+        if value_start < input.len()
+            && matches!(input[value_start..].chars().next(), Some('=' | ':'))
+        {
+            value_start += input[value_start..].chars().next().unwrap().len_utf8();
+            while value_start < input.len()
+                && input[value_start..]
+                    .chars()
+                    .next()
+                    .is_some_and(|character| character.is_whitespace())
+            {
+                value_start += input[value_start..].chars().next().unwrap().len_utf8();
+            }
+        }
         if value_start == end {
             cursor = end;
             continue;
@@ -712,7 +986,7 @@ fn redact_bearer(input: &str) -> String {
 }
 
 fn looks_like_command_line(value: &str) -> bool {
-    let lower = value.trim_start().to_ascii_lowercase();
+    let value = value.trim_start();
     [
         "python ",
         "python.exe ",
@@ -728,7 +1002,11 @@ fn looks_like_command_line(value: &str) -> bool {
         "sh ",
     ]
     .iter()
-    .any(|prefix| lower.starts_with(prefix))
+    .any(|prefix| {
+        value
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    })
 }
 
 fn redact_absolute_paths(input: &str) -> String {
@@ -893,6 +1171,19 @@ mod tests {
     }
 
     #[test]
+    fn redacts_non_bearer_authorization_values() {
+        let sanitized = safe_text(
+            "Authorization: Basic dXNlcjpwYXNz request failed",
+            "fallback",
+            MAX_ERROR_CHARS,
+        );
+
+        assert!(!sanitized.contains("dXNlcjpwYXNz"));
+        assert!(!sanitized.contains("request failed"));
+        assert!(sanitized.contains("<redacted>"));
+    }
+
+    #[test]
     fn redacts_repeated_bearer_tokens() {
         assert_eq!(
             redact_bearer("Bearer first-token; bEaReR second-token"),
@@ -918,6 +1209,28 @@ mod tests {
             ),
             "cmd --token <redacted> --token <redacted> --keep visible"
         );
+    }
+
+    #[test]
+    fn redacts_equals_form_cli_options() {
+        assert_eq!(
+            redact_cli_option(
+                "cmd --token=first --prompt=private words --keep visible",
+                "token",
+                false
+            ),
+            "cmd --token=<redacted> --prompt=private words --keep visible"
+        );
+        assert_eq!(
+            safe_text("cmd --prompt=PRIVATE PROMPT --token=secret", "fallback", MAX_ERROR_CHARS),
+            "cmd --prompt=<redacted> --token=<redacted>"
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_untrusted_text_without_copying_or_exporting_it() {
+        let secret = format!("{} PRIVATE_SECRET", "x".repeat(MAX_SANITIZE_INPUT_CHARS));
+        assert_eq!(safe_text(&secret, "fallback", MAX_ERROR_CHARS), "fallback");
     }
 
     #[test]
@@ -1003,5 +1316,78 @@ mod tests {
         assert!(!json.contains("secret content"));
         assert!(!json.contains("PRIVATE"));
         assert!(!json.contains("do not export"));
+    }
+
+    #[test]
+    fn validates_support_bundle_names_for_windows_and_normalizes_json() {
+        assert_eq!(
+            normalize_support_bundle_filename("jinx-support"),
+            Ok("jinx-support.json".to_owned())
+        );
+        assert_eq!(
+            normalize_support_bundle_filename("JINX-SUPPORT.JSON"),
+            Ok("JINX-SUPPORT.JSON".to_owned())
+        );
+        for invalid in [
+            "../support.json",
+            "support.zip",
+            "CON.json",
+            "support?.json",
+            "support.json ",
+            "CON .json",
+        ] {
+            assert!(
+                normalize_support_bundle_filename(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn writes_support_bundle_through_a_replaceable_atomic_staging_file() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "jinx-native-diagnostics-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("support.json");
+
+        write_support_bundle_atomically(&path, br#"{"version":1}"#).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"version":1}"#);
+        write_support_bundle_atomically(&path, br#"{"version":2}"#).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"version":2}"#);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_destination_ancestors() {
+        use std::os::unix::fs::symlink;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "jinx-native-diagnostics-symlink-{}-{nonce}",
+            std::process::id()
+        ));
+        let real = directory.join("real");
+        let link = directory.join("link");
+        fs::create_dir_all(&real).unwrap();
+        symlink(&real, &link).unwrap();
+
+        assert!(validate_support_bundle_destination(&link.join("support.json")).is_err());
+
+        fs::remove_file(link).unwrap();
+        fs::remove_dir(real).unwrap();
+        fs::remove_dir(directory).unwrap();
     }
 }

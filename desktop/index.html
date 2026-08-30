@@ -3,9 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f4f2ec" />
-    <title>Jinx — private AI on your PC</title>
+    <title>Jinx | private AI on your PC</title>
+    <script>
+      try {
+        var storedTheme = localStorage.getItem("theme");
+        var initialTheme = storedTheme === "light" || storedTheme === "dark"
+          ? storedTheme
+          : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", initialTheme);
+      } catch (error) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

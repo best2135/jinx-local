@@ -78,7 +78,31 @@ fn native_diagnostics_snapshot(
     components: State<'_, ComponentSupervisor>,
     updater: State<'_, UpdateManager>,
 ) -> NativeDiagnosticsSnapshot {
-    let update_status = updater.status(&app);
+    collect_native_diagnostics(&app, &runtime, &components, &updater)
+}
+
+#[tauri::command]
+fn desktop_save_support_bundle(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    runtime: State<'_, RuntimeSupervisor>,
+    components: State<'_, ComponentSupervisor>,
+    updater: State<'_, UpdateManager>,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("support bundles can only be saved from the main Jinx window".to_owned());
+    }
+    let snapshot = collect_native_diagnostics(&app, &runtime, &components, &updater);
+    native_diagnostics::save_support_bundle(&app, &window, &snapshot)
+}
+
+fn collect_native_diagnostics(
+    app: &tauri::AppHandle,
+    runtime: &RuntimeSupervisor,
+    components: &ComponentSupervisor,
+    updater: &UpdateManager,
+) -> NativeDiagnosticsSnapshot {
+    let update_status = updater.status(app);
     let runtime_status = runtime.status();
     let component_status = components.status();
     NativeDiagnosticsCollector.collect(NativeDiagnosticsInput::from_statuses(
@@ -481,6 +505,7 @@ fn main() {
             runtime_status,
             components_status,
             native_diagnostics_snapshot,
+            desktop_save_support_bundle,
             desktop_runtime_endpoint,
             runtime_restart,
             runtime_manifest_plan,

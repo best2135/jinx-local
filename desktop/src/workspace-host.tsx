@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
-import { ChatRailSlotProvider } from "@/components/ChatRailSlot";
+import { ChatRailSlotProvider, useChatRailSlot } from "@/components/ChatRailSlot";
 import { GenerationProvider } from "@/components/GenerationProvider";
 import { JinxClientProvider } from "@/components/JinxClientProvider";
 import { DiagnosticsWorkspace } from "@/components/workspaces/DiagnosticsWorkspace";
@@ -21,8 +21,15 @@ import { DownloadsProvider, DownloadsWorkspace, useDownloadsQueue, type Download
 import { ImageWorkspace } from "@/components/workspaces/ImageWorkspace";
 import { SettingsWorkspace } from "@/components/workspaces/SettingsWorkspace";
 import { ModelLibraryWorkspace } from "@/components/settings/ModelLibrary";
+import { WorkspaceHeader } from "@/components/layout/WorkspaceHeader";
+import {
+  WorkspaceMobileBrand,
+  WorkspaceMobileNavigation,
+  WorkspaceRail,
+  type WorkspaceNavigationItem,
+} from "@/components/layout/WorkspaceRail";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button } from "@/components/ui/button";
-import { Logomark } from "@/components/Logomark";
 import { UpdateSurface } from "./update";
 import type { NativeFileDialogBridge } from "./native-file-dialog";
 import type { JinxClient } from "@/lib/jinx-client/port";
@@ -77,15 +84,15 @@ const EMPTY_SETTINGS: JinxSettings = {
   defaultCharacterId: null,
 };
 
-const NAV_ITEMS: Array<{ id: DesktopWorkspace; label: string; description: string; Icon: typeof MessageSquare }> = [
-  { id: "chat", label: "Chat", description: "Talk to your local model", Icon: MessageSquare },
-  { id: "studio", label: "Image Studio", description: "Create a new image", Icon: ImageIcon },
-  { id: "archive", label: "Archive", description: "Browse generated work", Icon: Archive },
-  { id: "models", label: "Model Library", description: "Install and organize models", Icon: Library },
-  { id: "backup", label: "Data & Backups", description: "Export or import authored state", Icon: ArchiveRestore },
-  { id: "downloads", label: "Downloads", description: "Runtime and model transfers", Icon: Download },
-  { id: "settings", label: "Settings", description: "Durable preferences", Icon: Settings },
-  { id: "diagnostics", label: "Diagnostics", description: "Runtime health and repair", Icon: Activity },
+const NAV_ITEMS: WorkspaceNavigationItem[] = [
+  { id: "chat", label: "Chat", Icon: MessageSquare },
+  { id: "studio", label: "Images", Icon: ImageIcon },
+  { id: "archive", label: "Archive", Icon: Archive },
+  { id: "models", label: "Model Library", Icon: Library },
+  { id: "backup", label: "Backup", Icon: ArchiveRestore },
+  { id: "downloads", label: "Downloads", Icon: Download },
+  { id: "settings", label: "Settings", Icon: Settings },
+  { id: "diagnostics", label: "Diagnostics", Icon: Activity },
 ];
 
 function fallbackChatModel(key: string) {
@@ -167,9 +174,9 @@ function RuntimeIndicator({ state, detail, onDiagnostics }: { state: DesktopRunt
   return (
     <div className="flex min-w-0 items-center gap-2 text-xs" role="status" aria-live="polite">
       <span className={`desktop-runtime-dot ${state}`} aria-hidden="true" />
-      <span className={`truncate font-medium ${tone}`} title={detail}>{runtimeLabel(state)}</span>
+      <span className={`hidden truncate font-medium ${tone} sm:inline`} title={detail}>{runtimeLabel(state)}</span>
       {state !== "ready" && (
-        <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 px-2 text-xs" onClick={onDiagnostics}>
+        <Button type="button" variant="ghost" size="sm" className="hidden h-8 shrink-0 px-2 text-xs sm:inline-flex" onClick={onDiagnostics}>
           View details
         </Button>
       )}
@@ -191,47 +198,6 @@ function DownloadsIndicator({ onOpen }: { onOpen: () => void }) {
   );
 }
 
-function DesktopNavigation({ active, onNavigate }: { active: DesktopWorkspace; onNavigate: (view: DesktopWorkspace) => void }) {
-  return (
-    <>
-      <aside className="desktop-navigation hidden w-[15rem] shrink-0 border-r bg-sidebar md:flex md:flex-col" aria-label="Workspace navigation">
-        <div className="flex items-center gap-2 px-4 py-4">
-          <span className="grid size-8 place-items-center rounded-lg bg-primary text-primary-foreground"><Logomark size={19} /></span>
-          <div className="min-w-0"><p className="font-display text-sm font-semibold tracking-[-0.02em]">jinx ai</p><p className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">desktop beta</p></div>
-        </div>
-        <div className="px-3 pb-3"><div className="h-px bg-sidebar-border" /></div>
-        <nav className="flex flex-col gap-1 px-3" aria-label="Primary">
-          {NAV_ITEMS.map(({ id, label, description, Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onNavigate(id)}
-              aria-current={active === id ? "page" : undefined}
-              className={`group flex min-h-11 items-center gap-3 rounded-lg px-3 text-left transition-colors hover:bg-sidebar-accent ${active === id ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground/70"}`}
-            >
-              <Icon className="size-[18px] shrink-0" />
-              <span className="min-w-0"><span className="block truncate text-sm font-medium">{label}</span><span className="block truncate text-[11px] text-muted-foreground group-aria-[current=page]:text-sidebar-foreground/70">{description}</span></span>
-            </button>
-          ))}
-        </nav>
-        <div className="mt-auto border-t px-4 py-4 text-xs leading-relaxed text-muted-foreground">
-          <p>Inference stays on this PC.</p>
-          <p className="mt-1 font-mono text-[10px] uppercase tracking-[0.1em]">No account required</p>
-        </div>
-      </aside>
-      <nav className="desktop-mobile-navigation border-b bg-sidebar px-2 py-2 md:hidden" aria-label="Workspace navigation">
-        <div className="flex gap-1 overflow-x-auto">
-          {NAV_ITEMS.map(({ id, label, Icon }) => (
-            <button key={id} type="button" onClick={() => onNavigate(id)} aria-current={active === id ? "page" : undefined} className={`flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-3 text-sm ${active === id ? "bg-sidebar-accent font-medium" : "text-muted-foreground"}`}>
-              <Icon className="size-4" />{label}
-            </button>
-          ))}
-        </div>
-      </nav>
-    </>
-  );
-}
-
 function DesktopWorkspaceFrame({
   active,
   onNavigate,
@@ -247,15 +213,35 @@ function DesktopWorkspaceFrame({
   onRetryRuntime?: () => void;
   children: ReactNode;
 }) {
+  const { setSlot } = useChatRailSlot();
+  const activeLabel = NAV_ITEMS.find((item) => item.id === active)?.label ?? "Jinx";
+
   return (
-    <div className="desktop-product-shell flex min-h-screen flex-col bg-background text-foreground md:flex-row">
-      <DesktopNavigation active={active} onNavigate={onNavigate} />
+    <div className="desktop-product-shell flex min-h-0 flex-1 flex-col bg-background text-foreground md:flex-row">
+      <a className="skip-link" href="#main-content">skip to content</a>
+      <WorkspaceRail
+        items={NAV_ITEMS}
+        activeId={active}
+        onNavigate={(id) => onNavigate(id as DesktopWorkspace)}
+        onHome={() => onNavigate("chat")}
+        settingsId="settings"
+        chatSlotRef={setSlot}
+      />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex min-h-14 items-center justify-between gap-3 border-b px-4 py-2 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3"><span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground md:hidden">Jinx</span><span className="hidden text-sm font-medium md:inline">{NAV_ITEMS.find((item) => item.id === active)?.label}</span><RuntimeIndicator state={runtimeState} detail={runtimeDetail} onDiagnostics={() => onNavigate("diagnostics")} /></div>
-          <div className="flex shrink-0 items-center gap-1"><DownloadsIndicator onOpen={() => onNavigate("downloads")} /><span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex"><Settings className="size-3.5" /> local only</span>{runtimeState !== "ready" && onRetryRuntime ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={onRetryRuntime}>Retry runtime</Button> : null}</div>
-        </header>
-        <main id="desktop-main-content" className="desktop-workspace-main min-h-0 flex-1 overflow-y-auto">{children}</main>
+        <WorkspaceHeader
+          mobileBrand={<WorkspaceMobileBrand onClick={() => onNavigate("chat")} />}
+          mobileNavigation={<WorkspaceMobileNavigation items={NAV_ITEMS} activeId={active} onNavigate={(id) => onNavigate(id as DesktopWorkspace)} />}
+          start={<span className="sr-only">{activeLabel}</span>}
+          end={(
+            <>
+              <RuntimeIndicator state={runtimeState} detail={runtimeDetail} onDiagnostics={() => onNavigate("diagnostics")} />
+              <DownloadsIndicator onOpen={() => onNavigate("downloads")} />
+              {runtimeState !== "ready" && onRetryRuntime ? <Button type="button" variant="outline" size="sm" className="hidden h-9 sm:inline-flex" onClick={onRetryRuntime}>Retry runtime</Button> : null}
+              <ThemeToggle />
+            </>
+          )}
+        />
+        <main id="main-content" tabIndex={-1} className="app-main desktop-workspace-main min-h-0 flex-1 overflow-y-auto">{children}</main>
       </div>
     </div>
   );
@@ -281,7 +267,7 @@ function DesktopWorkspaceContent({
   nativeDialogs?: NativeFileDialogBridge;
 }) {
   if (view === "diagnostics") {
-    return <><DiagnosticsWorkspace /><div className="mx-auto w-full max-w-[1080px] px-4 pb-8 sm:px-6 lg:px-8"><UpdateSurface /></div></>;
+    return <><DiagnosticsWorkspace nativeSaveSupportBundle={nativeDialogs?.saveSupportBundle} /><div className="mx-auto w-full max-w-[1080px] px-4 pb-8 sm:px-6 lg:px-8"><UpdateSurface /></div></>;
   }
   if (view === "downloads") return <DownloadsWorkspace />;
   if (view === "models") {

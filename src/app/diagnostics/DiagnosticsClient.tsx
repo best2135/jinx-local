@@ -42,6 +42,11 @@ const ISSUE_URL = "https://github.com/best2135/jinx-local/issues/new";
 
 type BundleState = "idle" | "creating" | "saved" | "error";
 
+export interface DiagnosticsClientProps {
+  /** Desktop supplies a native, user-reviewed JSON save boundary. */
+  nativeSaveSupportBundle?: () => Promise<boolean>;
+}
+
 function statusLabel(status: DesktopComponentStatus | DesktopCapabilityStatus) {
   if (status === "healthy" || status === "supported") return "ready";
   if (status === "degraded" || status === "limited") return "limited";
@@ -88,7 +93,7 @@ function formatVram(megabytes: number) {
   return `${(megabytes / 1024).toFixed(1)} GB`;
 }
 
-export function DiagnosticsClient() {
+export function DiagnosticsClient({ nativeSaveSupportBundle }: DiagnosticsClientProps = {}) {
   const client = useJinxClient();
   const [snapshot, setSnapshot] = useState<DiagnosticsSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -122,9 +127,21 @@ export function DiagnosticsClient() {
   }, [error, loading, snapshot]);
 
   async function createSupportBundle() {
+    const previousBundleState = bundleState;
+    const previousBundleError = bundleError;
     setBundleState("creating");
     setBundleError(null);
     try {
+      if (nativeSaveSupportBundle) {
+        const saved = await nativeSaveSupportBundle();
+        if (!saved) {
+          setBundleState(previousBundleState);
+          setBundleError(previousBundleError);
+          return;
+        }
+        setBundleState("saved");
+        return;
+      }
       const blob = await client.diagnostics.createSupportBundle();
       if (!blob.size) throw new Error("the support bundle was empty");
       const url = window.URL.createObjectURL(blob);
@@ -361,17 +378,34 @@ export function DiagnosticsClient() {
                 <div>
                   <h2 id="support-heading" className="text-lg font-medium">Help without automatic uploads</h2>
                   <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-                    Create a local ZIP you can review before sharing. It contains the handshake, hardware/service health, and sanitized failure summaries only.
+                    {nativeSaveSupportBundle
+                      ? "Review the contents below, then choose where to save a sanitized JSON snapshot. Nothing leaves this computer."
+                      : "Create a local ZIP you can review before sharing. It contains the handshake, hardware/service health, and sanitized failure summaries only."}
                   </p>
                 </div>
               </div>
-              <div className="rounded-lg bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
-                Excludes credentials, tokens, prompts, conversations, generated media, attachments, model weights, databases, and arbitrary filesystem paths.
+              <div className="grid gap-4 rounded-lg bg-muted/50 px-4 py-4 text-sm sm:grid-cols-2">
+                <div>
+                  <p className="font-medium text-foreground">Included</p>
+                  <ul className="mt-2 list-inside list-disc space-y-1 text-muted-foreground">
+                    <li>App and runtime contract versions</li>
+                    <li>Component and capability status</li>
+                    <li>Bounded, redacted error and log summaries</li>
+                  </ul>
+                </div>
+                <div>
+                  <p className="font-medium text-foreground">Never included</p>
+                  <ul className="mt-2 list-inside list-disc space-y-1 text-muted-foreground">
+                    <li>Credentials, tokens, or secrets</li>
+                    <li>Prompts, conversations, media, or attachments</li>
+                    <li>Model weights, databases, or absolute paths</li>
+                  </ul>
+                </div>
               </div>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <Button type="button" onClick={() => void createSupportBundle()} disabled={bundleState === "creating"}>
                   <Download aria-hidden="true" className="size-4" />
-                  {bundleState === "creating" ? "Creating bundle…" : "Create support bundle"}
+                  {bundleState === "creating" ? "Preparing bundle…" : nativeSaveSupportBundle ? "Save support bundle" : "Create support bundle"}
                 </Button>
                 <a
                   href={ISSUE_URL}
@@ -383,7 +417,7 @@ export function DiagnosticsClient() {
                   <ExternalLink aria-hidden="true" className="size-3.5" />
                 </a>
               </div>
-              {bundleState === "saved" && <p role="status" className="text-sm text-muted-foreground">The bundle was saved to your downloads. Review it before sharing.</p>}
+              {bundleState === "saved" && <p role="status" className="text-sm text-muted-foreground">The support bundle was saved. Review it before sharing.</p>}
               {bundleState === "error" && <p role="alert" className="break-words text-sm text-destructive">{bundleError ?? "couldn't create a support bundle"}</p>}
             </div>
           </section>
