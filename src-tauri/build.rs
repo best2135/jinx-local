@@ -130,8 +130,7 @@ fn read_webview2_config() -> WebView2Config {
         .unwrap_or_else(|| panic!("Tauri WebView2 install mode must declare a string type"));
     if install_mode != WEBVIEW2_DOWNLOAD_BOOTSTRAPPER_MODE {
         panic!(
-            "Tauri WebView2 install mode {install_mode:?} has no signed runtime-manifest binding; "
-                "only {WEBVIEW2_DOWNLOAD_BOOTSTRAPPER_MODE:?} is supported"
+            "Tauri WebView2 install mode {install_mode:?} has no signed runtime-manifest binding; only {WEBVIEW2_DOWNLOAD_BOOTSTRAPPER_MODE:?} is supported"
         );
     }
     let install_silent = webview.get("silent").and_then(serde_json::Value::as_bool);
