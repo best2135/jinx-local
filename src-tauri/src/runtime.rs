@@ -1,9 +1,9 @@
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     ffi::OsString,
     fs,
     io::{BufRead, BufReader, Read},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::TcpListener,
     path::{Component, Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     sync::{
@@ -15,7 +15,8 @@ use std::{
 };
 
 use getrandom::fill as fill_random;
-use serde::Serialize;
+use reqwest::{blocking::Client, redirect::Policy};
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 type DesktopAppHandle = AppHandle<tauri::Wry>;
@@ -40,6 +41,13 @@ const MAX_AUTOMATIC_RESTARTS: u8 = 1;
 const LOG_LIMIT: usize = 80;
 const LOG_LINE_LIMIT: usize = 500;
 const UNAVAILABLE_ENDPOINT: &str = "http://127.0.0.1:1";
+const DESKTOP_HANDSHAKE_PATH: &str = "/desktop/handshake/v1";
+const DESKTOP_HANDSHAKE_CONTRACT_VERSION: u8 = 1;
+const HANDSHAKE_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+const HANDSHAKE_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
+const MAX_HANDSHAKE_BODY_BYTES: u64 = 64 * 1024;
+const REQUIRED_COMPONENTS: [&str; 3] = ["api", "ollama", "comfyui"];
+const REQUIRED_CAPABILITIES: [&str; 3] = ["chat", "image", "video"];
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +67,69 @@ pub struct RuntimeEndpoint {
     pub access_token: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct DesktopHandshakeResponse {
+    contract_version: u8,
+    api_version: String,
+    runtime_manifest_version: String,
+    components: BTreeMap<String, DesktopHandshakeComponent>,
+    capabilities: BTreeMap<String, DesktopHandshakeCapability>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DesktopHandshakeComponent {
+    status: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DesktopHandshakeCapability {
+    status: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandshakeFailure {
+    Retryable(&'static str),
+    Fatal(&'static str),
+}
+
+/// A startup failure keeps the handshake classification intact until the
+/// lifecycle supervisor decides whether to spend the one automatic restart.
+/// In particular, an authenticated-but-invalid response is never treated as
+/// a process crash just because it happened during the startup window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StartupFailure {
+    Retryable(String),
+    Handshake(HandshakeFailure),
+    Fatal(String),
+    Cancelled,
+}
+
+impl StartupFailure {
+    fn message(&self) -> &str {
+        match self {
+            Self::Retryable(error) | Self::Fatal(error) => error,
+            Self::Handshake(error) => match error {
+                HandshakeFailure::Retryable(error) | HandshakeFailure::Fatal(error) => error,
+            },
+            Self::Cancelled => "managed runtime start was cancelled",
+        }
+    }
+
+    fn is_retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Retryable(_) | Self::Handshake(HandshakeFailure::Retryable(_))
+        )
+    }
+}
+
+/// Secrets used to redact one managed-process attempt.  Log readers retain an
+/// immutable, attempt-scoped copy so a reader from an old process cannot leak
+/// its token after a restart has installed a replacement token.
+struct RuntimeRedaction {
+    secrets: Vec<CredentialSecret>,
+}
+
 /// Everything needed to launch FastAPI is derived from one verified runtime
 /// manifest.  The access token remains per-launch state in `RuntimeSnapshot`;
 /// component endpoints are read from the in-memory supervisor whenever the
@@ -69,6 +140,7 @@ pub(crate) struct RuntimeLaunch {
     components: ComponentSupervisor,
     library_path: PathBuf,
     comfy_models_dir: PathBuf,
+    api_version: String,
     manifest_version: String,
     catalog: Option<CatalogRuntimeConfig>,
 }
@@ -129,6 +201,7 @@ impl RuntimeLaunch {
                 components,
                 library_path,
                 comfy_models_dir,
+                api_version: paths.api_version,
                 manifest_version: paths.runtime_version,
                 catalog,
             },
@@ -185,7 +258,7 @@ struct RuntimeInner {
     /// are used solely to redact child output and are cleared with each
     /// secret's zeroizing `Drop`; they are never part of `RuntimeStatus` or any
     /// serialized DTO.
-    credential_secrets: Mutex<Vec<CredentialSecret>>,
+    credential_secrets: Mutex<Arc<RuntimeRedaction>>,
     launch: Mutex<Option<RuntimeLaunch>>,
     lifecycle: Mutex<()>,
     generation: AtomicU64,
@@ -212,7 +285,9 @@ impl Default for RuntimeSupervisor {
             inner: Arc::new(RuntimeInner {
                 snapshot: Mutex::new(RuntimeSnapshot::default()),
                 child: Mutex::new(None),
-                credential_secrets: Mutex::new(Vec::new()),
+                credential_secrets: Mutex::new(Arc::new(RuntimeRedaction {
+                    secrets: Vec::new(),
+                })),
                 launch: Mutex::new(None),
                 lifecycle: Mutex::new(()),
                 generation: AtomicU64::new(0),
@@ -358,7 +433,12 @@ impl RuntimeSupervisor {
         let port = match self.spawn_api(&app, generation) {
             Ok(port) => port,
             Err(error) => {
-                self.retry_or_fail(app, generation, attempt, error);
+                self.retry_or_fail(
+                    app,
+                    generation,
+                    attempt,
+                    StartupFailure::Retryable(error),
+                );
                 return;
             }
         };
@@ -460,14 +540,18 @@ impl RuntimeSupervisor {
             *child_slot = Some(ManagedRuntimeChild { generation, tree });
             let mut snapshot = lock(&self.inner.snapshot);
             snapshot.port = Some(port);
-            snapshot.access_token = Some(token);
+            snapshot.access_token = Some(token.clone());
             snapshot.error = None;
         }
         let mut credential_secrets = mcp_environment.secrets;
         if let Some(secret) = hf_secret {
             credential_secrets.push(secret);
         }
-        self.replace_credential_secrets(credential_secrets);
+        // Keep the launch token in the same zeroizing redaction set as other
+        // child credentials.  The set is shared with this attempt's readers;
+        // old readers therefore retain the old token even after a retry.
+        credential_secrets.push(CredentialSecret::new(token.as_bytes().to_vec()));
+        let redaction = self.replace_credential_secrets(credential_secrets);
         self.append_log(
             generation,
             format!("starting managed FastAPI on loopback port {port}"),
@@ -475,34 +559,97 @@ impl RuntimeSupervisor {
         self.emit_status(app);
 
         if let Some(stdout) = stdout {
-            spawn_log_reader(self.clone(), stdout, "api", generation);
+            spawn_log_reader(self.clone(), stdout, "api", generation, redaction.clone());
         }
         if let Some(stderr) = stderr {
-            spawn_log_reader(self.clone(), stderr, "api", generation);
+            spawn_log_reader(self.clone(), stderr, "api", generation, redaction);
         }
 
         Ok(port)
     }
 
-    fn wait_for_api(&self, generation: u64, port: u16) -> Result<(), String> {
-        let address = SocketAddr::from(([127, 0, 0, 1], port));
+    fn wait_for_api(&self, generation: u64, port: u16) -> Result<(), StartupFailure> {
+        // A listening socket is only a transport signal.  Do not publish the
+        // endpoint until FastAPI proves ownership of this launch token and
+        // returns the versions/capabilities bound to the verified runtime.
+        let (access_token, expected_api_version, expected_runtime_manifest_version) = {
+            let snapshot = lock(&self.inner.snapshot);
+            let access_token = snapshot
+                .access_token
+                .clone()
+                .ok_or_else(|| {
+                    StartupFailure::Fatal("managed FastAPI access token is unavailable".to_owned())
+                })?;
+            let launch = lock(&self.inner.launch);
+            let expected_api_version = launch
+                .as_ref()
+                .map(|launch| launch.api_version.clone())
+                .ok_or_else(|| {
+                    StartupFailure::Fatal(
+                        "verified managed runtime launch is unavailable".to_owned(),
+                    )
+                })?;
+            let expected_runtime_manifest_version = launch
+                .as_ref()
+                .map(|launch| launch.manifest_version.clone())
+                .ok_or_else(|| {
+                    StartupFailure::Fatal(
+                        "verified managed runtime launch is unavailable".to_owned(),
+                    )
+                })?;
+            (access_token, expected_api_version, expected_runtime_manifest_version)
+        };
+        let client = Client::builder()
+            .connect_timeout(HANDSHAKE_CONNECT_TIMEOUT)
+            .timeout(HANDSHAKE_REQUEST_TIMEOUT)
+            .redirect(Policy::none())
+            .no_proxy()
+            .build()
+            .map_err(|_| {
+                StartupFailure::Fatal(
+                    "couldn't initialize the managed FastAPI handshake client".to_owned(),
+                )
+            })?;
+        let url = format!("http://127.0.0.1:{port}{DESKTOP_HANDSHAKE_PATH}");
         let deadline = Instant::now() + STARTUP_TIMEOUT;
+        let mut last_error = None;
         while Instant::now() < deadline {
             if !self.is_active(generation) {
-                return Err("managed runtime start was cancelled".to_owned());
+                return Err(StartupFailure::Cancelled);
             }
-            if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok() {
-                return Ok(());
+            match request_authenticated_handshake(
+                &client,
+                &url,
+                &access_token,
+                &expected_api_version,
+                &expected_runtime_manifest_version,
+            ) {
+                Ok(()) => return Ok(()),
+                Err(error @ HandshakeFailure::Fatal(_)) => {
+                    return Err(StartupFailure::Handshake(error));
+                }
+                Err(error @ HandshakeFailure::Retryable(_)) => last_error = Some(error),
             }
-            if let Some(status) = self.child_status(generation)? {
-                return Err(format_exit("managed FastAPI exited during startup", status));
+            if let Some(status) = self
+                .child_status(generation)
+                .map_err(StartupFailure::Retryable)?
+            {
+                return Err(StartupFailure::Retryable(format_exit(
+                    "managed FastAPI exited during startup",
+                    status,
+                )));
             }
-            thread::sleep(POLL_INTERVAL);
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                thread::sleep(POLL_INTERVAL.min(remaining));
+            }
         }
-        Err(format!(
-            "managed FastAPI did not open 127.0.0.1:{port} within {} seconds",
-            STARTUP_TIMEOUT.as_secs()
-        ))
+        Err(StartupFailure::Handshake(last_error.unwrap_or(
+            HandshakeFailure::Retryable(concat!(
+                "managed FastAPI did not complete its authenticated handshake within the startup ",
+                "timeout",
+            )),
+        )))
     }
 
     fn monitor_child(&self, app: DesktopAppHandle, generation: u64, attempt: u8) {
@@ -518,27 +665,42 @@ impl RuntimeSupervisor {
                             app,
                             generation,
                             attempt,
-                            format_exit("managed FastAPI exited", status),
+                            StartupFailure::Retryable(format_exit(
+                                "managed FastAPI exited",
+                                status,
+                            )),
                         );
                     }
                     return;
                 }
                 Ok(None) => thread::sleep(POLL_INTERVAL),
                 Err(error) => {
-                    self.retry_or_fail(app, generation, attempt, error);
+                    self.retry_or_fail(
+                        app,
+                        generation,
+                        attempt,
+                        StartupFailure::Retryable(error),
+                    );
                     return;
                 }
             }
         }
     }
 
-    fn retry_or_fail(&self, app: DesktopAppHandle, generation: u64, attempt: u8, error: String) {
+    fn retry_or_fail(
+        &self,
+        app: DesktopAppHandle,
+        generation: u64,
+        attempt: u8,
+        failure: StartupFailure,
+    ) {
         self.kill_child(Some(generation));
-        if !self.is_active(generation) {
+        if !self.is_active(generation) || matches!(&failure, StartupFailure::Cancelled) {
             return;
         }
+        let error = failure.message().to_owned();
         self.append_log(generation, error.clone());
-        if attempt < MAX_AUTOMATIC_RESTARTS {
+        if failure.is_retryable() && attempt < MAX_AUTOMATIC_RESTARTS {
             let next_attempt = attempt + 1;
             self.append_log(
                 generation,
@@ -612,7 +774,7 @@ impl RuntimeSupervisor {
         self.inner.generation.fetch_add(1, Ordering::AcqRel);
         let error = {
             let credentials = lock(&self.inner.credential_secrets);
-            redact_credentials(error, &credentials)
+            redact_credentials(error, &credentials.secrets)
         };
         {
             let mut snapshot = lock(&self.inner.snapshot);
@@ -626,14 +788,23 @@ impl RuntimeSupervisor {
     }
 
     fn append_log(&self, generation: u64, line: String) {
+        let redaction = lock(&self.inner.credential_secrets).clone();
+        self.append_log_with_redaction(generation, line, &redaction);
+    }
+
+    fn append_log_with_redaction(
+        &self,
+        generation: u64,
+        line: String,
+        redaction: &RuntimeRedaction,
+    ) {
         if !self.is_active(generation) {
             return;
         }
-        // Keep the native credential lock first, then the status lock. Shutdown
-        // invalidates the generation before clearing either value, so a late
-        // reader cannot append an unredacted line after the endpoint is gone.
-        let credentials = lock(&self.inner.credential_secrets);
-        let line = redact_credentials(line, &credentials);
+        // The reader's immutable redaction set may belong to an earlier
+        // process attempt.  Do not replace it with the current attempt's
+        // credentials here.
+        let line = redact_credentials(line, &redaction.secrets);
         let mut snapshot = lock(&self.inner.snapshot);
         if !self.is_active(generation) {
             return;
@@ -653,8 +824,10 @@ impl RuntimeSupervisor {
         let _ = app.emit("runtime-status", self.status());
     }
 
-    fn replace_credential_secrets(&self, secrets: Vec<CredentialSecret>) {
-        *lock(&self.inner.credential_secrets) = secrets;
+    fn replace_credential_secrets(&self, secrets: Vec<CredentialSecret>) -> Arc<RuntimeRedaction> {
+        let redaction = Arc::new(RuntimeRedaction { secrets });
+        *lock(&self.inner.credential_secrets) = redaction.clone();
+        redaction
     }
 }
 
@@ -687,15 +860,11 @@ fn compose_api_environment(
         ("JINX_DESKTOP_RUNTIME".to_owned(), "1".to_owned()),
         // The static Tauri document uses the canonical Tauri origin; the
         // loopback Vite origin is only for local desktop development. Keep
-        // the allow-list narrow and pass the desktop contract versions to
-        // the child so the browser can fail closed on mismatched files.
+        // the allow-list narrow and pass the signed runtime manifest version
+        // to the child so the browser can fail closed on mismatched files.
         (
             "WEB_ORIGIN".to_owned(),
             "http://tauri.localhost,tauri://localhost,http://127.0.0.1:5173".to_owned(),
-        ),
-        (
-            "JINX_API_VERSION".to_owned(),
-            env!("CARGO_PKG_VERSION").to_owned(),
         ),
         (
             "JINX_RUNTIME_MANIFEST_VERSION".to_owned(),
@@ -976,6 +1145,7 @@ fn spawn_log_reader<R>(
     reader: R,
     label: &'static str,
     generation: u64,
+    redaction: Arc<RuntimeRedaction>,
 ) where
     R: Read + Send + 'static,
 {
@@ -984,10 +1154,17 @@ fn spawn_log_reader<R>(
         .spawn(move || {
             for line in BufReader::new(reader).lines() {
                 match line {
-                    Ok(line) => supervisor.append_log(generation, format!("[{label}] {line}")),
+                    Ok(line) => supervisor.append_log_with_redaction(
+                        generation,
+                        format!("[{label}] {line}"),
+                        &redaction,
+                    ),
                     Err(error) => {
-                        supervisor
-                            .append_log(generation, format!("[{label}] log read failed: {error}"));
+                        supervisor.append_log_with_redaction(
+                            generation,
+                            format!("[{label}] log read failed: {error}"),
+                            &redaction,
+                        );
                         break;
                     }
                 }
@@ -1002,6 +1179,143 @@ fn allocate_port() -> Result<u16, String> {
         .local_addr()
         .map(|address| address.port())
         .map_err(|error| format!("couldn't inspect the reserved loopback port: {error}"))
+}
+
+fn request_authenticated_handshake(
+    client: &Client,
+    url: &str,
+    access_token: &str,
+    expected_api_version: &str,
+    expected_runtime_manifest_version: &str,
+) -> Result<(), HandshakeFailure> {
+    let response = client
+        .get(url)
+        .header("X-Internal-Secret", access_token)
+        .send()
+        .map_err(|_| HandshakeFailure::Retryable("managed FastAPI handshake request failed"))?;
+
+    let status_code = response.status().as_u16();
+    if status_code != 200 {
+        return Err(match status_code {
+            401 | 403 => HandshakeFailure::Fatal("managed FastAPI handshake was rejected"),
+            408 | 429 | 500..=599 => {
+                HandshakeFailure::Retryable("managed FastAPI handshake is not ready")
+            }
+            _ => HandshakeFailure::Fatal("managed FastAPI handshake returned an unexpected status"),
+        });
+    }
+
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_HANDSHAKE_BODY_BYTES)
+    {
+        return Err(HandshakeFailure::Fatal(
+            "managed FastAPI handshake response is too large",
+        ));
+    }
+
+    let mut body = Vec::new();
+    let mut limited = response.take(MAX_HANDSHAKE_BODY_BYTES + 1);
+    limited
+        .read_to_end(&mut body)
+        .map_err(|_| HandshakeFailure::Retryable("managed FastAPI handshake response failed"))?;
+    if body.len() as u64 > MAX_HANDSHAKE_BODY_BYTES {
+        return Err(HandshakeFailure::Fatal(
+            "managed FastAPI handshake response is too large",
+        ));
+    }
+
+    validate_handshake_payload(
+        status_code,
+        &body,
+        expected_api_version,
+        expected_runtime_manifest_version,
+    )
+    .map_err(HandshakeFailure::Fatal)
+}
+
+fn validate_handshake_payload(
+    status_code: u16,
+    body: &[u8],
+    expected_api_version: &str,
+    expected_runtime_manifest_version: &str,
+) -> Result<(), &'static str> {
+    if status_code != 200 {
+        return Err(match status_code {
+            401 | 403 => "managed FastAPI handshake was rejected",
+            _ => "managed FastAPI handshake returned an unexpected status",
+        });
+    }
+
+    let response: DesktopHandshakeResponse = serde_json::from_slice(body)
+        .map_err(|_| "managed FastAPI handshake response was invalid")?;
+    if response.contract_version != DESKTOP_HANDSHAKE_CONTRACT_VERSION {
+        return Err("managed FastAPI handshake contract is unsupported");
+    }
+    if response.api_version != expected_api_version {
+        return Err("managed FastAPI API version is incompatible");
+    }
+    if response.runtime_manifest_version != expected_runtime_manifest_version {
+        return Err("managed FastAPI runtime manifest is incompatible");
+    }
+
+    for name in REQUIRED_COMPONENTS {
+        let component = response
+            .components
+            .get(name)
+            .ok_or("managed FastAPI handshake component health is invalid")?;
+        if !matches!(component.status.as_str(), "healthy" | "degraded" | "unavailable") {
+            return Err("managed FastAPI handshake component health is invalid");
+        }
+    }
+    if response
+        .components
+        .get("api")
+        .is_none_or(|component| component.status != "healthy")
+    {
+        return Err("managed FastAPI did not report ready");
+    }
+
+    for name in REQUIRED_CAPABILITIES {
+        let capability = response
+            .capabilities
+            .get(name)
+            .ok_or("managed FastAPI handshake capabilities are invalid")?;
+        if !matches!(
+            capability.status.as_str(),
+            "supported" | "limited" | "unavailable"
+        ) {
+            return Err("managed FastAPI handshake capabilities are invalid");
+        }
+    }
+
+    let ollama_unavailable = response
+        .components
+        .get("ollama")
+        .is_some_and(|component| component.status == "unavailable");
+    let comfyui_unavailable = response
+        .components
+        .get("comfyui")
+        .is_some_and(|component| component.status == "unavailable");
+    let chat_supported = response
+        .capabilities
+        .get("chat")
+        .is_some_and(|capability| capability.status == "supported");
+    let image_supported = response
+        .capabilities
+        .get("image")
+        .is_some_and(|capability| capability.status == "supported");
+    let video_supported = response
+        .capabilities
+        .get("video")
+        .is_some_and(|capability| capability.status == "supported");
+    if (ollama_unavailable && chat_supported)
+        || (comfyui_unavailable && (image_supported || video_supported))
+    {
+        return Err("managed FastAPI handshake capability health is inconsistent");
+    }
+
+    Ok(())
 }
 
 fn fresh_token() -> Result<String, String> {
@@ -1032,6 +1346,370 @@ fn lock<'a, T>(mutex: &'a Mutex<T>) -> MutexGuard<'a, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn handshake_payload(
+        api_version: &str,
+        runtime_manifest_version: &str,
+        api_status: &str,
+    ) -> Vec<u8> {
+        handshake_payload_with_statuses(
+            api_version,
+            runtime_manifest_version,
+            api_status,
+            "healthy",
+            "unavailable",
+            "supported",
+            "unavailable",
+            "unavailable",
+        )
+    }
+
+    fn handshake_payload_with_statuses(
+        api_version: &str,
+        runtime_manifest_version: &str,
+        api_status: &str,
+        ollama_status: &str,
+        comfyui_status: &str,
+        chat_status: &str,
+        image_status: &str,
+        video_status: &str,
+    ) -> Vec<u8> {
+        serde_json::json!({
+            "contract_version": DESKTOP_HANDSHAKE_CONTRACT_VERSION,
+            "api_version": api_version,
+            "runtime_manifest_version": runtime_manifest_version,
+            "components": {
+                "api": {"status": api_status},
+                "ollama": {"status": ollama_status},
+                "comfyui": {"status": comfyui_status}
+            },
+            "capabilities": {
+                "chat": {"status": chat_status},
+                "image": {"status": image_status},
+                "video": {"status": video_status}
+            }
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn local_handshake_server(
+        status_code: u16,
+        body: &[u8],
+    ) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind handshake test server");
+        let address = listener
+            .local_addr()
+            .expect("handshake test server address");
+        let body = body.to_vec();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept handshake request");
+            let mut request = [0_u8; 4096];
+            let _ = stream.read(&mut request);
+            let reason = match status_code {
+                200 => "OK",
+                401 => "Unauthorized",
+                403 => "Forbidden",
+                _ => "Error",
+            };
+            let header = format!(
+                "HTTP/1.1 {status_code} {reason}\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&body);
+        });
+        (format!("http://{address}{DESKTOP_HANDSHAKE_PATH}"), worker)
+    }
+
+    fn handshake_client() -> Client {
+        Client::builder()
+            .connect_timeout(HANDSHAKE_CONNECT_TIMEOUT)
+            .timeout(HANDSHAKE_REQUEST_TIMEOUT)
+            .redirect(Policy::none())
+            .no_proxy()
+            .build()
+            .expect("handshake test client")
+    }
+
+    struct GatedLogReader {
+        release: std::sync::mpsc::Receiver<()>,
+        finished: std::sync::mpsc::Sender<()>,
+        state: u8,
+    }
+
+    impl Read for GatedLogReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            match self.state {
+                0 => {
+                    self.release
+                        .recv()
+                        .map_err(|_| std::io::Error::other("log reader release was cancelled"))?;
+                    let payload = b"old-attempt-token\n";
+                    buffer[..payload.len()].copy_from_slice(payload);
+                    self.state = 1;
+                    Ok(payload.len())
+                }
+                1 => {
+                    self.state = 2;
+                    self.finished.send(()).ok();
+                    Ok(0)
+                }
+                _ => Ok(0),
+            }
+        }
+    }
+
+    #[test]
+    fn late_output_from_previous_attempt_uses_immutable_attempt_redaction() {
+        let supervisor = RuntimeSupervisor::default();
+        let (release, wait_for_release) = std::sync::mpsc::channel();
+        let (finished, wait_for_finished) = std::sync::mpsc::channel();
+        let old_redaction = Arc::new(RuntimeRedaction {
+            secrets: vec![CredentialSecret::new(b"old-attempt-token".to_vec())],
+        });
+
+        spawn_log_reader(
+            supervisor.clone(),
+            GatedLogReader {
+                release: wait_for_release,
+                finished,
+                state: 0,
+            },
+            "api",
+            0,
+            old_redaction,
+        );
+        {
+            let mut snapshot = lock(&supervisor.inner.snapshot);
+            snapshot.access_token = Some("old-attempt-token".to_owned());
+        }
+        // A retry clears the current snapshot token while retaining the
+        // generation number. The reader must still redact its old token.
+        supervisor.set_starting(1);
+        supervisor.replace_credential_secrets(vec![CredentialSecret::new(
+            b"new-attempt-token".to_vec(),
+        )]);
+        release.send(()).expect("release old log reader");
+        wait_for_finished
+            .recv_timeout(Duration::from_secs(1))
+            .expect("old log reader completed");
+
+        let status = supervisor.status();
+        assert!(status
+            .log_tail
+            .iter()
+            .any(|line| line.contains("[redacted]")));
+        assert!(!status
+            .log_tail
+            .iter()
+            .any(|line| line.contains("old-attempt-token")));
+    }
+
+    #[test]
+    fn tcp_ready_but_unauthorized_handshake_fails_closed_without_echoing_secret() {
+        let secret = "launch-secret-that-must-not-escape";
+        let (url, worker) = local_handshake_server(
+            401,
+            format!("invalid secret {secret}").as_bytes(),
+        );
+
+        let result = request_authenticated_handshake(
+            &handshake_client(),
+            &url,
+            secret,
+            env!("CARGO_PKG_VERSION"),
+            "runtime-2026.08",
+        );
+        worker.join().expect("handshake test server");
+
+        assert_eq!(
+            result,
+            Err(HandshakeFailure::Fatal("managed FastAPI handshake was rejected"))
+        );
+        let error = format!("{result:?}");
+        assert!(!error.contains(secret));
+    }
+
+    #[test]
+    fn tcp_ready_but_invalid_handshake_payload_fails_closed_without_echoing_secret() {
+        let secret = "invalid-payload-secret";
+        let (url, worker) = local_handshake_server(200, secret.as_bytes());
+
+        let result = request_authenticated_handshake(
+            &handshake_client(),
+            &url,
+            secret,
+            env!("CARGO_PKG_VERSION"),
+            "runtime-2026.08",
+        );
+        worker.join().expect("handshake test server");
+
+        assert_eq!(
+            result,
+            Err(HandshakeFailure::Fatal(
+                "managed FastAPI handshake response was invalid"
+            ))
+        );
+        let error = format!("{result:?}");
+        assert!(!error.contains(secret));
+    }
+
+    #[test]
+    fn tcp_ready_but_mismatched_handshake_versions_are_rejected() {
+        let payload = handshake_payload("0.0.0", "runtime-other", "healthy");
+        let (url, worker) = local_handshake_server(200, &payload);
+
+        let result = request_authenticated_handshake(
+            &handshake_client(),
+            &url,
+            "launch-secret",
+            env!("CARGO_PKG_VERSION"),
+            "runtime-2026.08",
+        );
+        worker.join().expect("handshake test server");
+
+        assert_eq!(
+            result,
+            Err(HandshakeFailure::Fatal(
+                "managed FastAPI API version is incompatible"
+            ))
+        );
+    }
+
+    #[test]
+    fn tcp_ready_but_mismatched_runtime_manifest_is_rejected() {
+        let payload = handshake_payload(env!("CARGO_PKG_VERSION"), "runtime-other", "healthy");
+        let (url, worker) = local_handshake_server(200, &payload);
+
+        let result = request_authenticated_handshake(
+            &handshake_client(),
+            &url,
+            "launch-secret",
+            env!("CARGO_PKG_VERSION"),
+            "runtime-2026.08",
+        );
+        worker.join().expect("handshake test server");
+
+        assert_eq!(
+            result,
+            Err(HandshakeFailure::Fatal(
+                "managed FastAPI runtime manifest is incompatible"
+            ))
+        );
+    }
+
+    #[test]
+    fn tcp_ready_but_api_not_healthy_is_not_runtime_readiness() {
+        let payload = handshake_payload(
+            env!("CARGO_PKG_VERSION"),
+            "runtime-2026.08",
+            "unavailable",
+        );
+        let (url, worker) = local_handshake_server(200, &payload);
+
+        let result = request_authenticated_handshake(
+            &handshake_client(),
+            &url,
+            "launch-secret",
+            env!("CARGO_PKG_VERSION"),
+            "runtime-2026.08",
+        );
+        worker.join().expect("handshake test server");
+
+        assert_eq!(
+            result,
+            Err(HandshakeFailure::Fatal("managed FastAPI did not report ready"))
+        );
+    }
+
+    #[test]
+    fn authenticated_handshake_accepts_ready_api_with_degraded_optional_components() {
+        let payload = handshake_payload(
+            env!("CARGO_PKG_VERSION"),
+            "runtime-2026.08",
+            "healthy",
+        );
+        let (url, worker) = local_handshake_server(200, &payload);
+
+        let result = request_authenticated_handshake(
+            &handshake_client(),
+            &url,
+            "launch-secret",
+            env!("CARGO_PKG_VERSION"),
+            "runtime-2026.08",
+        );
+        worker.join().expect("handshake test server");
+
+        assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn unavailable_ollama_cannot_claim_supported_chat() {
+        let payload = handshake_payload_with_statuses(
+            env!("CARGO_PKG_VERSION"),
+            "runtime-2026.08",
+            "healthy",
+            "unavailable",
+            "healthy",
+            "supported",
+            "supported",
+            "supported",
+        );
+        let (url, worker) = local_handshake_server(200, &payload);
+
+        let result = request_authenticated_handshake(
+            &handshake_client(),
+            &url,
+            "launch-secret",
+            env!("CARGO_PKG_VERSION"),
+            "runtime-2026.08",
+        );
+        worker.join().expect("handshake test server");
+
+        assert_eq!(
+            result,
+            Err(HandshakeFailure::Fatal(
+                "managed FastAPI handshake capability health is inconsistent"
+            ))
+        );
+    }
+
+    #[test]
+    fn unavailable_comfyui_cannot_claim_supported_image_or_video() {
+        let payload = handshake_payload_with_statuses(
+            env!("CARGO_PKG_VERSION"),
+            "runtime-2026.08",
+            "healthy",
+            "healthy",
+            "unavailable",
+            "supported",
+            "supported",
+            "unavailable",
+        );
+        let (url, worker) = local_handshake_server(200, &payload);
+
+        let result = request_authenticated_handshake(
+            &handshake_client(),
+            &url,
+            "launch-secret",
+            env!("CARGO_PKG_VERSION"),
+            "runtime-2026.08",
+        );
+        worker.join().expect("handshake test server");
+
+        assert_eq!(
+            result,
+            Err(HandshakeFailure::Fatal(
+                "managed FastAPI handshake capability health is inconsistent"
+            ))
+        );
+    }
 
     fn value(environment: &[(String, String)], key: &str) -> String {
         environment
@@ -1067,6 +1745,7 @@ mod tests {
             value(&environment, "JINX_RUNTIME_MANIFEST_VERSION"),
             "2026.08.0"
         );
+        assert!(!environment.iter().any(|(key, _)| key == "JINX_API_VERSION"));
         assert!(!environment.iter().any(|(key, _)| key == "PATH"));
     }
 
@@ -1178,6 +1857,19 @@ mod tests {
     #[test]
     fn backend_restart_budget_is_one() {
         assert_eq!(MAX_AUTOMATIC_RESTARTS, 1);
+    }
+
+    #[test]
+    fn startup_retry_classification_preserves_fatal_handshake_failures() {
+        assert!(StartupFailure::Handshake(HandshakeFailure::Retryable(
+            "temporary handshake transport failure",
+        ))
+        .is_retryable());
+        assert!(!StartupFailure::Handshake(HandshakeFailure::Fatal(
+            "managed FastAPI handshake was rejected",
+        ))
+        .is_retryable());
+        assert!(!StartupFailure::Fatal("invalid managed runtime".to_owned()).is_retryable());
     }
 
     #[test]

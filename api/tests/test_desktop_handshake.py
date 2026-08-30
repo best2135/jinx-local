@@ -1,4 +1,5 @@
 import asyncio
+import os
 import unittest
 from unittest.mock import patch
 
@@ -39,6 +40,13 @@ class DesktopHandshakeRouteTests(unittest.TestCase):
                 asyncio.run(desktop_handshake_route("wrong-secret"))
 
         self.assertEqual(raised.exception.status_code, 401)
+
+    def test_api_version_cannot_be_overridden_by_launch_environment(self):
+        with patch.dict(os.environ, {"JINX_API_VERSION": "attacker-controlled"}):
+            response = desktop_handshake.get_handshake({"containers": []})
+
+        self.assertEqual(response.api_version, "0.1.0")
+        self.assertEqual(response.api_version, desktop_handshake.API_VERSION)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,10 @@ from pydantic import BaseModel, Field
 from api import system_health
 
 DESKTOP_HANDSHAKE_CONTRACT_VERSION = 1
-API_VERSION = os.getenv("JINX_API_VERSION", "0.1.0")
+# This is a build-embedded API contract.  The managed desktop launcher may
+# select a signed runtime manifest, but it must never be able to change the
+# API version the backend reports through its environment.
+API_VERSION = "0.1.0"
 RUNTIME_MANIFEST_VERSION = os.getenv("JINX_RUNTIME_MANIFEST_VERSION", "self-hosted-v1")
 
 ComponentStatus = Literal["healthy", "degraded", "unavailable"]

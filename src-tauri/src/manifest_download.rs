@@ -228,6 +228,7 @@ struct PersistedArtifact {
 pub(crate) struct VerifiedRuntimePaths {
     pub(crate) manifest_id: String,
     pub(crate) runtime_version: String,
+    pub(crate) api_version: String,
     pub(crate) backend_root: PathBuf,
     pub(crate) backend_python: PathBuf,
     pub(crate) backend_working_dir: PathBuf,
@@ -493,6 +494,7 @@ impl ManifestManager {
         Ok(VerifiedRuntimePaths {
             manifest_id: manifest.manifest_id.clone(),
             runtime_version: manifest.release.runtime_version.clone(),
+            api_version: manifest.compatibility.api_version.clone(),
             backend_root,
             backend_python,
             backend_working_dir,
