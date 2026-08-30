@@ -96,6 +96,7 @@ jobs:
             --config src-tauri/tauri.conf.json `
             --package-json package.json `
             --lockfile package-lock.json `
+            --runtime-manifest "${{ inputs.runtime_manifest }}" `
             --version $env:JINX_DESKTOP_VERSION 2>&1
           $exitCode = $LASTEXITCODE
           $output | Out-File -FilePath $preflight -Encoding utf8

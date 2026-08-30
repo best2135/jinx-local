@@ -5,7 +5,8 @@ The input is an exact inventory prepared by the release builder.  It is not a
 package scanner: a release must provide the version, bytes, license, source,
 build, notice, and redistribution evidence for every production artifact.  A
 verified runtime-manifest envelope is required for the release gate and binds
-the inventory to the four managed runtime artifacts.
+the inventory to staged runtime artifacts; the Microsoft-managed dynamic
+WebView2 strategy intentionally has no manifest artifact bytes to bind.
 
 The implementation intentionally uses the standard library only.  Runtime
 manifest signature verification is delegated to ``scripts/runtime_manifest``;
@@ -77,6 +78,14 @@ NOTICE_STATUSES = {"included", "not-applicable", "missing", "placeholder"}
 EVIDENCE_STATUSES = {"verified", "conditional", "missing", "placeholder"}
 FFMPEG_FEATURES = {"enable-gpl", "enable-nonfree", "enable-libx264", "enable-libx265"}
 WEBVIEW2_STRATEGIES = {"evergreen-bootstrapper", "fixed-version", "standalone"}
+WEBVIEW2_DYNAMIC_VERSION = "0.0.0"
+WEBVIEW2_MANIFEST_STRATEGY = "microsoft-evergreen-bootstrapper"
+WEBVIEW2_INVENTORY_STRATEGY = "evergreen-bootstrapper"
+# Metadata-only components do not have an artifact to hash.  Keeping an
+# explicit sentinel in the strict inventory shape avoids making a missing
+# digest look like a verified binary digest while preserving deterministic
+# output for consumers that expect the field to exist.
+NO_ARTIFACT_SHA256 = "0" * 64
 NVIDIA_SCOPES = {"runtime-dll-only", "driver", "full-toolkit"}
 REDISTRIBUTION = {"allowed", "notice-required", "conditional", "forbidden"}
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
@@ -361,10 +370,24 @@ def _validate_component(value: Any, path: str, *, allow_development: bool) -> di
     _expect_string(component["name"], f"{path}.name")
     _expect_enum(component["kind"], f"{path}.kind", COMPONENT_KINDS)
     _expect_version(component["version"], f"{path}.version")
-    _expect_sha(component["sha256"], f"{path}.sha256")
-    _expect_positive_int(component["size_bytes"], f"{path}.size_bytes")
+    distribution = _expect_enum(component["distribution"], f"{path}.distribution", DISTRIBUTIONS)
+    digest = _expect_sha(component["sha256"], f"{path}.sha256")
+    if distribution == "metadata-only":
+        size_bytes = component["size_bytes"]
+        if isinstance(size_bytes, bool) or not isinstance(size_bytes, int) or size_bytes != 0:
+            raise ComplianceError(f"{path}.size_bytes must be 0 for a metadata-only component")
+        if digest != NO_ARTIFACT_SHA256:
+            raise ComplianceError(f"{path}.sha256 must be the no-artifact sentinel for a metadata-only component")
+    else:
+        _expect_positive_int(component["size_bytes"], f"{path}.size_bytes")
+        if digest == NO_ARTIFACT_SHA256:
+            raise ComplianceError(f"{path}.sha256 must identify distributed artifact bytes")
     _expect_bool(component["hash_verified"], f"{path}.hash_verified")
     _expect_bool(component["size_verified"], f"{path}.size_verified")
+    if distribution == "metadata-only" and (component["hash_verified"] or component["size_verified"]):
+        raise ComplianceError(
+            f"{path}.hash_verified and {path}.size_verified must be false for a metadata-only component"
+        )
     _expect_string(component["license_id"], f"{path}.license_id")
     _expect_url(component["license_url"], f"{path}.license_url", allow_development=allow_development)
     _expect_url(component["source_url"], f"{path}.source_url", allow_development=allow_development)
@@ -379,7 +402,6 @@ def _validate_component(value: Any, path: str, *, allow_development: bool) -> di
     )
     _validate_build(component["build"], f"{path}.build")
     _expect_relative_path(component["artifact_path"], f"{path}.artifact_path")
-    _expect_enum(component["distribution"], f"{path}.distribution", DISTRIBUTIONS)
     _expect_bool(component["production"], f"{path}.production")
     _expect_enum(component["audit_status"], f"{path}.audit_status", AUDIT_STATUSES)
     artifact_id = component["manifest_artifact_id"]
@@ -563,6 +585,26 @@ def validate_inventory(value: Any, *, allow_development: bool = False) -> dict[s
             raise ComplianceError(f"non-runtime component {component['id']} cannot bind a manifest artifact")
 
     _validate_controls(inventory["controls"], component_ids, allow_development=allow_development)
+    webview2_control = inventory["controls"]["webview2"]
+    if webview2_control["strategy"] != WEBVIEW2_INVENTORY_STRATEGY:
+        raise ComplianceError(
+            "inventory.controls.webview2.strategy must be evergreen-bootstrapper for the supported dynamic strategy"
+        )
+    webview2_component_id = webview2_control["component_id"]
+    webview2_component = next(
+        component for component in components if component["id"] == webview2_component_id
+    )
+    if (
+        webview2_component["kind"] != "runtime-binary"
+        or webview2_component["version"] != WEBVIEW2_DYNAMIC_VERSION
+        or webview2_component["distribution"] != "metadata-only"
+        or webview2_component["manifest_artifact_id"] is not None
+        or not webview2_component["production"]
+    ):
+        raise ComplianceError(
+            "inventory.controls.webview2 must reference a production metadata-only component for WebView2 "
+            "without a runtime artifact"
+        )
     canonical_json(inventory)
     return inventory
 
@@ -638,6 +680,30 @@ def _runtime_blockers(
                 "runtime-manifest-binding",
                 f"runtime_manifest.{field} does not match the verified envelope",
             )
+    runtime_components = runtime.payload.get("components")
+    runtime_webview = (
+        runtime_components.get("webview2")
+        if isinstance(runtime_components, Mapping)
+        else None
+    )
+    if not isinstance(runtime_webview, Mapping) or (
+        runtime_webview.get("strategy") != WEBVIEW2_MANIFEST_STRATEGY
+        or runtime_webview.get("version") != WEBVIEW2_DYNAMIC_VERSION
+        or runtime_webview.get("artifact_ids") != []
+    ):
+        _block(
+            blockers,
+            "runtime-manifest-webview-binding",
+            "runtime manifest WebView2 must use the dynamic Evergreen strategy without staged artifact bytes",
+            component_id=inventory["controls"]["webview2"]["component_id"],
+        )
+    elif inventory["controls"]["webview2"]["strategy"] != WEBVIEW2_INVENTORY_STRATEGY:
+        _block(
+            blockers,
+            "runtime-manifest-webview-binding",
+            "inventory WebView2 strategy does not match the verified runtime manifest",
+            component_id=inventory["controls"]["webview2"]["component_id"],
+        )
     release = runtime.payload.get("release", {})
     inventory_release = inventory["release"]
     for field in ("app_version", "runtime_version", "channel"):
@@ -861,6 +927,17 @@ def _audit_controls(
     webview2 = components[webview2_control["component_id"]]
     if webview2_control["redistribution_status"] not in {"verified", "conditional"}:
         _block(blockers, "webview2-eula", "WebView2 runtime strategy lacks verified EULA/redistribution evidence", component_id=webview2["id"])
+    if (
+        webview2["audit_status"] != "audited"
+        or webview2["notice"]["status"] != "included"
+        or webview2["redistribution_evidence"]["status"] not in {"verified", "conditional"}
+    ):
+        _block(
+            blockers,
+            "webview2-evidence",
+            "WebView2 dynamic strategy evidence is incomplete",
+            component_id=webview2["id"],
+        )
 
     pytorch_control = controls["pytorch"]
     pytorch = components[pytorch_control["component_id"]]
@@ -942,17 +1019,19 @@ def build_sbom(result: ComplianceResult) -> dict[str, Any]:
             {"name": "jinx:redistribution", "value": item["redistribution"]},
             {"name": "jinx:audit-status", "value": item["audit_status"]},
         ]
-        components.append(
-            {
-                "bom-ref": item["id"],
-                "type": type_map.get(item["kind"], "library"),
-                "name": item["name"],
-                "version": item["version"],
-                "hashes": [{"alg": "SHA-256", "content": item["sha256"]}],
-                "licenses": [{"license": {"id": item["license_id"]}}],
-                "properties": properties,
-            }
-        )
+        sbom_component = {
+            "bom-ref": item["id"],
+            "type": type_map.get(item["kind"], "library"),
+            "name": item["name"],
+            "version": item["version"],
+            "licenses": [{"license": {"id": item["license_id"]}}],
+            "properties": properties,
+        }
+        if item["distribution"] == "metadata-only":
+            sbom_component["properties"].append({"name": "jinx:artifact-bytes", "value": "none"})
+        else:
+            sbom_component["hashes"] = [{"alg": "SHA-256", "content": item["sha256"]}]
+        components.append(sbom_component)
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
@@ -989,6 +1068,15 @@ def build_notices(result: ComplianceResult) -> str:
         "",
     ]
     for item in inventory["components"]:
+        if item["distribution"] == "metadata-only":
+            detail = (
+                "Microsoft-managed dynamic Evergreen"
+                if item["id"] == "webview2-runtime"
+                else "no Jinx-staged artifact"
+            )
+            artifact_line = f"- Artifact bytes: none (metadata-only; {detail})"
+        else:
+            artifact_line = f"- Artifact SHA-256: {item['sha256']}"
         lines.extend(
             [
                 f"## {item['name']} {item['version']}",
@@ -998,7 +1086,7 @@ def build_notices(result: ComplianceResult) -> str:
                 f"- Notice evidence: {item['notice']['status']} ({item['notice']['path']})",
                 f"- Source: {item['source_url']} @ {item['source_revision']}",
                 f"- Source offer: {item['source_offer']['status']} ({item['source_offer']['url']})",
-                f"- Artifact SHA-256: {item['sha256']}",
+                artifact_line,
                 "",
             ]
         )
@@ -1053,7 +1141,8 @@ def build_provenance_report(result: ComplianceResult) -> dict[str, Any]:
                 "version": item["version"],
                 "artifact_path": item["artifact_path"],
                 "size_bytes": item["size_bytes"],
-                "sha256": item["sha256"],
+                "sha256": None if item["distribution"] == "metadata-only" else item["sha256"],
+                "artifact_bytes": "none" if item["distribution"] == "metadata-only" else "verified",
                 "hash_verified": item["hash_verified"],
                 "size_verified": item["size_verified"],
                 "build": item["build"],

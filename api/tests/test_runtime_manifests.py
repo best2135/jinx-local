@@ -174,6 +174,21 @@ class RuntimeManifestTests(unittest.TestCase):
         self.assertEqual(verified.payload["manifest_id"], payload["manifest_id"])
         self.assertEqual(verified.canonical_payload, canonical_json(payload))
 
+    def test_dynamic_webview_strategy_has_no_staged_artifact(self):
+        payload = self.release_payload()
+        self.assertEqual(payload["components"]["webview2"]["artifact_ids"], [])
+        payload["components"]["webview2"]["artifact_ids"] = ["webview2-bootstrapper"]
+        with self.assertRaisesRegex(ManifestError, "must be empty for its dynamic strategy"):
+            validate_manifest(payload)
+
+        payload = self.release_payload()
+        artifact = copy.deepcopy(payload["artifacts"][0])
+        artifact["component"] = "webview2"
+        artifact["id"] = "webview2-bootstrapper"
+        payload["artifacts"].append(artifact)
+        with self.assertRaisesRegex(ManifestError, "cannot be webview2"):
+            validate_manifest(payload)
+
     def test_signing_is_deterministic(self):
         payload = self.release_payload()
         first = sign_payload(payload, self.private_key)

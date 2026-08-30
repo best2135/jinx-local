@@ -47,6 +47,11 @@ COMPONENT_STRATEGIES = {
     "comfyui": "separate-process",
     "webview2": "microsoft-evergreen-bootstrapper",
 }
+# WebView2's ``downloadBootstrapper`` mode is managed by Microsoft/Tauri at
+# install time.  It is deliberately not a Jinx-downloaded artifact, so the
+# manifest records the strategy but no staged bytes.
+DYNAMIC_COMPONENTS = frozenset({"webview2"})
+DYNAMIC_COMPONENT_VERSIONS = {"webview2": "0.0.0"}
 MANIFEST_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,127}$")
 KEY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$")
 ARTIFACT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
@@ -454,14 +459,23 @@ def validate_manifest(payload: Any, *, allow_development: bool = False) -> dict[
         version = _expect_version(record["version"], f"payload.components.{component}.version")
         if record["strategy"] != COMPONENT_STRATEGIES[component]:
             raise ManifestError(f"payload.components.{component}.strategy is not the accepted strategy")
+        if component in DYNAMIC_COMPONENTS and version != DYNAMIC_COMPONENT_VERSIONS[component]:
+            raise ManifestError(
+                f"payload.components.{component}.version must be the dynamic-policy sentinel "
+                f"{DYNAMIC_COMPONENT_VERSIONS[component]}"
+            )
         artifact_ids = _expect_sorted_unique_strings(
             record["artifact_ids"],
             f"payload.components.{component}.artifact_ids",
             None,
             pattern=ARTIFACT_ID_RE,
         )
-        if not artifact_ids:
+        if component not in DYNAMIC_COMPONENTS and not artifact_ids:
             raise ManifestError(f"payload.components.{component}.artifact_ids cannot be empty")
+        if component in DYNAMIC_COMPONENTS and artifact_ids:
+            raise ManifestError(
+                f"payload.components.{component}.artifact_ids must be empty for its dynamic strategy"
+            )
         component_artifact_ids[component] = artifact_ids
         # Store no derived state; the version is checked against artifacts below.
         _ = version
@@ -498,6 +512,10 @@ def validate_manifest(payload: Any, *, allow_development: bool = False) -> dict[
         component = artifact["component"]
         if component not in COMPONENTS:
             raise ManifestError(f"{path}.component is unknown")
+        if component in DYNAMIC_COMPONENTS:
+            raise ManifestError(
+                f"{path}.component cannot be {component}; dynamic components must not stage artifacts"
+            )
         version = _expect_version(artifact["version"], f"{path}.version")
         _expect_url(artifact["url"], f"{path}.url", allow_example=allow_development)
         download_name = _expect_relative_filename(artifact["download_name"], f"{path}.download_name")

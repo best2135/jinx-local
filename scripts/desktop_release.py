@@ -16,6 +16,7 @@ input is absent.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -29,12 +30,24 @@ from typing import Any
 
 try:  # Repository-root imports (``python -m scripts.desktop_release``).
     from scripts.model_catalog import verify_catalog_envelope
-    from scripts.runtime_manifest import CompatibilityTarget, verify_envelope
-    from scripts.runtime_manifest import load_json as load_contract_json
+    from scripts.runtime_manifest import (
+        CompatibilityTarget,
+        validate_manifest,
+        verify_envelope,
+    )
+    from scripts.runtime_manifest import (
+        load_json as load_contract_json,
+    )
 except ModuleNotFoundError:  # Direct script execution (``python scripts/...``).
     from model_catalog import verify_catalog_envelope  # type: ignore[no-redef]
-    from runtime_manifest import CompatibilityTarget, verify_envelope  # type: ignore[no-redef]
-    from runtime_manifest import load_json as load_contract_json  # type: ignore[no-redef]
+    from runtime_manifest import (  # type: ignore[no-redef]
+        CompatibilityTarget,
+        validate_manifest,
+        verify_envelope,
+    )
+    from runtime_manifest import (
+        load_json as load_contract_json,
+    )
 
 
 DEFAULT_VERSION = "0.1.0"
@@ -42,6 +55,16 @@ DEFAULT_WINDOWS_BUILD = 22000
 DEFAULT_CLIENT_VERSION = DEFAULT_VERSION
 DEFAULT_API_VERSION = DEFAULT_VERSION
 DEFAULT_CAPABILITIES = ("chat", "image")
+TAURI_CONFIG_ENV = "TAURI_CONFIG"
+# Tauri names its WebView2 modes differently from the signed runtime
+# manifest. Keep this translation in one place so a config change cannot make
+# the installer silently embed a proprietary runtime that the manifest did not
+# authorize. The first desktop release deliberately supports only the online
+# Evergreen bootstrapper; offline/fixed modes need their own artifact and
+# redistribution evidence before they can be enabled.
+WEBVIEW2_TAURI_MODES: Mapping[str, tuple[str, bool]] = {
+    "downloadBootstrapper": ("microsoft-evergreen-bootstrapper", False),
+}
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 NSIS_NAME_RE = re.compile(
     rf"^Jinx_(?P<version>{VERSION_RE.pattern[1:-1]})_x64-setup\.exe$",
@@ -115,6 +138,15 @@ class DesktopReleaseError(ValueError):
 
 
 @dataclass(frozen=True)
+class WebView2Binding:
+    """The explicitly authorized relationship between Tauri and the manifest."""
+
+    tauri_install_mode: str
+    manifest_strategy: str
+    runtime_bytes_bundled: bool
+
+
+@dataclass(frozen=True)
 class InstallerInspection:
     """Portable facts about a Tauri NSIS installer."""
 
@@ -162,6 +194,8 @@ class DesktopBundlePreflight:
     install_mode: str
     webview_install_mode: str
     webview_install_silent: bool
+    webview_manifest_strategy: str
+    webview_runtime_bundled: bool
     before_build_command: str
     frontend_dist: str
     runtime_payloads_bundled: bool
@@ -223,12 +257,215 @@ def _load_json_object(path: Path, label: str) -> Mapping[str, Any]:
     return value
 
 
+def _duplicate_key_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise DesktopReleaseError(f"duplicate JSON key: {key!r}")
+        result[key] = value
+    return result
+
+
+def _reject_json_float(value: str) -> Any:
+    raise DesktopReleaseError(f"floating-point JSON values are not allowed: {value}")
+
+
+def _reject_json_constant(value: str) -> Any:
+    raise DesktopReleaseError(f"non-finite JSON values are not allowed: {value}")
+
+
+def _load_tauri_overlay(
+    value: str | os.PathLike[str] | Mapping[str, Any],
+    root: Path,
+    label: str,
+) -> Mapping[str, Any]:
+    """Load one Tauri CLI config overlay from JSON text, a path, or a mapping.
+
+    Tauri accepts either a JSON object string or a path to a JSON/JSON5/TOML
+    config. This release gate intentionally accepts only strict JSON, matching
+    the checked-in config and build-script contract. The CLI passes its parsed
+    overlay to Cargo through TAURI_CONFIG as JSON, while tests and preflight
+    callers may provide a file path directly.
+    """
+
+    if isinstance(value, Mapping):
+        overlay: Any = copy.deepcopy(dict(value))
+    else:
+        raw = os.fspath(value)
+        if not isinstance(raw, str):
+            raise DesktopReleaseError(f"{label} must be a config path or JSON object")
+        trimmed = raw.strip()
+        if trimmed.startswith("{"):
+            try:
+                overlay = json.loads(
+                    trimmed,
+                    object_pairs_hook=_duplicate_key_object,
+                    parse_float=_reject_json_float,
+                    parse_constant=_reject_json_constant,
+                )
+            except DesktopReleaseError:
+                raise
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                raise DesktopReleaseError(f"{label} is not valid JSON: {exc}") from exc
+        else:
+            candidate = Path(trimmed)
+            if not candidate.is_absolute():
+                cwd_candidate = Path.cwd() / candidate
+                candidate = (
+                    cwd_candidate
+                    if cwd_candidate.exists() or cwd_candidate.is_symlink()
+                    else root / candidate
+                )
+            overlay = _load_json_object(candidate, label)
+    if not isinstance(overlay, Mapping):
+        raise DesktopReleaseError(f"{label} must be a JSON object")
+    return overlay
+
+
+def _merge_tauri_config(base: dict[str, Any], overlay: Mapping[str, Any]) -> None:
+    """Apply Tauri's recursive object merge; arrays/scalars replace values."""
+
+    for key, value in overlay.items():
+        current = base.get(key)
+        if isinstance(current, dict) and isinstance(value, Mapping):
+            _merge_tauri_config(current, value)
+        else:
+            base[key] = copy.deepcopy(value)
+
+
+def _effective_tauri_config(
+    config_path: Path,
+    *,
+    platform_config: str | os.PathLike[str] | Mapping[str, Any] | None = None,
+    config_overlays: Sequence[str | os.PathLike[str] | Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    """Resolve base, Windows platform, environment, and CLI config layers."""
+
+    base = dict(_load_json_object(config_path, "Tauri config"))
+    config_root = config_path.parent
+    platform_value: str | os.PathLike[str] | Mapping[str, Any] | None = platform_config
+    if platform_value is None:
+        candidate = config_root / "tauri.windows.conf.json"
+        if candidate.exists() or candidate.is_symlink():
+            platform_value = candidate
+    if platform_value is not None:
+        _merge_tauri_config(
+            base,
+            _load_tauri_overlay(platform_value, config_root, "Tauri Windows platform config"),
+        )
+    environment_overlay = os.environ.get(TAURI_CONFIG_ENV)
+    if environment_overlay is not None:
+        _merge_tauri_config(
+            base,
+            _load_tauri_overlay(environment_overlay, config_root, f"{TAURI_CONFIG_ENV} overlay"),
+        )
+    for index, overlay in enumerate(config_overlays):
+        _merge_tauri_config(
+            base,
+            _load_tauri_overlay(overlay, config_root, f"Tauri CLI config overlay #{index + 1}"),
+        )
+    return base
+
+
+def _webview2_tauri_binding(webview: Mapping[str, Any]) -> WebView2Binding:
+    """Translate and validate the checked-in Tauri WebView2 mode.
+
+    ``downloadBootstrapper`` is the only supported mode today. In particular,
+    rejecting every other Tauri mode prevents ``embedBootstrapper``,
+    ``offlineInstaller``, or ``fixedRuntime`` from adding Microsoft-owned
+    bytes to an installer without a manifest strategy and release audit for
+    those bytes.
+    """
+
+    install_mode = webview.get("type")
+    if not isinstance(install_mode, str) or install_mode not in WEBVIEW2_TAURI_MODES:
+        supported = ", ".join(sorted(WEBVIEW2_TAURI_MODES))
+        raise DesktopReleaseError(
+            f"WebView2 install mode {install_mode!r} is unsupported; supported mode(s): {supported}"
+        )
+    if webview.get("silent") is not True:
+        raise DesktopReleaseError("Tauri WebView2 bootstrapper must remain silent")
+    strategy, runtime_bytes_bundled = WEBVIEW2_TAURI_MODES[install_mode]
+    return WebView2Binding(
+        tauri_install_mode=install_mode,
+        manifest_strategy=strategy,
+        runtime_bytes_bundled=runtime_bytes_bundled,
+    )
+
+
+def validate_webview2_manifest_binding(
+    manifest_payload: Mapping[str, Any],
+    *,
+    tauri_install_mode: str,
+    tauri_runtime_bundled: bool,
+) -> WebView2Binding:
+    """Require the verified manifest strategy to authorize Tauri's mode.
+
+    The caller must pass the payload returned by ``verify_envelope`` for a
+    release decision. Keeping this function independent also lets the
+    packaging preflight exercise the same deterministic binding against the
+    development fixture before a build starts.
+    """
+
+    expected = WEBVIEW2_TAURI_MODES.get(tauri_install_mode)
+    if expected is None:
+        supported = ", ".join(sorted(WEBVIEW2_TAURI_MODES))
+        raise DesktopReleaseError(
+            f"WebView2 install mode {tauri_install_mode!r} is unsupported; supported mode(s): {supported}"
+        )
+    expected_strategy, expected_bundled = expected
+    if not isinstance(manifest_payload, Mapping):
+        raise DesktopReleaseError("verified runtime manifest payload is malformed")
+    components = manifest_payload.get("components")
+    if not isinstance(components, Mapping):
+        raise DesktopReleaseError("runtime manifest components are malformed")
+    webview = components.get("webview2")
+    if not isinstance(webview, Mapping):
+        raise DesktopReleaseError("runtime manifest WebView2 component is missing")
+    manifest_strategy = webview.get("strategy")
+    if manifest_strategy != expected_strategy:
+        raise DesktopReleaseError(
+            "WebView2 strategy mismatch: "
+            f"Tauri mode {tauri_install_mode!r} requires manifest strategy {expected_strategy!r}, "
+            f"got {manifest_strategy!r}"
+        )
+    if webview.get("version") != "0.0.0":
+        raise DesktopReleaseError(
+            "WebView2 dynamic Evergreen component version must be the 0.0.0 policy sentinel"
+        )
+    artifact_ids = webview.get("artifact_ids")
+    if artifact_ids != []:
+        raise DesktopReleaseError(
+            "WebView2 dynamic Evergreen strategy must not stage proprietary runtime artifacts"
+        )
+    artifacts = manifest_payload.get("artifacts")
+    if not isinstance(artifacts, list):
+        raise DesktopReleaseError("runtime manifest artifacts are malformed")
+    if any(isinstance(artifact, Mapping) and artifact.get("component") == "webview2" for artifact in artifacts):
+        raise DesktopReleaseError(
+            "runtime manifest must not contain a staged WebView2 artifact"
+        )
+    if tauri_runtime_bundled is not expected_bundled:
+        raise DesktopReleaseError(
+            "WebView2 packaging mismatch: Tauri runtime-byte bundling does not match its authorized mode"
+        )
+    return WebView2Binding(
+        tauri_install_mode=tauri_install_mode,
+        manifest_strategy=manifest_strategy,
+        runtime_bytes_bundled=tauri_runtime_bundled,
+    )
+
+
 def inspect_desktop_bundle_config(
     config_path: str | os.PathLike[str],
     *,
     expected_version: str = DEFAULT_VERSION,
     package_json: str | os.PathLike[str] | None = None,
     lockfile: str | os.PathLike[str] | None = None,
+    runtime_manifest: str | os.PathLike[str] | None = None,
+    allow_development: bool = False,
+    platform_config: str | os.PathLike[str] | Mapping[str, Any] | None = None,
+    config_overlays: Sequence[str | os.PathLike[str] | Mapping[str, Any]] = (),
 ) -> DesktopBundlePreflight:
     """Verify the static contract for an unsigned Windows NSIS build.
 
@@ -240,7 +477,11 @@ def inspect_desktop_bundle_config(
     """
 
     expected_nsis_installer_name(expected_version)
-    config = _load_json_object(Path(config_path), "Tauri config")
+    config = _effective_tauri_config(
+        Path(config_path),
+        platform_config=platform_config,
+        config_overlays=config_overlays,
+    )
     if config.get("productName") != "Jinx":
         raise DesktopReleaseError("Tauri productName must be Jinx")
     if config.get("version") != expected_version:
@@ -275,10 +516,21 @@ def inspect_desktop_bundle_config(
     if not isinstance(windows, Mapping):
         raise DesktopReleaseError("Tauri Windows bundle configuration is missing")
     webview = windows.get("webviewInstallMode")
-    if not isinstance(webview, Mapping) or webview.get("type") != "downloadBootstrapper":
-        raise DesktopReleaseError("Tauri WebView2 strategy must be the Evergreen download bootstrapper")
-    if webview.get("silent") is not True:
-        raise DesktopReleaseError("Tauri WebView2 bootstrapper must remain silent")
+    if not isinstance(webview, Mapping):
+        raise DesktopReleaseError("Tauri WebView2 install mode is missing")
+    webview_binding = _webview2_tauri_binding(webview)
+    if runtime_manifest is not None:
+        manifest_input = _load_json_object(Path(runtime_manifest), "runtime manifest")
+        manifest_payload = manifest_input.get("payload", manifest_input)
+        try:
+            validate_manifest(manifest_payload, allow_development=allow_development)
+        except Exception as exc:
+            raise DesktopReleaseError(f"runtime manifest validation failed: {exc}") from exc
+        validate_webview2_manifest_binding(
+            manifest_payload,
+            tauri_install_mode=webview_binding.tauri_install_mode,
+            tauri_runtime_bundled=webview_binding.runtime_bytes_bundled,
+        )
     nsis = windows.get("nsis")
     if not isinstance(nsis, Mapping) or nsis.get("installMode") != "currentUser":
         raise DesktopReleaseError("Tauri NSIS installMode must remain currentUser")
@@ -308,8 +560,10 @@ def inspect_desktop_bundle_config(
         identifier="app.jinx.local",
         targets=("nsis",),
         install_mode="currentUser",
-        webview_install_mode="downloadBootstrapper",
-        webview_install_silent=True,
+        webview_install_mode=webview_binding.tauri_install_mode,
+        webview_install_silent=webview.get("silent") is True,
+        webview_manifest_strategy=webview_binding.manifest_strategy,
+        webview_runtime_bundled=webview_binding.runtime_bytes_bundled,
         before_build_command=before_build,
         frontend_dist=frontend_dist,
         runtime_payloads_bundled=False,
@@ -637,6 +891,9 @@ def verify_release_inputs(
     api_version: str = DEFAULT_API_VERSION,
     windows_build: int = DEFAULT_WINDOWS_BUILD,
     capabilities: Sequence[str] = DEFAULT_CAPABILITIES,
+    tauri_config: str | os.PathLike[str] | None = None,
+    tauri_platform_config: str | os.PathLike[str] | Mapping[str, Any] | None = None,
+    tauri_config_overlays: Sequence[str | os.PathLike[str] | Mapping[str, Any]] = (),
 ) -> ReleaseInputInspection:
     """Verify the signed runtime/catalog envelopes and compliance outcome."""
 
@@ -684,6 +941,18 @@ def verify_release_inputs(
         raise DesktopReleaseError("verified release inputs have incomplete identity metadata")
     if expected_app_version is not None and release.get("app_version") != expected_app_version:
         raise DesktopReleaseError("runtime manifest app_version does not match the built desktop version")
+    if tauri_config is not None:
+        bundle = inspect_desktop_bundle_config(
+            tauri_config,
+            expected_version=str(release.get("app_version", expected_app_version or DEFAULT_VERSION)),
+            platform_config=tauri_platform_config,
+            config_overlays=tauri_config_overlays,
+        )
+        validate_webview2_manifest_binding(
+            runtime_payload,
+            tauri_install_mode=bundle.webview_install_mode,
+            tauri_runtime_bundled=bundle.webview_runtime_bundled,
+        )
     if not isinstance(runtime.envelope, Mapping) or not isinstance(catalog.envelope, Mapping):
         raise DesktopReleaseError("verified envelope metadata is malformed")
     report_runtime = report["runtime_manifest"]
@@ -755,6 +1024,23 @@ def build_parser() -> argparse.ArgumentParser:
     preflight_parser.add_argument("--package-json", type=Path)
     preflight_parser.add_argument("--lockfile", type=Path)
     preflight_parser.add_argument("--version", default=DEFAULT_VERSION)
+    preflight_parser.add_argument(
+        "--runtime-manifest",
+        type=Path,
+        help="runtime-manifest payload or envelope to bind to the Tauri WebView2 mode",
+    )
+    preflight_parser.add_argument(
+        "--development",
+        action="store_true",
+        help="allow checked-in example fixtures when validating the preflight manifest",
+    )
+    preflight_parser.add_argument(
+        "--config-overlay",
+        action="append",
+        default=[],
+        type=Path,
+        help="Tauri CLI --config overlay path; may be repeated in merge order",
+    )
 
     inputs_parser = subparsers.add_parser("verify-inputs", help="verify signed release inputs and compliance outcome")
     inputs_parser.add_argument("--runtime-manifest", required=True, type=Path)
@@ -765,6 +1051,19 @@ def build_parser() -> argparse.ArgumentParser:
     inputs_parser.add_argument("--catalog-key-id", required=True)
     inputs_parser.add_argument("--compliance-report", required=True, type=Path)
     inputs_parser.add_argument("--compliance-dir", type=Path, help="generated compliance bundle directory")
+    inputs_parser.add_argument(
+        "--tauri-config",
+        type=Path,
+        default=Path("src-tauri/tauri.conf.json"),
+        help="checked-in Tauri config whose WebView2 mode must match the verified runtime manifest",
+    )
+    inputs_parser.add_argument(
+        "--tauri-config-overlay",
+        action="append",
+        default=[],
+        type=Path,
+        help="Tauri CLI --config overlay path; may be repeated in merge order",
+    )
     inputs_parser.add_argument("--app-version", help="desktop version expected in the runtime manifest")
     inputs_parser.add_argument("--expect-compliance", choices=("pass", "blocked"), default="pass")
     inputs_parser.add_argument("--development", action="store_true", help="allow checked-in example fixtures")
@@ -807,6 +1106,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 expected_version=args.version,
                 package_json=args.package_json,
                 lockfile=args.lockfile,
+                runtime_manifest=args.runtime_manifest,
+                allow_development=args.development,
+                config_overlays=args.config_overlay,
             )
             print(_canonical_json(asdict(inspection)).decode("ascii"))
             return 0
@@ -827,6 +1129,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 api_version=args.api_version,
                 windows_build=args.windows_build,
                 capabilities=args.capabilities if args.capabilities is not None else DEFAULT_CAPABILITIES,
+                tauri_config=args.tauri_config,
+                tauri_config_overlays=args.tauri_config_overlay,
             )
             print(_canonical_json(asdict(inspection)).decode("ascii"))
             return 0

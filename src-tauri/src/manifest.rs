@@ -31,7 +31,7 @@ const COMPONENT_STRATEGIES: [(&str, &str); 4] = [
     ("backend", "jinx-bundle"),
     ("ollama", "official-standalone"),
     ("comfyui", "separate-process"),
-    ("webview2", "microsoft-evergreen-bootstrapper"),
+    ("webview2", generated_trust::WEBVIEW2_MANIFEST_STRATEGY),
 ];
 const MAX_ARTIFACT_SIZE: u64 = i64::MAX as u64;
 
@@ -53,8 +53,8 @@ const TRUSTED_RELEASE_KEYS: &[(&str, [u8; 32])] = &[(
 
 #[cfg(debug_assertions)]
 const DEVELOPMENT_PUBLIC_KEY: [u8; 32] = [
-    0xc0, 0x0f, 0x8e, 0x1b, 0xa4, 0xe0, 0xc9, 0xd8, 0x67, 0xf2, 0xe0, 0x08, 0xff, 0xf4, 0xa6, 0x22,
-    0xf1, 0x5c, 0xe2, 0x0a, 0xae, 0xde, 0xab, 0x5d, 0xaf, 0xce, 0x8a, 0x46, 0xc5, 0x60, 0x38, 0x4e,
+    0x12, 0x96, 0x11, 0x2f, 0xbc, 0xc6, 0xb8, 0xd1, 0x2f, 0x24, 0x7b, 0x41, 0x31, 0x4e, 0x7b, 0xc7,
+    0x48, 0x91, 0x2b, 0xec, 0x1d, 0x73, 0x8f, 0x51, 0xd6, 0xef, 0x28, 0x9a, 0xfa, 0x6b, 0x70, 0xe1,
 ];
 
 #[derive(Debug, Clone)]
@@ -882,10 +882,20 @@ fn validate_manifest(manifest: &Manifest, allow_development: bool) -> Result<(),
                 "payload.components.{name}.strategy is not the accepted strategy"
             )));
         }
-        if component.artifact_ids.is_empty() {
+        if name == "webview2" && component.version != "0.0.0" {
+            return Err(ManifestError::new(
+                "payload.components.webview2.version must be the dynamic-policy sentinel 0.0.0",
+            ));
+        }
+        if name != "webview2" && component.artifact_ids.is_empty() {
             return Err(ManifestError::new(format!(
                 "payload.components.{name}.artifact_ids cannot be empty"
             )));
+        }
+        if name == "webview2" && !component.artifact_ids.is_empty() {
+            return Err(ManifestError::new(
+                "payload.components.webview2.artifact_ids must be empty for its dynamic strategy",
+            ));
         }
         for artifact_id in &component.artifact_ids {
             expect_artifact_id(
@@ -922,6 +932,11 @@ fn validate_manifest(manifest: &Manifest, allow_development: bool) -> Result<(),
             return Err(ManifestError::new(format!(
                 "{path}.component is unknown"
             )));
+        }
+        if artifact.component == "webview2" {
+            return Err(ManifestError::new(
+                "payload.artifacts cannot stage a dynamic webview2 component",
+            ));
         }
         expect_version(&artifact.version, &format!("{path}.version"))?;
         expect_url(&artifact.url, &format!("{path}.url"), allow_development)?;
@@ -1428,6 +1443,16 @@ mod tests {
 
     #[test]
     fn development_fixture_verifies_only_with_explicit_debug_policy() {
+        assert_eq!(
+            generated_trust::WEBVIEW2_TAURI_INSTALL_MODE,
+            "downloadBootstrapper"
+        );
+        assert_eq!(
+            generated_trust::WEBVIEW2_MANIFEST_STRATEGY,
+            "microsoft-evergreen-bootstrapper"
+        );
+        assert!(generated_trust::WEBVIEW2_TAURI_INSTALL_SILENT);
+        assert!(!generated_trust::WEBVIEW2_RUNTIME_BYTES_BUNDLED);
         let verified = verify_envelope(DEVELOPMENT_ENVELOPE, Some(&target("0.1.2")), true)
             .expect("development fixture should verify in debug tests");
         assert_eq!(verified.envelope.key_id, "dev-example-2026");

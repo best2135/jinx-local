@@ -48,16 +48,16 @@ notice files and source offers must be shipped or published as recorded.
 - Notice evidence: placeholder (notices/ruff.txt)
 - Source: https://example.invalid/ruff/source @ example-only
 - Source offer: placeholder (https://example.invalid/source-offers/ruff)
-- Artifact SHA-256: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
+- Artifact bytes: none (metadata-only; no Jinx-staged artifact)
 
-## Microsoft WebView2 Evergreen bootstrapper 123.0.0.0
-- Component: webview2-bootstrapper
+## Microsoft WebView2 dynamic Evergreen runtime 0.0.0
+- Component: webview2-runtime
 - License: LicenseRef-Microsoft-WebView2 (https://example.invalid/licenses/webview2-eula)
 - Redistribution: conditional
 - Notice evidence: placeholder (notices/webview2.txt)
 - Source: https://example.invalid/webview2/distribution @ example-only
 - Source offer: placeholder (https://example.invalid/source-offers/webview2)
-- Artifact SHA-256: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
+- Artifact bytes: none (metadata-only; Microsoft-managed dynamic Evergreen)
 
 ## Release blockers
 - comfyui-gpl-notice [comfyui-runtime]: ComfyUI GPL notice must be included
@@ -66,37 +66,30 @@ notice files and source offers must be shipped or published as recorded.
 - component-build-not-reproducible [comfyui-runtime]: component build is not marked reproducible
 - component-build-not-reproducible [jinx-installer]: component build is not marked reproducible
 - component-build-not-reproducible [ollama-standalone]: component build is not marked reproducible
-- component-build-not-reproducible [webview2-bootstrapper]: component build is not marked reproducible
 - component-hash-unverified [backend-bundle]: component hash was not verified against built bytes
 - component-hash-unverified [comfyui-runtime]: component hash was not verified against built bytes
 - component-hash-unverified [jinx-installer]: component hash was not verified against built bytes
 - component-hash-unverified [ollama-standalone]: component hash was not verified against built bytes
-- component-hash-unverified [webview2-bootstrapper]: component hash was not verified against built bytes
 - component-notice-missing [backend-bundle]: component notice is missing or a placeholder
 - component-notice-missing [comfyui-runtime]: component notice is missing or a placeholder
 - component-notice-missing [jinx-installer]: component notice is missing or a placeholder
 - component-notice-missing [ollama-standalone]: component notice is missing or a placeholder
-- component-notice-missing [webview2-bootstrapper]: component notice is missing or a placeholder
 - component-redistribution-evidence-missing [backend-bundle]: redistribution evidence is missing or a placeholder
 - component-redistribution-evidence-missing [comfyui-runtime]: redistribution evidence is missing or a placeholder
 - component-redistribution-evidence-missing [jinx-installer]: redistribution evidence is missing or a placeholder
 - component-redistribution-evidence-missing [ollama-standalone]: redistribution evidence is missing or a placeholder
-- component-redistribution-evidence-missing [webview2-bootstrapper]: redistribution evidence is missing or a placeholder
 - component-size-unverified [backend-bundle]: component size was not verified against built bytes
 - component-size-unverified [comfyui-runtime]: component size was not verified against built bytes
 - component-size-unverified [jinx-installer]: component size was not verified against built bytes
 - component-size-unverified [ollama-standalone]: component size was not verified against built bytes
-- component-size-unverified [webview2-bootstrapper]: component size was not verified against built bytes
 - component-source-offer-missing [backend-bundle]: component source offer is missing or a placeholder
 - component-source-offer-missing [comfyui-runtime]: component source offer is missing or a placeholder
 - component-source-offer-missing [jinx-installer]: component source offer is missing or a placeholder
 - component-source-offer-missing [ollama-standalone]: component source offer is missing or a placeholder
-- component-source-offer-missing [webview2-bootstrapper]: component source offer is missing or a placeholder
 - component-unaudited [backend-bundle]: component audit status is not audited
 - component-unaudited [comfyui-runtime]: component audit status is not audited
 - component-unaudited [jinx-installer]: component audit status is not audited
 - component-unaudited [ollama-standalone]: component audit status is not audited
-- component-unaudited [webview2-bootstrapper]: component audit status is not audited
 - cpython-license [backend-bundle]: CPython must retain the PSF-2.0 license
 - cpython-notices [backend-bundle]: CPython PSF notices or source offer are missing
 - ffmpeg-gpl-source [comfyui-runtime]: GPL FFmpeg features require an exact corresponding-source offer and notice
@@ -111,6 +104,6 @@ notice files and source offers must be shipped or published as recorded.
 - runtime-manifest-artifact-unaudited [backend-bundle]: manifest artifact backend-bundle is not audited
 - runtime-manifest-artifact-unaudited [comfyui-runtime]: manifest artifact comfyui-runtime is not audited
 - runtime-manifest-artifact-unaudited [ollama-standalone]: manifest artifact ollama-standalone is not audited
-- runtime-manifest-artifact-unaudited [webview2-bootstrapper]: manifest artifact webview2-bootstrapper is not audited
 - runtime-manifest-provenance-binding [comfyui-runtime]: source provenance disagrees with manifest artifact comfyui-runtime
-- webview2-eula [webview2-bootstrapper]: WebView2 runtime strategy lacks verified EULA/redistribution evidence
+- webview2-eula [webview2-runtime]: WebView2 runtime strategy lacks verified EULA/redistribution evidence
+- webview2-evidence [webview2-runtime]: WebView2 dynamic strategy evidence is incomplete

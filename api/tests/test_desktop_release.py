@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -7,12 +8,15 @@ import tempfile
 import unittest
 from dataclasses import asdict
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts.desktop_release import (
     DesktopReleaseError,
     find_nsis_installer,
+    inspect_desktop_bundle_config,
     inspect_installer,
     stage_installer,
+    validate_webview2_manifest_binding,
     verify_release_inputs,
 )
 
@@ -41,6 +45,7 @@ class DesktopReleaseHelperTests(unittest.TestCase):
             "expected_compliance": "blocked",
             "allow_development": True,
             "expected_app_version": "0.1.0",
+            "tauri_config": ROOT / "src-tauri" / "tauri.conf.json",
         }
         first = verify_release_inputs(**kwargs)
         second = verify_release_inputs(**kwargs)
@@ -74,6 +79,8 @@ class DesktopReleaseHelperTests(unittest.TestCase):
             "--app-version",
             "0.1.0",
             "--development",
+            "--tauri-config",
+            str(ROOT / "src-tauri" / "tauri.conf.json"),
         ]
         first_run = subprocess.run(command, check=True, capture_output=True, text=True)
         second_run = subprocess.run(command, check=True, capture_output=True, text=True)
@@ -98,6 +105,7 @@ class DesktopReleaseHelperTests(unittest.TestCase):
                     compliance_report=COMPLIANCE_REPORT,
                     expected_compliance="blocked",
                     allow_development=True,
+                    tauri_config=ROOT / "src-tauri" / "tauri.conf.json",
                 )
         with self.assertRaisesRegex(DesktopReleaseError, "compliance outcome"):
             verify_release_inputs(
@@ -110,6 +118,152 @@ class DesktopReleaseHelperTests(unittest.TestCase):
                 compliance_report=COMPLIANCE_REPORT,
                 expected_compliance="pass",
                 allow_development=True,
+                tauri_config=ROOT / "src-tauri" / "tauri.conf.json",
+            )
+
+    def test_webview2_manifest_strategy_is_bound_to_tauri_install_mode(self):
+        config = inspect_desktop_bundle_config(
+            ROOT / "src-tauri" / "tauri.conf.json",
+            expected_version="0.1.0",
+            package_json=ROOT / "package.json",
+            lockfile=ROOT / "package-lock.json",
+        )
+        envelope = json.loads(RUNTIME_ENVELOPE.read_text(encoding="utf-8"))
+        payload = envelope["payload"]
+        binding = validate_webview2_manifest_binding(
+            payload,
+            tauri_install_mode=config.webview_install_mode,
+            tauri_runtime_bundled=config.webview_runtime_bundled,
+        )
+        self.assertEqual(binding.manifest_strategy, "microsoft-evergreen-bootstrapper")
+        self.assertFalse(binding.runtime_bytes_bundled)
+
+        payload["components"]["webview2"]["strategy"] = "microsoft-fixed-runtime"
+        with self.assertRaisesRegex(DesktopReleaseError, "WebView2 strategy mismatch"):
+            validate_webview2_manifest_binding(
+                payload,
+                tauri_install_mode=config.webview_install_mode,
+                tauri_runtime_bundled=config.webview_runtime_bundled,
+            )
+
+    def test_webview2_embedded_tauri_modes_fail_closed_until_manifest_supports_them(self):
+        config = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+        config["bundle"]["windows"]["webviewInstallMode"] = {
+            "type": "embedBootstrapper",
+            "silent": True,
+        }
+        with tempfile.TemporaryDirectory(prefix="jinx-desktop-webview-config-test-") as directory:
+            config_path = Path(directory) / "tauri.conf.json"
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            with self.assertRaisesRegex(DesktopReleaseError, "WebView2 install mode"):
+                inspect_desktop_bundle_config(config_path, expected_version="0.1.0")
+            with self.assertRaisesRegex(DesktopReleaseError, "WebView2 install mode"):
+                verify_release_inputs(
+                    runtime_manifest=RUNTIME_ENVELOPE,
+                    runtime_public_key=RUNTIME_PUBLIC_KEY,
+                    runtime_key_id="dev-example-2026",
+                    catalog_envelope=CATALOG_ENVELOPE,
+                    catalog_public_key=CATALOG_PUBLIC_KEY,
+                    catalog_key_id="dev-catalog-2026",
+                    compliance_report=COMPLIANCE_REPORT,
+                    expected_compliance="blocked",
+                    allow_development=True,
+                    expected_app_version="0.1.0",
+                    tauri_config=config_path,
+                )
+
+    def test_tauri_sign_only_overlay_preserves_the_webview_binding(self):
+        sign_overlay = {
+            "bundle": {
+                "windows": {
+                    "signCommand": {
+                        "cmd": "pwsh",
+                        "args": ["scripts/desktop_sign.ps1", "%1"],
+                    }
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory(prefix="jinx-desktop-sign-overlay-test-") as directory:
+            overlay_path = Path(directory) / "signing.json"
+            overlay_path.write_text(json.dumps(sign_overlay), encoding="utf-8")
+            config = inspect_desktop_bundle_config(
+                ROOT / "src-tauri" / "tauri.conf.json",
+                expected_version="0.1.0",
+                config_overlays=(overlay_path,),
+            )
+        self.assertEqual(config.webview_install_mode, "downloadBootstrapper")
+        self.assertTrue(config.webview_install_silent)
+        self.assertFalse(config.webview_runtime_bundled)
+
+    def test_tauri_config_environment_overlay_uses_recursive_cli_merge(self):
+        overlay = {
+            "bundle": {
+                "windows": {
+                    "signCommand": {
+                        "cmd": "pwsh",
+                        "args": ["scripts/desktop_sign.ps1", "%1"],
+                    }
+                }
+            }
+        }
+        with patch.dict(os.environ, {"TAURI_CONFIG": json.dumps(overlay)}):
+            config = inspect_desktop_bundle_config(
+                ROOT / "src-tauri" / "tauri.conf.json",
+                expected_version="0.1.0",
+            )
+        self.assertEqual(config.webview_install_mode, "downloadBootstrapper")
+        self.assertTrue(config.webview_install_silent)
+
+    def test_tauri_cli_overlay_cannot_change_webview_mode_or_silence(self):
+        malicious_overlays = (
+            {"bundle": {"windows": {"webviewInstallMode": {"type": "embedBootstrapper", "silent": True}}}},
+            {"bundle": {"windows": {"webviewInstallMode": {"type": "downloadBootstrapper", "silent": False}}}},
+        )
+        for overlay in malicious_overlays:
+            with self.subTest(overlay=overlay):
+                with self.assertRaisesRegex(DesktopReleaseError, "WebView2"):
+                    inspect_desktop_bundle_config(
+                        ROOT / "src-tauri" / "tauri.conf.json",
+                        expected_version="0.1.0",
+                        config_overlays=(overlay,),
+                    )
+
+    def test_windows_platform_config_is_merged_before_cli_overlay(self):
+        base = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+        platform = {
+            "bundle": {
+                "windows": {
+                    "webviewInstallMode": {"type": "downloadBootstrapper", "silent": True},
+                    "nsis": {"installMode": "currentUser"},
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory(prefix="jinx-desktop-platform-config-test-") as directory:
+            root = Path(directory)
+            base_path = root / "tauri.conf.json"
+            base_path.write_text(json.dumps(base), encoding="utf-8")
+            (root / "tauri.windows.conf.json").write_text(json.dumps(platform), encoding="utf-8")
+            config = inspect_desktop_bundle_config(base_path, expected_version="0.1.0")
+        self.assertEqual(config.webview_install_mode, "downloadBootstrapper")
+        self.assertEqual(config.install_mode, "currentUser")
+
+    def test_manifest_webview_artifact_contradiction_fails_closed(self):
+        payload = json.loads(RUNTIME_ENVELOPE.read_text(encoding="utf-8"))["payload"]
+        payload["components"]["webview2"]["artifact_ids"] = ["webview2-bootstrapper"]
+        with self.assertRaisesRegex(DesktopReleaseError, "must not stage proprietary"):
+            validate_webview2_manifest_binding(
+                payload,
+                tauri_install_mode="downloadBootstrapper",
+                tauri_runtime_bundled=False,
+            )
+
+        payload["components"]["webview2"]["artifact_ids"] = []
+        payload["artifacts"].append({"component": "webview2", "id": "webview2-bootstrapper"})
+        with self.assertRaisesRegex(DesktopReleaseError, "staged WebView2 artifact"):
+            validate_webview2_manifest_binding(
+                payload,
+                tauri_install_mode="downloadBootstrapper",
+                tauri_runtime_bundled=False,
             )
 
     def test_compliance_report_must_bind_to_the_verified_manifest(self):
@@ -129,6 +283,7 @@ class DesktopReleaseHelperTests(unittest.TestCase):
                     compliance_report=report_path,
                     expected_compliance="blocked",
                     allow_development=True,
+                    tauri_config=ROOT / "src-tauri" / "tauri.conf.json",
                 )
 
     def test_runtime_envelope_is_not_eol_normalized_by_git(self):
@@ -284,6 +439,8 @@ class DesktopReleaseHelperTests(unittest.TestCase):
         self.assertIn("name: desktop-release", release)
         self.assertIn("WINDOWS_CODESIGN_CERTIFICATE_BASE64", release)
         self.assertNotIn("softprops/action-gh-release", release)
+        self.assertIn("--runtime-manifest runtime-manifests/development/envelope.json", verification)
+        self.assertIn('--runtime-manifest "${{ inputs.runtime_manifest }}"', release)
 
     def test_unsigned_verification_runs_on_desktop_branch_without_process_smoke(self):
         verification = (ROOT / ".github" / "workflows" / "desktop-verification.yml").read_text(encoding="utf-8")

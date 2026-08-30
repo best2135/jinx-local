@@ -15,10 +15,21 @@ const CATALOG_KEY_ID_ENV: &str = "JINX_MODEL_CATALOG_KEY_ID";
 const CATALOG_BOOTSTRAP_KEY_ID_ENV: &str = "JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID";
 const UPDATE_PUBLIC_KEY_ENV: &str = "JINX_UPDATE_PUBLIC_KEY";
 const UPDATE_KEY_ID_ENV: &str = "JINX_UPDATE_KEY_ID";
+const TAURI_CONFIG_ENV: &str = "TAURI_CONFIG";
 
 const RUNTIME_DEVELOPMENT_KEY_ID: &str = "dev-example-2026";
 const CATALOG_DEVELOPMENT_KEY_ID: &str = "dev-catalog-2026";
 const UPDATE_DEVELOPMENT_KEY_ID: &str = "dev-updates-2026";
+
+const WEBVIEW2_DOWNLOAD_BOOTSTRAPPER_MODE: &str = "downloadBootstrapper";
+const WEBVIEW2_MANIFEST_STRATEGY: &str = "microsoft-evergreen-bootstrapper";
+
+struct WebView2Config {
+    install_mode: String,
+    install_silent: bool,
+    manifest_strategy: &'static str,
+    runtime_bytes_bundled: bool,
+}
 
 #[derive(Clone, Copy)]
 struct TrustMaterial {
@@ -51,9 +62,12 @@ fn main() {
         "JINX_MODEL_CATALOG_BOOTSTRAP_VERSION",
         UPDATE_PUBLIC_KEY_ENV,
         UPDATE_KEY_ID_ENV,
+        TAURI_CONFIG_ENV,
     ] {
         println!("cargo:rerun-if-env-changed={variable}");
     }
+    println!("cargo:rerun-if-changed=tauri.conf.json");
+    println!("cargo:rerun-if-changed=tauri.windows.conf.json");
     println!("cargo:rerun-if-changed=../runtime-manifests/development/public-key.pub");
     println!("cargo:rerun-if-changed=../model-catalog/development/public-key.pub");
     println!("cargo:rerun-if-changed=../update-manifests/development/public-key.pub");
@@ -72,15 +86,166 @@ fn main() {
             "{TRUST_MODE_ENV} must be {DEVELOPMENT_MODE:?} or {PRODUCTION_MODE:?}, got {other:?}"
         ),
     };
+    let webview = read_webview2_config();
     let output = PathBuf::from(
         env::var_os("OUT_DIR").expect("Cargo must provide OUT_DIR for trust-key generation"),
     )
     .join("jinx_trust_keys.rs");
-    fs::write(&output, render_trust_material(material)).unwrap_or_else(|error| {
+    fs::write(&output, render_trust_material(material, &webview)).unwrap_or_else(|error| {
         panic!("could not write generated trust-key module {}: {error}", output.display())
     });
 
     tauri_build::build()
+}
+
+fn read_webview2_config() -> WebView2Config {
+    let root = PathBuf::from(
+        env::var_os("CARGO_MANIFEST_DIR").expect("Cargo must provide CARGO_MANIFEST_DIR"),
+    );
+    let path = root.join("tauri.conf.json");
+    let mut config = read_json_object(&path, "Tauri config");
+    if target_is_windows() {
+        let platform_path = root.join("tauri.windows.conf.json");
+        if platform_path.exists() || platform_path.is_symlink() {
+            merge_json(
+                &mut config,
+                read_json_object(&platform_path, "Tauri Windows platform config"),
+            );
+        }
+    }
+    if let Some(overlay) = env::var_os(TAURI_CONFIG_ENV) {
+        let raw = overlay.to_string_lossy();
+        merge_json(&mut config, read_tauri_overlay(&root, &raw));
+    }
+    reject_bundled_runtime_payloads(&config);
+    let webview = config
+        .get("bundle")
+        .and_then(|bundle| bundle.get("windows"))
+        .and_then(|windows| windows.get("webviewInstallMode"))
+        .and_then(serde_json::Value::as_object)
+        .unwrap_or_else(|| panic!("Tauri config is missing bundle.windows.webviewInstallMode"));
+    let install_mode = webview
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("Tauri WebView2 install mode must declare a string type"));
+    if install_mode != WEBVIEW2_DOWNLOAD_BOOTSTRAPPER_MODE {
+        panic!(
+            "Tauri WebView2 install mode {install_mode:?} has no signed runtime-manifest binding; "
+                "only {WEBVIEW2_DOWNLOAD_BOOTSTRAPPER_MODE:?} is supported"
+        );
+    }
+    let install_silent = webview.get("silent").and_then(serde_json::Value::as_bool);
+    if install_silent != Some(true) {
+        panic!("Tauri WebView2 download bootstrapper must explicitly set silent=true");
+    }
+    WebView2Config {
+        install_mode: install_mode.to_owned(),
+        install_silent: true,
+        manifest_strategy: WEBVIEW2_MANIFEST_STRATEGY,
+        runtime_bytes_bundled: false,
+    }
+}
+
+fn reject_bundled_runtime_payloads(config: &serde_json::Value) {
+    let bundle = config.get("bundle").and_then(serde_json::Value::as_object);
+    for field in ["resources", "externalBin"] {
+        let value = bundle.and_then(|value| value.get(field));
+        let non_empty = match value {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Array(values)) => !values.is_empty(),
+            Some(serde_json::Value::Object(values)) => !values.is_empty(),
+            Some(_) => true,
+        };
+        if non_empty {
+            panic!(
+                "Tauri bundle.{field} must remain empty; managed runtime bytes are not authorized in the shell"
+            );
+        }
+    }
+}
+
+fn target_is_windows() -> bool {
+    env::var("CARGO_CFG_TARGET_OS")
+        .or_else(|_| {
+            env::var("TARGET").map(|target| {
+                target
+                    .split('-')
+                    .nth(2)
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+        })
+        .map(|target| target == "windows")
+        .unwrap_or(false)
+}
+
+fn read_json_object(path: &Path, label: &str) -> serde_json::Value {
+    if fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        panic!("{label} must not be a symlink: {}", path.display());
+    }
+    let raw = fs::read_to_string(path).unwrap_or_else(|error| {
+        panic!("could not read {label} {}: {error}", path.display())
+    });
+    let value: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|error| {
+        panic!("{label} {} is not valid JSON: {error}", path.display())
+    });
+    if !value.is_object() {
+        panic!("{label} {} must be a JSON object", path.display());
+    }
+    value
+}
+
+fn read_tauri_overlay(root: &Path, raw: &str) -> serde_json::Value {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        panic!("{TAURI_CONFIG_ENV} must contain a JSON object or config path");
+    }
+    if trimmed.starts_with('{') {
+        let value: serde_json::Value = serde_json::from_str(trimmed).unwrap_or_else(|error| {
+            panic!("{TAURI_CONFIG_ENV} is not valid JSON: {error}")
+        });
+        if !value.is_object() {
+            panic!("{TAURI_CONFIG_ENV} JSON must be an object");
+        }
+        return value;
+    }
+    let candidate = PathBuf::from(trimmed);
+    let path = if candidate.is_absolute() {
+        candidate
+    } else if let Ok(current) = env::current_dir() {
+        let current_candidate = current.join(&candidate);
+        if current_candidate.exists() || current_candidate.is_symlink() {
+            current_candidate
+        } else {
+            root.join(candidate)
+        }
+    } else {
+        root.join(candidate)
+    };
+    read_json_object(&path, "Tauri CLI config overlay")
+}
+
+fn merge_json(base: &mut serde_json::Value, overlay: serde_json::Value) {
+    if base.is_object() && overlay.is_object() {
+        let overlay_object = overlay
+            .as_object()
+            .expect("JSON object was checked before merging");
+        let base_object = base
+            .as_object_mut()
+            .expect("JSON object was checked before merging");
+        for (key, value) in overlay_object {
+            if let Some(current) = base_object.get_mut(key) {
+                merge_json(current, value.clone());
+            } else {
+                base_object.insert(key.clone(), value.clone());
+            }
+        }
+    } else {
+        *base = overlay;
+    }
 }
 
 fn production_material() -> TrustMaterial {
@@ -296,7 +461,7 @@ fn leak_string(value: String) -> &'static str {
     Box::leak(value.into_boxed_str())
 }
 
-fn render_trust_material(material: TrustMaterial) -> String {
+fn render_trust_material(material: TrustMaterial, webview: &WebView2Config) -> String {
     format!(
         "// Generated by src-tauri/build.rs; do not edit.\n\
          pub(crate) const TRUST_MODE: &str = {mode:?};\n\
@@ -306,7 +471,11 @@ fn render_trust_material(material: TrustMaterial) -> String {
          pub(crate) const RUNTIME_KEY_ID: &str = {runtime_id:?};\n\
          pub(crate) const RUNTIME_PUBLIC_KEY: [u8; 32] = {runtime_key};\n\
          pub(crate) const CATALOG_KEY_ID: &str = {catalog_id:?};\n\
-         pub(crate) const CATALOG_PUBLIC_KEY: [u8; 32] = {catalog_key};\n",
+         pub(crate) const CATALOG_PUBLIC_KEY: [u8; 32] = {catalog_key};\n\
+         pub(crate) const WEBVIEW2_TAURI_INSTALL_MODE: &str = {webview_mode:?};\n\
+         pub(crate) const WEBVIEW2_TAURI_INSTALL_SILENT: bool = {webview_silent};\n\
+         pub(crate) const WEBVIEW2_MANIFEST_STRATEGY: &str = {webview_strategy:?};\n\
+         pub(crate) const WEBVIEW2_RUNTIME_BYTES_BUNDLED: bool = {webview_bundled};\n",
         mode = material.mode,
         ready = material.production_ready,
         update_id = material.update_key_id,
@@ -315,6 +484,10 @@ fn render_trust_material(material: TrustMaterial) -> String {
         runtime_key = rust_bytes(&material.runtime_public_key),
         catalog_id = material.catalog_key_id,
         catalog_key = rust_bytes(&material.catalog_public_key),
+        webview_mode = &webview.install_mode,
+        webview_silent = webview.install_silent,
+        webview_strategy = webview.manifest_strategy,
+        webview_bundled = webview.runtime_bytes_bundled,
     )
 }
 

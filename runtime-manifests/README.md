@@ -19,6 +19,12 @@ downloads use their own signed catalog and license flow.
   `chat`, `image`, and `video` capability status.
 - `components` must contain exactly `backend`, `ollama`, `comfyui`, and
   `webview2`, each with its accepted strategy, version, and artifact IDs.
+  WebView2's Microsoft-managed Evergreen strategy is the one exception:
+  `components.webview2.artifact_ids` must be an empty array because Tauri
+  invokes Microsoft's online bootstrapper; Jinx does not stage WebView2
+  bytes. Its component version is the `0.0.0` dynamic-policy sentinel, not an
+  assertion about the installed Microsoft runtime. All other components must
+  reference one or more artifacts.
 - `artifacts` contains one or more sorted records. Each record has an HTTPS
   URL, safe download filename, positive byte size, lowercase SHA-256 digest,
   SPDX/license notice, source revision, audit status, SBOM URL, and notices
@@ -105,6 +111,27 @@ python scripts/runtime_manifest.py verify release-envelope.json \
 explicit paths. Omitting both verifies the signed contract but not downloaded
 bytes. The Tauri installer should use the same artifact checks before moving
 files into managed runtime directories.
+
+### WebView2 packaging binding
+
+The first desktop release has one deliberately explicit WebView2 mapping:
+
+```text
+Tauri bundle.windows.webviewInstallMode = { type: "downloadBootstrapper", silent: true }
+runtime manifest components.webview2.strategy = "microsoft-evergreen-bootstrapper"
+Jinx-staged WebView2 artifact IDs = []
+proprietary WebView2 bytes bundled by Jinx = false
+```
+
+`scripts/desktop_release.py` checks this relationship during both the
+packaging preflight and signed-input verification. The Tauri build script
+reads the effective checked-in, platform, and CLI-overlay config and embeds
+the same mapping into the shell; the native manifest verifier rejects a
+signed manifest with any other WebView2 strategy or a staged WebView2
+artifact. Embedded bootstrapper, offline-installer, and fixed-runtime modes
+are intentionally rejected until each has a distinct exact-byte manifest
+design and Microsoft redistribution review. This keeps config drift from
+silently adding proprietary runtime bytes to an installer.
 
 The development fixture is intentionally not a release:
 

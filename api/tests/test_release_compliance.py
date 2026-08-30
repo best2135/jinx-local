@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from scripts.release_compliance import (
+    NO_ARTIFACT_SHA256,
     ComplianceError,
     audit_inventory,
     build_report,
@@ -74,8 +75,14 @@ class ReleaseComplianceTests(unittest.TestCase):
         inventory = self._replace_example_urls(copy.deepcopy(load_json(DEVELOPMENT_INVENTORY)))
         for component in inventory["components"]:
             component["audit_status"] = "audited"
-            component["hash_verified"] = True
-            component["size_verified"] = True
+            if component["distribution"] == "metadata-only":
+                component["sha256"] = NO_ARTIFACT_SHA256
+                component["size_bytes"] = 0
+                component["hash_verified"] = False
+                component["size_verified"] = False
+            else:
+                component["hash_verified"] = True
+                component["size_verified"] = True
             component["source_offer"]["status"] = "available"
             component["notice"]["status"] = "included"
             component["redistribution_evidence"]["status"] = "verified"
@@ -160,6 +167,76 @@ class ReleaseComplianceTests(unittest.TestCase):
         inventory, runtime = self.verified_clean_release()
         result = audit_inventory(inventory, runtime)
         self.assertTrue(result.passed, build_report(result))
+
+    def test_dynamic_webview_metadata_cannot_bind_staged_bytes(self):
+        inventory, _ = self.clean_release()
+        webview = next(item for item in inventory["components"] if item["id"] == "webview2-runtime")
+        webview["distribution"] = "external-runtime"
+        webview["sha256"] = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+        webview["size_bytes"] = 1
+        webview["hash_verified"] = True
+        webview["size_verified"] = True
+        webview["manifest_artifact_id"] = "webview2-bootstrapper"
+        with self.assertRaisesRegex(ComplianceError, "production metadata-only component for WebView2"):
+            validate_inventory(inventory)
+
+    def test_dynamic_webview_evidence_remains_blocked_until_audited(self):
+        inventory, runtime = self.verified_clean_release()
+        webview = next(item for item in inventory["components"] if item["id"] == "webview2-runtime")
+        webview["audit_status"] = "placeholder"
+        inventory["controls"]["webview2"]["redistribution_status"] = "verified"
+        result = audit_inventory(inventory, runtime)
+        self.assertIn("webview2-evidence", {item["code"] for item in result.blockers})
+
+    def test_dynamic_webview_inventory_is_bound_to_zero_staged_bytes(self):
+        inventory, runtime = self.verified_clean_release()
+        webview = next(item for item in inventory["components"] if item["id"] == "webview2-runtime")
+        self.assertEqual(webview["distribution"], "metadata-only")
+        self.assertEqual(webview["size_bytes"], 0)
+        self.assertEqual(webview["sha256"], NO_ARTIFACT_SHA256)
+        self.assertFalse(webview["hash_verified"])
+        self.assertFalse(webview["size_verified"])
+        result = audit_inventory(inventory, runtime)
+        self.assertTrue(result.passed, build_report(result))
+
+        for field, value in (
+            ("size_bytes", 1),
+            ("size_bytes", 0.0),
+            ("sha256", "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"),
+            ("hash_verified", True),
+        ):
+            changed = copy.deepcopy(inventory)
+            changed_webview = next(item for item in changed["components"] if item["id"] == "webview2-runtime")
+            changed_webview[field] = value
+            with self.subTest(field=field):
+                with self.assertRaises(ComplianceError):
+                    validate_inventory(changed)
+
+    def test_dynamic_webview_strategy_and_component_identity_are_bound(self):
+        inventory, _ = self.clean_release()
+        inventory["controls"]["webview2"]["strategy"] = "standalone"
+        with self.assertRaisesRegex(ComplianceError, "evergreen-bootstrapper"):
+            validate_inventory(inventory)
+
+        inventory, _ = self.clean_release()
+        inventory["controls"]["webview2"]["component_id"] = "ruff-dev"
+        with self.assertRaisesRegex(ComplianceError, "production metadata-only component for WebView2"):
+            validate_inventory(inventory)
+
+    def test_sbom_and_provenance_do_not_present_dynamic_webview_as_artifact(self):
+        inventory, runtime = self.verified_clean_release()
+        result = audit_inventory(inventory, runtime)
+        output_dir = self.temp_path / "dynamic-webview-bundle"
+        generate_bundle(inventory, output_dir, runtime)
+        sbom = json.loads((output_dir / "sbom.cyclonedx.json").read_text(encoding="utf-8"))
+        webview_sbom = next(item for item in sbom["components"] if item["bom-ref"] == "webview2-runtime")
+        self.assertNotIn("hashes", webview_sbom)
+        self.assertIn({"name": "jinx:artifact-bytes", "value": "none"}, webview_sbom["properties"])
+        provenance = json.loads((output_dir / "provenance.json").read_text(encoding="utf-8"))
+        webview_provenance = next(item for item in provenance["components"] if item["id"] == "webview2-runtime")
+        self.assertIsNone(webview_provenance["sha256"])
+        self.assertEqual(webview_provenance["artifact_bytes"], "none")
+        self.assertTrue(result.passed)
 
     def test_deterministic_bundle_outputs(self):
         inventory, runtime = self.verified_clean_release()

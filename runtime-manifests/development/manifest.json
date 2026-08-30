@@ -59,26 +59,6 @@
       "size_bytes": 1,
       "url": "https://example.invalid/artifacts/ollama-0.12.0.zip",
       "version": "0.12.0"
-    },
-    {
-      "component": "webview2",
-      "download_name": "webview2-evergreen-bootstrapper.exe",
-      "id": "webview2-bootstrapper",
-      "license": {
-        "notice_url": "https://example.invalid/notices/webview2.txt",
-        "spdx_id": "LicenseRef-Microsoft-WebView2"
-      },
-      "provenance": {
-        "audit_status": "example-only",
-        "notices_url": "https://example.invalid/notices/webview2.json",
-        "sbom_url": "https://example.invalid/sbom/webview2.json",
-        "source_revision": "example-only",
-        "source_url": "https://example.invalid/webview2/distribution"
-      },
-      "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
-      "size_bytes": 1,
-      "url": "https://example.invalid/artifacts/webview2-evergreen-bootstrapper.exe",
-      "version": "123.0.0.0"
     }
   ],
   "bundled_models": [],
@@ -121,9 +101,9 @@
       "version": "0.12.0"
     },
     "webview2": {
-      "artifact_ids": ["webview2-bootstrapper"],
+      "artifact_ids": [],
       "strategy": "microsoft-evergreen-bootstrapper",
-      "version": "123.0.0.0"
+      "version": "0.0.0"
     }
   },
   "manifest_id": "jinx-desktop-0.1.0-windows-x86_64",

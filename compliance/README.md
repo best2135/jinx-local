@@ -24,13 +24,15 @@ controls = { comfyui, ffmpeg, ollama, cpython, webview2, pytorch, nvidia,
              installer }
 ```
 
-Components are sorted by unique `id`. Every component records its exact
-`version`, positive `size_bytes`, lowercase `sha256`, `hash_verified`,
+Components are sorted by unique `id`. Every distributed component records its
+exact `version`, positive `size_bytes`, lowercase `sha256`, `hash_verified`,
 `size_verified`, SPDX/custom `license_id` and URL, source URL and immutable
 revision, source-offer and notice evidence, redistribution evidence, exact
 build configuration, safe artifact path, distribution location, production
 status, audit status, and (for staged/external runtimes) the corresponding
-runtime-manifest artifact ID. Unknown fields are rejected.
+runtime-manifest artifact ID. A `metadata-only` component has no Jinx-staged
+bytes: it must use `size_bytes: 0`, the all-zero `sha256` sentinel, and false
+size/hash verification flags. Unknown fields are rejected.
 
 `controls` make high-risk release decisions explicit instead of inferring them
 from package names:
@@ -41,8 +43,11 @@ from package names:
   always blocks, and GPL features require a source offer and notices.
 - Ollama must be the official standalone ZIP with its notices.
 - CPython must be the embeddable ZIP with PSF notices.
-- WebView2 must record its Evergreen/fixed/standalone strategy and verified
-  EULA/redistribution evidence.
+- WebView2 must record the supported `evergreen-bootstrapper` strategy and
+  verified EULA/redistribution evidence. Its inventory row is metadata-only and
+  the runtime manifest contains no WebView2 artifact bytes; Tauri invokes
+  Microsoft's online bootstrapper. Fixed-version and standalone strategies
+  remain rejected until they have a distinct exact-byte contract and audit.
 - PyTorch must list the exact wheel licenses and notices.
 - NVIDIA permits only an audited runtime-DLL allowlist. The driver and full
   CUDA Toolkit are host prerequisites and are never bundled.

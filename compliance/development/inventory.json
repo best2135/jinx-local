@@ -10,8 +10,8 @@
   },
   "runtime_manifest": {
     "manifest_id": "jinx-desktop-0.1.0-windows-x86_64",
-    "envelope_sha256": "95e502330f4d6456e764f2608270f395135474f10b7a647700c1766f4a6523b0",
-    "payload_sha256": "883a90fca6ff62e73a20c755d027468be01818a2cbe0d368893ecfbbe1827041",
+    "envelope_sha256": "e93156b31eb82049a0b6a628fc2e3b29355eb9d0b521f88f46f6a291ddd873bc",
+    "payload_sha256": "5b1f95ff1d301b9d53548c315369f7e49df610ffd4ab00ac5b8c67d7e7f0f908",
     "key_id": "dev-example-2026",
     "signature_verified": true
   },
@@ -193,8 +193,8 @@
       "name": "ruff",
       "kind": "python-wheel",
       "version": "0.9.0",
-      "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
-      "size_bytes": 1,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
       "hash_verified": false,
       "size_verified": false,
       "license_id": "MIT",
@@ -231,12 +231,12 @@
       "manifest_artifact_id": null
     },
     {
-      "id": "webview2-bootstrapper",
-      "name": "Microsoft WebView2 Evergreen bootstrapper",
+      "id": "webview2-runtime",
+      "name": "Microsoft WebView2 dynamic Evergreen runtime",
       "kind": "runtime-binary",
-      "version": "123.0.0.0",
-      "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
-      "size_bytes": 1,
+      "version": "0.0.0",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
       "hash_verified": false,
       "size_verified": false,
       "license_id": "LicenseRef-Microsoft-WebView2",
@@ -246,7 +246,7 @@
       "source_offer": {
         "status": "placeholder",
         "url": "https://example.invalid/source-offers/webview2",
-        "notes": "Microsoft runtime redistribution terms require release review."
+        "notes": "Microsoft manages the Evergreen runtime download; no Jinx runtime bytes are staged. Redistribution terms require release review."
       },
       "notice": {
         "status": "placeholder",
@@ -260,17 +260,17 @@
         "notes": "EULA and installer strategy are not audited in this fixture."
       },
       "build": {
-        "configuration": "evergreen-bootstrapper",
+        "configuration": "microsoft-managed-dynamic-evergreen",
         "toolchain": "microsoft",
         "flags": [],
         "reproducible": false,
         "ffmpeg_buildconf": null
       },
-      "artifact_path": "runtime/webview2-bootstrapper.exe",
-      "distribution": "external-runtime",
+      "artifact_path": "metadata/webview2.json",
+      "distribution": "metadata-only",
       "production": true,
       "audit_status": "placeholder",
-      "manifest_artifact_id": "webview2-bootstrapper"
+      "manifest_artifact_id": null
     }
   ],
   "controls": {
@@ -303,7 +303,7 @@
       "notice_path": "notices/backend.txt"
     },
     "webview2": {
-      "component_id": "webview2-bootstrapper",
+      "component_id": "webview2-runtime",
       "strategy": "evergreen-bootstrapper",
       "eula_url": "https://example.invalid/licenses/webview2-eula",
       "redistribution_status": "placeholder"

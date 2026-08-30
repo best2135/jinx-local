@@ -6,6 +6,10 @@ claiming that any binary, wheel, model, or license has been audited. It also
 demonstrates the known blockers: ComfyUI GPL source/notice evidence, FFmpeg
 nonfree flags, NVIDIA toolkit/driver distribution, missing runtime notices,
 Ruff in production metadata, and model weights declared in installer controls.
+The WebView2 row is metadata-only: Microsoft/Tauri owns the online Evergreen
+bootstrapper and no WebView2 executable is staged by Jinx. It uses the explicit
+zero-byte/all-zero-digest sentinel, and its EULA evidence remains a deliberate
+release blocker until audited.
 
 Regenerate the checked-in blocked outputs with:
 
