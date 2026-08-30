@@ -231,6 +231,13 @@ class DesktopReleaseHelperTests(unittest.TestCase):
         self.assertIn("WINDOWS_CODESIGN_CERTIFICATE_BASE64", release)
         self.assertNotIn("softprops/action-gh-release", release)
 
+    def test_unsigned_verification_runs_on_desktop_branch_without_process_smoke(self):
+        verification = (ROOT / ".github" / "workflows" / "desktop-verification.yml").read_text(encoding="utf-8")
+        self.assertIn("branches: [master, codex/desktop-client-boundary]", verification)
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.process_smoke == true", verification)
+        self.assertIn("name: jinx-desktop-unsigned-${{ github.run_id }}", verification)
+        self.assertIn("src-tauri/target/release/bundle/nsis", verification)
+
 
 if __name__ == "__main__":
     unittest.main()

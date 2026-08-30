@@ -3,7 +3,7 @@ name: Jinx desktop unsigned verification
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [master, codex/desktop-client-boundary]
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
@@ -223,7 +223,7 @@ jobs:
           Remove-Item Env:JINX_SMOKE_SECRET -ErrorAction SilentlyContinue
 
       - name: Run optional target-only process/single-instance smoke
-        if: ${{ inputs.process_smoke == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.process_smoke == true }}
         shell: pwsh
         run: |
           $executable = Join-Path $env:GITHUB_WORKSPACE "src-tauri\target\release\jinx-desktop.exe"
