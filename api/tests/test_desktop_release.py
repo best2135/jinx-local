@@ -130,6 +130,17 @@ class DesktopReleaseHelperTests(unittest.TestCase):
                     allow_development=True,
                 )
 
+    def test_runtime_envelope_is_not_eol_normalized_by_git(self):
+        result = subprocess.run(
+            ["git", "check-attr", "text", "--", "runtime-manifests/development/envelope.json"],
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "runtime-manifests/development/envelope.json: text: unset")
+
     def test_blocked_compliance_report_cannot_claim_zero_blockers(self):
         with tempfile.TemporaryDirectory(prefix="jinx-desktop-release-report-test-") as directory:
             report_path = Path(directory) / "report.json"

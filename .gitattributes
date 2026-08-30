@@ -1,0 +1,3 @@
+# The compliance inventory binds this development envelope's raw bytes. Keep
+# Git from rewriting its LF line ending on Windows checkouts.
+/runtime-manifests/development/envelope.json -text
