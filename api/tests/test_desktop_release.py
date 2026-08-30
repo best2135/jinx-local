@@ -264,12 +264,19 @@ class DesktopReleaseHelperTests(unittest.TestCase):
     def test_workflows_are_sha_pinned_and_release_is_manual_protected(self):
         verification = (ROOT / ".github" / "workflows" / "desktop-verification.yml").read_text(encoding="utf-8")
         release = (ROOT / ".github" / "workflows" / "desktop-release.yml").read_text(encoding="utf-8")
+        cargo_manifest = (ROOT / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
+        rust_version = re.search(r'(?m)^rust-version\s*=\s*"([^"]+)"$', cargo_manifest)
+        self.assertIsNotNone(rust_version)
+        self.assertEqual(rust_version.group(1), "1.98.0")
         for workflow in (verification, release):
             self.assertIn("runs-on: windows-2022", workflow)
             self.assertIn("actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683", workflow)
             self.assertIn("actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", workflow)
             self.assertIn("actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065", workflow)
             self.assertIn("dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772", workflow)
+            workflow_rust_version = re.search(r'(?m)^\s+toolchain:\s*"([^"]+)"$', workflow)
+            self.assertIsNotNone(workflow_rust_version)
+            self.assertEqual(workflow_rust_version.group(1), rust_version.group(1))
             self.assertIn("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", workflow)
             for action in re.findall(r"uses:\s*([^\s#]+)", workflow):
                 self.assertRegex(action, r"@[0-9a-f]{40}$", action)

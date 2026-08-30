@@ -5,7 +5,7 @@ description = "Jinx local-first desktop shell"
 authors = ["Jinx contributors"]
 license = "Apache-2.0"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.98.0"
 build = "build.rs"
 
 [build-dependencies]
