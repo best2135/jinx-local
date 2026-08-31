@@ -817,6 +817,13 @@ fn redact_assignment(input: &str, key: &str, consume_to_end: bool) -> String {
     while let Some(relative) = lower[cursor..].find(&key_lower) {
         let start = cursor + relative;
         let end = start + key_lower.len();
+        let is_cli_option = start >= 2
+            && input[..start].ends_with("--")
+            && (start == 2
+                || input[..start - 2]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|character| character.is_whitespace()));
         let boundary_before = start == 0
             || !input[..start]
                 .chars()
@@ -827,7 +834,7 @@ fn redact_assignment(input: &str, key: &str, consume_to_end: bool) -> String {
                 .chars()
                 .next()
                 .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
-        if !boundary_before || !boundary_after {
+        if is_cli_option || !boundary_before || !boundary_after {
             cursor = end;
             continue;
         }
@@ -871,6 +878,13 @@ fn redact_assignment(input: &str, key: &str, consume_to_end: bool) -> String {
         redacted.push_str("<redacted>");
         output_cursor = value_end;
         if consume_to_end {
+            // The rest of a secret assignment is untrusted, but retain only
+            // placeholders already produced for paths.
+            let placeholders = preserved_redaction_placeholders(&input[value_start..]);
+            if !placeholders.is_empty() {
+                redacted.push(' ');
+                redacted.push_str(&placeholders);
+            }
             break;
         }
         cursor = value_end;
@@ -934,7 +948,21 @@ fn redact_cli_option(input: &str, key: &str, consume_to_end: bool) -> String {
             continue;
         }
         let value_end = if consume_to_end {
-            input.len()
+            input[value_start..]
+                .char_indices()
+                .find(|(offset, character)| {
+                    let absolute = value_start + *offset;
+                    *character == '-'
+                        && absolute > value_start
+                        && input[absolute..].starts_with("--")
+                        && is_redactable_cli_option(input, absolute)
+                        && input[..absolute]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|character| character.is_whitespace())
+                })
+                .map(|(offset, _)| value_start + offset)
+                .unwrap_or(input.len())
         } else {
             input[value_start..]
                 .char_indices()
@@ -946,7 +974,19 @@ fn redact_cli_option(input: &str, key: &str, consume_to_end: bool) -> String {
         redacted.push_str("<redacted>");
         output_cursor = value_end;
         if consume_to_end {
-            break;
+            // A CLI value may contain spaces; stop at the next recognized
+            // sensitive/content option so repeated options retain their
+            // deterministic redacted shape without exposing unknown suffixes.
+            if value_end == input.len() {
+                let placeholders = preserved_redaction_placeholders(&input[value_start..]);
+                if !placeholders.is_empty() {
+                    redacted.push(' ');
+                    redacted.push_str(&placeholders);
+                }
+            }
+            if value_end == input.len() {
+                break;
+            }
         }
         cursor = value_end;
     }
@@ -956,6 +996,75 @@ fn redact_cli_option(input: &str, key: &str, consume_to_end: bool) -> String {
         redacted.push_str(&input[output_cursor..]);
         redacted
     }
+}
+
+fn is_redactable_cli_option(input: &str, start: usize) -> bool {
+    let key_start = start + 2;
+    let key_end = input[key_start..]
+        .char_indices()
+        .find(|(_, character)| {
+            character.is_whitespace() || matches!(*character, '=' | ':')
+        })
+        .map(|(offset, _)| key_start + offset)
+        .unwrap_or(input.len());
+    let key = &input[key_start..key_end];
+    [
+        "api_shared_secret",
+        "api-shared-secret",
+        "api_key",
+        "api-key",
+        "api_secret",
+        "api-secret",
+        "client_secret",
+        "client-secret",
+        "access_token",
+        "access-token",
+        "refresh_token",
+        "refresh-token",
+        "internal_secret",
+        "internal-secret",
+        "authorization",
+        "cookie",
+        "hf_token",
+        "hf-token",
+        "password",
+        "secret",
+        "token",
+        "prompt",
+        "message",
+        "conversation",
+        "content",
+        "attachment",
+        "params_json",
+        "params-json",
+        "system_prompt",
+        "system-prompt",
+        "backstory",
+    ]
+    .iter()
+    .any(|candidate| candidate.eq_ignore_ascii_case(key))
+}
+
+/// Keep deterministic markers from text discarded after a secret.  Re-running
+/// path redaction here lets Windows paths remain represented without retaining
+/// any surrounding user content.
+fn preserved_redaction_placeholders(value: &str) -> String {
+    let sanitized_paths = redact_absolute_paths(value);
+    let mut cursor = 0;
+    let mut placeholders = Vec::new();
+    while let Some((offset, marker)) = ["<path>"]
+        .into_iter()
+        .filter_map(|marker| {
+            sanitized_paths[cursor..]
+                .find(marker)
+                .map(|relative| (cursor + relative, marker))
+        })
+        .min_by_key(|(offset, _)| *offset)
+    {
+        placeholders.push(marker);
+        cursor = offset + marker.len();
+    }
+    placeholders.join(" ")
 }
 
 fn redact_bearer(input: &str) -> String {
@@ -1225,6 +1334,31 @@ mod tests {
             safe_text("cmd --prompt=PRIVATE PROMPT --token=secret", "fallback", MAX_ERROR_CHARS),
             "cmd --prompt=<redacted> --token=<redacted>"
         );
+    }
+
+    #[test]
+    fn redacts_repeated_equals_cli_secrets_without_dropping_option_shape() {
+        assert_eq!(
+            safe_text(
+                "cmd --token=first --token=second --prompt=private words",
+                "fallback",
+                MAX_ERROR_CHARS,
+            ),
+            "cmd --token=<redacted> --token=<redacted> --prompt=<redacted>"
+        );
+    }
+
+    #[test]
+    fn preserves_a_placeholder_for_windows_paths_after_secret_redaction() {
+        let sanitized = safe_text(
+            "Authorization: Bearer abc123 at C:\\Users\\Alice\\Jinx",
+            "fallback",
+            MAX_ERROR_CHARS,
+        );
+
+        assert!(!sanitized.contains("abc123"));
+        assert!(!sanitized.contains("C:\\Users\\Alice"));
+        assert!(sanitized.contains("<path>"));
     }
 
     #[test]
