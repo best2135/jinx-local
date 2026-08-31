@@ -7,10 +7,33 @@ wheelhouse whose files are listed in a lock file.
 
 ## Build
 
-Create a release lock by copying `lock.example.json`, replacing every
-development URL and digest with audited values, and listing every resolved
-production wheel (including transitive dependencies). Then run from the
-repository root:
+Create a release lock from operator-supplied bytes and audited metadata. The
+generator does not download, invoke `pip`, inspect a system interpreter, infer
+licenses, or resolve dependencies:
+
+```text
+python scripts/backend_bundle.py generate-lock \
+  --cpython-archive input/python-3.12.8-embed-amd64.zip \
+  --cpython-metadata input/python-3.12.8-embed-amd64.json \
+  --wheelhouse input/wheelhouse \
+  --resolver-report input/windows-cp312-resolver.json \
+  --output backend-bundle/backend.lock.json
+```
+
+The CPython metadata must use schema `jinx.cpython-archive-metadata` (version
+1), and bind the archive filename, official URL, byte size, SHA-256, CPython
+tag, PSF-2.0 license, and in-archive license files. The resolver report must
+use schema `jinx.backend-bundle-resolver-report` (version 1), target Windows
+x86_64 CPython 3.12, bind the SHA-256 of `api/requirements.txt`, and list every
+production wheel exactly once. Each wheel record supplies its filename,
+version, size, SHA-256, Windows-compatible tags, HTTPS artifact/source URLs,
+immutable source revision, explicit SPDX license and in-archive license files,
+plus sorted resolved `Requires-Dist` edges (`name`, `version`, and the exact
+metadata `requirement` string). The report must contain the complete reachable
+production graph: missing, extra, development, duplicate, or unreachable
+distributions are rejected.
+
+After generating the lock, run the builder from the repository root:
 
 ```text
 python scripts/backend_bundle.py build backend-bundle/backend.lock.json \

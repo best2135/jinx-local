@@ -33,10 +33,19 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
+
+try:
+    from scripts.check_python_requirements import RequirementsError, parse_requirements
+except ModuleNotFoundError:  # Running this file directly keeps only scripts/ on sys.path.
+    from check_python_requirements import RequirementsError, parse_requirements
 
 SCHEMA_NAME = "jinx.backend-bundle-lock"
 SCHEMA_VERSION = 1
+RESOLVER_SCHEMA_NAME = "jinx.backend-bundle-resolver-report"
+RESOLVER_SCHEMA_VERSION = 1
+CPYTHON_METADATA_SCHEMA_NAME = "jinx.cpython-archive-metadata"
+CPYTHON_METADATA_SCHEMA_VERSION = 1
 BUNDLE_SCHEMA = "jinx.backend-bundle"
 BUNDLE_SCHEMA_VERSION = 1
 BUILDER_VERSION = "1"
@@ -104,6 +113,8 @@ DEV_TOOL_NAMES = frozenset(
         "wheel",
     }
 )
+
+DEPENDENCY_NAME_RE = re.compile(r"^(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]*)(?:\[[^\]]+\])?(?P<specifier>.*)$")
 
 
 class BackendBundleError(ValueError):
@@ -306,6 +317,14 @@ def _validate_url(value: Any, path: str, *, allow_development: bool) -> str:
     if host.endswith(".invalid") or host in {"localhost", "example.invalid"}:
         if not allow_development:
             raise BackendBundleError(f"{path} uses a development-only host")
+    return result
+
+
+def _validate_artifact_url(value: Any, path: str, filename: str, *, allow_development: bool) -> str:
+    result = _validate_url(value, path, allow_development=allow_development)
+    parsed = urlparse(result)
+    if unquote(parsed.path.rsplit("/", 1)[-1]) != filename:
+        raise BackendBundleError(f"{path} must identify the locked wheel filename")
     return result
 
 
@@ -646,6 +665,344 @@ def _metadata_headers(raw: bytes, description: str) -> dict[str, list[str]]:
         key, value = line.split(":", 1)
         result.setdefault(key.casefold(), []).append(value.strip())
     return result
+
+
+def _metadata_requirements(raw: bytes, description: str) -> tuple[str, ...]:
+    """Return the wheel's declared dependencies without resolving anything."""
+
+    return tuple(_metadata_headers(raw, description).get("requires-dist", []))
+
+
+def _requirement_name(value: str, description: str) -> str:
+    requirement = value.split(";", 1)[0].strip()
+    match = DEPENDENCY_NAME_RE.fullmatch(requirement)
+    if match is None:
+        raise BackendBundleError(f"{description} has an invalid Requires-Dist entry: {value!r}")
+    return _normalise_distribution(match.group("name"))
+
+
+def _marker_selected(value: str, *, owner: str, root_extras: Mapping[str, tuple[str, ...]]) -> bool:
+    """Evaluate the small, explicit marker subset needed by the Windows lock.
+
+    A resolver report remains authoritative for version selection, but marker
+    selection is checked here so a Linux-only dependency cannot silently enter
+    a Windows lock. Unknown marker syntax is rejected rather than guessed.
+    """
+
+    if ";" not in value:
+        return True
+    marker = value.split(";", 1)[1].strip()
+    if not marker:
+        raise BackendBundleError(f"invalid empty dependency marker: {value!r}")
+    clauses = re.split(r"\s+(and|or)\s+", marker, flags=re.IGNORECASE)
+    values: list[bool] = []
+    operators: list[str] = []
+    for index, clause in enumerate(clauses):
+        if index % 2:
+            operators.append(clause.casefold())
+            continue
+        atom = clause.strip()
+        match = re.fullmatch(
+            r"(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*(?P<op>==|!=|<=|>=|<|>)\s*(['\"])(?P<value>.*?)\3",
+            atom,
+        )
+        if match is None:
+            raise BackendBundleError(f"unsupported dependency marker (refusing to guess): {marker!r}")
+        key = match.group("key")
+        expected = match.group("value")
+        if key == "extra":
+            actual_values = root_extras.get(owner, ())
+            actual = actual_values[0] if actual_values else ""
+        else:
+            actual = {
+                "sys_platform": "win32",
+                "platform_system": "Windows",
+                "platform_machine": "AMD64",
+                "python_implementation": "CPython",
+                "python_version": "3.12",
+                "python_full_version": "3.12.8",
+            }.get(key)
+            if actual is None:
+                raise BackendBundleError(f"unsupported dependency marker variable: {key}")
+        op = match.group("op")
+        if key in {"python_version", "python_full_version"} and op in {"<", "<=", ">", ">="}:
+            actual_parts = tuple(int(part) if part.isdigit() else part for part in actual.split("."))
+            expected_parts = tuple(int(part) if part.isdigit() else part for part in expected.split("."))
+            values.append({"<": actual_parts < expected_parts, "<=": actual_parts <= expected_parts, ">": actual_parts > expected_parts, ">=": actual_parts >= expected_parts}[op])
+        elif op == "==":
+            values.append(actual == expected)
+        elif op == "!=":
+            values.append(actual != expected)
+        else:
+            raise BackendBundleError(f"unsupported dependency marker comparison: {marker!r}")
+    result = values[0]
+    for operator, value_result in zip(operators, values[1:], strict=True):
+        result = result and value_result if operator == "and" else result or value_result
+    return result
+
+
+def _root_extras(requirements_path: Path) -> dict[str, tuple[str, ...]]:
+    """Read selected extras only to evaluate wheel metadata markers."""
+
+    try:
+        lines = requirements_path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise BackendBundleError(f"cannot read production requirements {requirements_path}: {exc}") from exc
+    result: dict[str, tuple[str, ...]] = {}
+    pattern = re.compile(r"^\s*(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]*)\[(?P<extras>[^\]]+)\]")
+    for line in lines:
+        line = line.split("#", 1)[0].strip()
+        match = pattern.match(line)
+        if match:
+            result[_normalise_distribution(match.group("name"))] = tuple(
+                sorted(_normalise_distribution(item) for item in match.group("extras").split(","))
+            )
+    return result
+
+
+def _validate_cpython_metadata(data: Any, archive_path: Path, *, allow_development: bool) -> PythonSpec:
+    value = _expect_object(data, "cpython metadata")
+    _expect_exact_keys(
+        value,
+        "cpython metadata",
+        required={"schema", "schema_version", "version", "filename", "url", "sha256", "size_bytes", "python_tag", "license"},
+    )
+    if value["schema"] != CPYTHON_METADATA_SCHEMA_NAME or value["schema_version"] != CPYTHON_METADATA_SCHEMA_VERSION:
+        raise BackendBundleError("CPython metadata schema is unsupported")
+    size_bytes = value["size_bytes"]
+    if isinstance(size_bytes, bool) or not isinstance(size_bytes, int) or size_bytes <= 0:
+        raise BackendBundleError("cpython metadata.size_bytes must be positive")
+    spec = _validate_python(
+        {key: value[key] for key in ("version", "filename", "url", "sha256", "python_tag", "license")},
+        allow_development=allow_development,
+    )
+    if archive_path.name != spec.filename:
+        raise BackendBundleError("CPython archive filename does not match authoritative metadata")
+    actual_size, actual_digest = sha256_file(archive_path)
+    if actual_size != size_bytes:
+        raise BackendBundleError("CPython embeddable ZIP size does not match authoritative metadata")
+    if actual_digest != spec.sha256:
+        raise BackendBundleError("CPython embeddable ZIP SHA-256 does not match authoritative metadata")
+    return spec
+
+
+def _inspect_cpython_archive(spec: PythonSpec, archive_path: Path) -> None:
+    archive, members = _zip_members(archive_path, "CPython embeddable ZIP")
+    try:
+        names = {item.filename for item in members}
+        match = PYTHON_VERSION_RE.fullmatch(spec.version)
+        assert match is not None
+        python_prefix = f"python{match.group('major')}{match.group('minor')}"
+        required = ("python.exe", f"{python_prefix}.dll", f"{python_prefix}.zip")
+        missing = [name for name in required if name not in names]
+        if missing:
+            raise BackendBundleError(f"CPython embeddable ZIP is missing {', '.join(missing)}")
+        if len([name for name in names if name.lower().endswith("._pth")]) != 1:
+            raise BackendBundleError("CPython embeddable ZIP must contain exactly one isolated _pth file")
+        for license_file in spec.license_files:
+            if license_file not in names:
+                raise BackendBundleError(f"CPython license file is absent from the ZIP: {license_file}")
+    finally:
+        archive.close()
+
+
+def _resolver_wheel_entry(value: Any, index: int, *, allow_development: bool) -> tuple[WheelSpec, int, tuple[dict[str, str], ...]]:
+    path = f"resolver.wheels[{index}]"
+    item = _expect_object(value, path)
+    _expect_exact_keys(
+        item,
+        path,
+        required={
+            "filename", "name", "version", "url", "source_url", "source_revision", "sha256", "size_bytes",
+            "license", "python_tags", "abi_tags", "platform_tags", "dependencies",
+        },
+    )
+    size_bytes = item["size_bytes"]
+    if isinstance(size_bytes, bool) or not isinstance(size_bytes, int) or size_bytes <= 0:
+        raise BackendBundleError(f"{path}.size_bytes must be positive")
+    wheel_data = {key: item[key] for key in item if key not in {"size_bytes", "dependencies"}}
+    wheel = _validate_wheel(wheel_data, index, allow_development=allow_development)
+    _validate_artifact_url(item["url"], f"{path}.url", wheel.filename, allow_development=allow_development)
+    deps: list[dict[str, str]] = []
+    for dep_index, dependency in enumerate(_expect_list(item["dependencies"], f"{path}.dependencies")):
+        dep_path = f"{path}.dependencies[{dep_index}]"
+        dep_value = _expect_object(dependency, dep_path)
+        _expect_exact_keys(dep_value, dep_path, required={"name", "version", "requirement"})
+        name = _expect_string(dep_value["name"], f"{dep_path}.name")
+        version = _expect_string(dep_value["version"], f"{dep_path}.version", pattern=VERSION_RE)
+        requirement = _expect_string(dep_value["requirement"], f"{dep_path}.requirement")
+        if _normalise_distribution(name) != _requirement_name(requirement, dep_path):
+            raise BackendBundleError(f"{dep_path} name does not match requirement")
+        deps.append({"name": name, "version": version, "requirement": requirement})
+    if deps != sorted(deps, key=lambda item: (_normalise_distribution(item["name"]), item["version"], item["requirement"])):
+        raise BackendBundleError(f"{path}.dependencies must be sorted")
+    if len({(_normalise_distribution(item["name"]), item["version"]) for item in deps}) != len(deps):
+        raise BackendBundleError(f"{path}.dependencies contains duplicate distributions")
+    return wheel, size_bytes, tuple(deps)
+
+
+def generate_lock(
+    *,
+    cpython_archive: str | os.PathLike[str],
+    cpython_metadata: str | os.PathLike[str],
+    wheelhouse: str | os.PathLike[str],
+    resolver_report: str | os.PathLike[str],
+    output: str | os.PathLike[str],
+    requirements: str | os.PathLike[str] = "api/requirements.txt",
+    allow_development: bool = False,
+    force: bool = False,
+) -> BundleLock:
+    """Generate an existing-shape lock from fully supplied, audited inputs."""
+
+    requirements_path = Path(requirements)
+    try:
+        parsed_requirements = parse_requirements(requirements_path, scope="production")
+    except RequirementsError as exc:
+        raise BackendBundleError(f"production requirements are invalid: {exc}") from exc
+    _requirements_size, requirements_digest = sha256_file(requirements_path)
+    resolver = _expect_object(load_json(resolver_report), "resolver report")
+    _expect_exact_keys(resolver, "resolver report", required={"schema", "schema_version", "target", "requirements", "api", "wheels"})
+    if resolver["schema"] != RESOLVER_SCHEMA_NAME or resolver["schema_version"] != RESOLVER_SCHEMA_VERSION:
+        raise BackendBundleError("resolver report schema is unsupported")
+    target = _expect_object(resolver["target"], "resolver.target")
+    _expect_exact_keys(target, "resolver.target", required={"python_version", "python_tag", "os", "arch"})
+    if target != {"python_version": "3.12.8", "python_tag": "cp312", "os": "windows", "arch": "x86_64"}:
+        raise BackendBundleError("resolver report target must be Windows x86_64 CPython 3.12")
+    requirement_binding = _expect_object(resolver["requirements"], "resolver.requirements")
+    _expect_exact_keys(requirement_binding, "resolver.requirements", required={"path", "scope", "sha256"})
+    if requirement_binding != {"path": "api/requirements.txt", "scope": "production", "sha256": requirements_digest}:
+        raise BackendBundleError("resolver report is not bound to the exact production requirements input")
+    api = _expect_object(resolver["api"], "resolver.api")
+    _expect_exact_keys(api, "resolver.api", required={"source_revision", "source_url"})
+    api_source_revision = _expect_string(api["source_revision"], "resolver.api.source_revision", pattern=SOURCE_REVISION_RE)
+    api_source_url = _validate_url(api["source_url"], "resolver.api.source_url", allow_development=allow_development)
+    python = _validate_cpython_metadata(load_json(cpython_metadata), Path(cpython_archive), allow_development=allow_development)
+    _inspect_cpython_archive(python, Path(cpython_archive))
+    entries = _expect_list(resolver["wheels"], "resolver.wheels")
+    if not entries:
+        raise BackendBundleError("resolver.wheels must contain the complete production graph")
+    parsed_wheels: list[tuple[WheelSpec, int, tuple[dict[str, str], ...]]] = [
+        _resolver_wheel_entry(item, index, allow_development=allow_development) for index, item in enumerate(entries)
+    ]
+    specs = [item[0] for item in parsed_wheels]
+    if [item.filename for item in specs] != sorted(set(item.filename for item in specs)):
+        raise BackendBundleError("resolver.wheels must be sorted by unique filename")
+    names = [_normalise_distribution(item.name) for item in specs]
+    if len(names) != len(set(names)):
+        raise BackendBundleError("resolver.wheels must contain one version per distribution")
+    wheelhouse_path = Path(wheelhouse)
+    if not wheelhouse_path.is_dir() or wheelhouse_path.is_symlink():
+        raise BackendBundleError(f"wheelhouse must be a real directory: {wheelhouse_path}")
+    wheelhouse_entries = list(wheelhouse_path.iterdir())
+    if any(path.is_symlink() for path in wheelhouse_entries):
+        raise BackendBundleError("wheelhouse must not contain symlinks")
+    if any(not path.is_file() for path in wheelhouse_entries):
+        raise BackendBundleError("wheelhouse must contain only regular wheel files")
+    wheel_paths = sorted(wheelhouse_entries, key=lambda path: path.name)
+    if [path.name for path in wheel_paths] != [item.filename for item in specs]:
+        raise BackendBundleError("wheelhouse inventory does not exactly match resolver report")
+    root_extras = _root_extras(requirements_path)
+    nodes = {name: spec.version for name, spec in zip(names, specs, strict=True)}
+    edges: dict[str, tuple[dict[str, str], ...]] = {}
+    for wheel_index, ((spec, size_bytes, dependencies), wheel_path) in enumerate(zip(parsed_wheels, wheel_paths, strict=True)):
+        actual_size, actual_digest = sha256_file(wheel_path)
+        if actual_size != size_bytes or actual_digest != spec.sha256:
+            raise BackendBundleError(f"wheel {spec.filename} hash/size does not match resolver report")
+        archive, members = _zip_members(wheel_path, f"wheel {spec.filename}")
+        try:
+            _dist_info, metadata_info, wheel_info, _record_info = _wheel_dist_info(members)
+            metadata_raw = _read_member(archive, metadata_info, f"wheel {spec.filename}")
+            metadata = _metadata_headers(metadata_raw, f"wheel {spec.filename}")
+            if _normalise_distribution(metadata.get("name", [""])[0]) != names[wheel_index] or metadata.get("version", [""])[0] != spec.version:
+                raise BackendBundleError(f"wheel {spec.filename} metadata does not match resolver report")
+            requires = _metadata_requirements(metadata_raw, f"wheel {spec.filename}")
+            dependency_requirements = {item["requirement"]: item for item in dependencies}
+            expected_dependencies: list[dict[str, str]] = []
+            for requirement in requires:
+                if _marker_selected(requirement, owner=names[wheel_index], root_extras=root_extras):
+                    if requirement not in dependency_requirements:
+                        raise BackendBundleError(f"wheel {spec.filename} resolver graph omits {requirement!r}")
+                    expected_dependencies.append(dependency_requirements[requirement])
+            if set(dependency_requirements) - set(requires):
+                raise BackendBundleError(f"wheel {spec.filename} resolver graph contains an undeclared dependency")
+            if sorted(expected_dependencies, key=lambda item: (_normalise_distribution(item["name"]), item["version"], item["requirement"])) != list(dependencies):
+                raise BackendBundleError(f"wheel {spec.filename} resolver dependency graph does not match METADATA")
+            edges[names[wheel_index]] = tuple(dependencies)
+            wheel_metadata = _metadata_headers(_read_member(archive, wheel_info, f"wheel {spec.filename}"), f"wheel {spec.filename}")
+            actual_tags = tuple(sorted(set(wheel_metadata.get("tag", []))))
+            expected_tags = tuple(sorted(f"{python_tag}-{abi_tag}-{platform_tag}" for python_tag in spec.python_tags for abi_tag in spec.abi_tags for platform_tag in spec.platform_tags))
+            if actual_tags != expected_tags:
+                raise BackendBundleError(f"wheel {spec.filename} WHEEL tags do not match resolver report")
+            member_names = {item.filename for item in members}
+            for license_file in spec.license_files:
+                if license_file not in member_names:
+                    raise BackendBundleError(f"wheel {spec.filename} is missing locked license file {license_file}")
+        finally:
+            archive.close()
+    for _owner, dependencies in edges.items():
+        for dependency in dependencies:
+            dep_name = _normalise_distribution(dependency["name"])
+            if dep_name not in nodes or nodes[dep_name] != dependency["version"]:
+                raise BackendBundleError(f"resolver graph references missing or mismatched distribution {dependency['name']}")
+    roots = {item.normalized_name: item.version for item in parsed_requirements.requirements if _marker_selected(item.marker or "", owner=item.normalized_name, root_extras=root_extras)}
+    for name, version in roots.items():
+        if nodes.get(name) != version:
+            raise BackendBundleError(f"production requirement {name} {version} is missing from resolver graph")
+    reachable: set[str] = set()
+    pending = list(roots)
+    while pending:
+        name = pending.pop()
+        if name in reachable:
+            continue
+        reachable.add(name)
+        pending.extend(_normalise_distribution(item["name"]) for item in edges.get(name, ()))
+    if reachable != set(nodes):
+        extras = sorted(set(nodes) - reachable)
+        raise BackendBundleError(f"resolver graph contains extra/unreachable distribution(s): {', '.join(extras)}")
+    lock_data = {
+        "schema": SCHEMA_NAME,
+        "schema_version": SCHEMA_VERSION,
+        "bundle_version": "0.1.0",
+        "python": {
+            "version": python.version,
+            "filename": python.filename,
+            "url": python.url,
+            "sha256": python.sha256,
+            "python_tag": python.python_tag,
+            "license": {"spdx_id": python.license_spdx_id, "url": python.license_url, "files": list(python.license_files)},
+        },
+        "wheels": [
+            {
+                "filename": spec.filename,
+                "name": spec.name,
+                "version": spec.version,
+                "url": spec.url,
+                "source_url": spec.source_url,
+                "source_revision": spec.source_revision,
+                "sha256": spec.sha256,
+                "license": {"spdx_id": spec.license_spdx_id, "url": spec.license_url, "files": list(spec.license_files)},
+                "python_tags": list(spec.python_tags),
+                "abi_tags": list(spec.abi_tags),
+                "platform_tags": list(spec.platform_tags),
+            }
+            for spec in specs
+        ],
+        "api": {"source_revision": api_source_revision, "source_url": api_source_url},
+    }
+    lock = validate_lock(lock_data, allow_development=allow_development)
+    output_path = Path(output)
+    if output_path.exists() and not force:
+        raise BackendBundleError(f"refusing to overwrite existing lock: {output_path}")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output_path.with_name(f".{output_path.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_bytes(lock.canonical_bytes + b"\n")
+        os.replace(temporary, output_path)
+    except OSError as exc:
+        if temporary.exists():
+            temporary.unlink()
+        raise BackendBundleError(f"cannot publish generated lock {output_path}: {exc}") from exc
+    return lock
 
 
 def _wheel_dist_info(members: Sequence[zipfile.ZipInfo]) -> tuple[str, zipfile.ZipInfo, zipfile.ZipInfo, zipfile.ZipInfo]:
@@ -1309,6 +1666,15 @@ def _parser() -> argparse.ArgumentParser:
     validate = subparsers.add_parser("validate", help="validate a backend bundle lock")
     validate.add_argument("lock", type=Path)
     validate.add_argument("--development", action="store_true", help="allow .invalid fixture URLs")
+    generate = subparsers.add_parser("generate-lock", aliases=("generate", "lock"), help="generate a production lock from audited local inputs")
+    generate.add_argument("--cpython-archive", required=True, type=Path)
+    generate.add_argument("--cpython-metadata", required=True, type=Path)
+    generate.add_argument("--wheelhouse", required=True, type=Path)
+    generate.add_argument("--resolver-report", required=True, type=Path)
+    generate.add_argument("--requirements", type=Path, default=Path("api/requirements.txt"))
+    generate.add_argument("--output", required=True, type=Path)
+    generate.add_argument("--development", action="store_true", help="allow .invalid fixture URLs")
+    generate.add_argument("--force", action="store_true")
     build = subparsers.add_parser("build", help="build a deterministic backend bundle")
     build.add_argument("lock", type=Path)
     build.add_argument("--cpython-archive", required=True, type=Path)
@@ -1334,6 +1700,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "verify":
             bundle = verify_bundle(args.bundle)
             print(f"verified backend bundle: {bundle['bundle_id']}")
+            return 0
+        if args.command in {"generate-lock", "generate", "lock"}:
+            lock = generate_lock(
+                cpython_archive=args.cpython_archive,
+                cpython_metadata=args.cpython_metadata,
+                wheelhouse=args.wheelhouse,
+                resolver_report=args.resolver_report,
+                requirements=args.requirements,
+                output=args.output,
+                allow_development=args.development,
+                force=args.force,
+            )
+            print(f"generated backend lock: {args.output} ({len(lock.wheels)} production wheel(s))")
             return 0
         lock = validate_lock(load_json(args.lock), allow_development=args.development)
         result = build_bundle(

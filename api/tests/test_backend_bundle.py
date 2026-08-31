@@ -12,6 +12,7 @@ from pathlib import Path
 from scripts.backend_bundle import (
     BackendBundleError,
     build_bundle,
+    generate_lock,
     validate_lock,
     verify_bundle,
 )
@@ -46,6 +47,8 @@ class BackendBundleTests(unittest.TestCase):
         self.wheel = self.wheelhouse / "demo_backend-1.0.0-py3-none-any.whl"
         self._write_wheel(self.wheel)
         self.lock = self._make_lock()
+        self.production_requirements = self.api_root / "requirements.txt"
+        self.production_requirements.write_text("demo-backend==1.0.0\n", encoding="utf-8")
 
     def tearDown(self) -> None:
         self.tempdir.cleanup()
@@ -54,12 +57,22 @@ class BackendBundleTests(unittest.TestCase):
     def _digest(path: Path) -> str:
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
-    def _write_wheel(self, path: Path, *, platform: str = "any", python: str = "py3", abi: str = "none") -> None:
-        dist_info = "demo_backend-1.0.0.dist-info"
+    def _write_wheel(
+        self,
+        path: Path,
+        *,
+        platform: str = "any",
+        python: str = "py3",
+        abi: str = "none",
+        name: str = "demo-backend",
+        version: str = "1.0.0",
+    ) -> None:
+        normalized_name = name.replace("-", "_")
+        dist_info = f"{normalized_name}-{version}.dist-info"
         members = {
-            "demo_backend/__init__.py": b"VALUE = 1\n",
+            f"{normalized_name}/__init__.py": b"VALUE = 1\n",
             f"{dist_info}/METADATA": (
-                b"Metadata-Version: 2.1\nName: demo-backend\nVersion: 1.0.0\n\n"
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n\n".encode()
             ),
             f"{dist_info}/WHEEL": (
                 f"Wheel-Version: 1.0\nGenerator: fixture\nRoot-Is-Purelib: true\n"
@@ -122,6 +135,64 @@ class BackendBundleTests(unittest.TestCase):
 
     def _validated_lock(self, lock: dict | None = None):
         return validate_lock(lock or self.lock, allow_development=True)
+
+    def _resolver_inputs(self, report: dict | None = None):
+        cpython_metadata = self.root / "cpython.json"
+        cpython_metadata.write_text(
+            json.dumps(
+                {
+                    "schema": "jinx.cpython-archive-metadata",
+                    "schema_version": 1,
+                    "version": "3.12.8",
+                    "filename": self.cpython.name,
+                    "url": f"https://example.invalid/ftp/python/3.12.8/{self.cpython.name}",
+                    "sha256": self._digest(self.cpython),
+                    "size_bytes": self.cpython.stat().st_size,
+                    "python_tag": "cp312",
+                    "license": {
+                        "spdx_id": "PSF-2.0",
+                        "url": "https://example.invalid/licenses/psf-2.0",
+                        "files": ["LICENSE.txt"],
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        wheel = self.lock["wheels"][0]
+        default_report = {
+            "schema": "jinx.backend-bundle-resolver-report",
+            "schema_version": 1,
+            "target": {"python_version": "3.12.8", "python_tag": "cp312", "os": "windows", "arch": "x86_64"},
+            "requirements": {
+                "path": "api/requirements.txt",
+                "scope": "production",
+                "sha256": self._digest(self.production_requirements),
+            },
+            "api": {"source_revision": "fixture-revision", "source_url": "https://example.invalid/source/jinx-api"},
+            "wheels": [
+                {
+                    **wheel,
+                    "size_bytes": self.wheel.stat().st_size,
+                    "dependencies": [],
+                }
+            ],
+        }
+        report_path = self.root / "resolver.json"
+        report_path.write_text(json.dumps(report or default_report), encoding="utf-8")
+        return cpython_metadata, report_path
+
+    def _generate_lock(self, output: Path, report: dict | None = None, **kwargs):
+        cpython_metadata, resolver_report = self._resolver_inputs(report)
+        return generate_lock(
+            cpython_archive=self.cpython,
+            cpython_metadata=cpython_metadata,
+            wheelhouse=self.wheelhouse,
+            resolver_report=resolver_report,
+            requirements=self.production_requirements,
+            output=output,
+            allow_development=True,
+            **kwargs,
+        )
 
     def _build(self, output: Path, lock: dict | None = None, cpython: Path | None = None):
         return build_bundle(
@@ -239,6 +310,71 @@ class BackendBundleTests(unittest.TestCase):
         result = self._build(self.root / "directory")
         self.assertTrue((result.output / "python" / "python.exe").is_file())
         verify_bundle(result.output)
+
+    def test_generate_lock_is_deterministic_and_compatible_with_build(self) -> None:
+        first = self._generate_lock(self.root / "first-lock.json")
+        second = self._generate_lock(self.root / "second-lock.json")
+        self.assertEqual(first.canonical_bytes, second.canonical_bytes)
+        self.assertEqual(
+            json.loads((self.root / "first-lock.json").read_text(encoding="utf-8")),
+            json.loads(self.root.joinpath("second-lock.json").read_text(encoding="utf-8")),
+        )
+        self.assertEqual(first.wheels[0].filename, self.wheel.name)
+
+    def test_generate_lock_rejects_missing_transitive_extra_and_development_wheels(self) -> None:
+        report = self._resolver_inputs()[1]
+        value = json.loads(report.read_text(encoding="utf-8"))
+        value["wheels"] = []
+        with self.assertRaisesRegex(BackendBundleError, "complete production graph"):
+            self._generate_lock(self.root / "missing.json", value)
+        report = self._resolver_inputs()[1]
+        value = json.loads(report.read_text(encoding="utf-8"))
+        value["wheels"][0]["dependencies"] = [{"name": "missing", "version": "1.0.0", "requirement": "missing>=1"}]
+        self.assertRaisesRegex(BackendBundleError, "dependency", self._generate_lock, self.root / "transitive.json", value)
+        value["wheels"][0]["dependencies"] = []
+        value["wheels"][0]["name"] = "ruff"
+        value["wheels"][0]["filename"] = "ruff-1.0.0-py3-none-any.whl"
+        self.assertRaisesRegex(BackendBundleError, "development tooling", self._generate_lock, self.root / "dev.json", value)
+        extra_path = self.wheelhouse / "extra_pkg-1.0.0-py3-none-any.whl"
+        self._write_wheel(extra_path, name="extra-pkg")
+        value = json.loads(self._resolver_inputs()[1].read_text(encoding="utf-8"))
+        extra = json.loads(json.dumps(value["wheels"][0]))
+        extra.update(
+            {
+                "filename": extra_path.name,
+                "name": "extra-pkg",
+                "url": f"https://example.invalid/wheels/{extra_path.name}",
+                "sha256": self._digest(extra_path),
+                "size_bytes": extra_path.stat().st_size,
+                "license": {**extra["license"], "files": ["extra_pkg-1.0.0.dist-info/LICENSE.txt"]},
+            }
+        )
+        value["wheels"].append(extra)
+        value["wheels"].sort(key=lambda item: item["filename"])
+        with self.assertRaisesRegex(BackendBundleError, "extra/unreachable"):
+            self._generate_lock(self.root / "extra.json", value)
+
+    def test_generate_lock_rejects_bad_hash_source_tag_license_and_duplicate_distribution(self) -> None:
+        report = self._resolver_inputs()[1]
+        base = json.loads(report.read_text(encoding="utf-8"))
+        for field, value in (("sha256", "0" * 64), ("url", "https://example.invalid/wheels/other.whl")):
+            changed = json.loads(json.dumps(base))
+            changed["wheels"][0][field] = value
+            with self.assertRaises(BackendBundleError):
+                self._generate_lock(self.root / f"bad-{field}.json", changed)
+        changed = json.loads(json.dumps(base))
+        changed["wheels"][0]["platform_tags"] = ["manylinux_2_17_x86_64"]
+        with self.assertRaises(BackendBundleError):
+            self._generate_lock(self.root / "bad-tags.json", changed)
+        changed = json.loads(json.dumps(base))
+        changed["wheels"][0]["license"]["files"] = ["missing.LICENSE"]
+        with self.assertRaisesRegex(BackendBundleError, "missing locked license"):
+            self._generate_lock(self.root / "bad-license.json", changed)
+        changed = json.loads(json.dumps(base))
+        changed["wheels"].append(json.loads(json.dumps(changed["wheels"][0])))
+        changed["wheels"].sort(key=lambda item: item["filename"])
+        with self.assertRaisesRegex(BackendBundleError, "unique filename"):
+            self._generate_lock(self.root / "duplicate.json", changed)
 
 
 if __name__ == "__main__":
