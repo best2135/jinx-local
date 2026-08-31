@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - ".gitattributes"
       - ".github/workflows/backend-bundle.yml"
       - "backend-bundle/private-beta/**"
       - "scripts/backend_bundle.py"

@@ -20,6 +20,7 @@ class BackendBundleWorkflowTests(unittest.TestCase):
         self.assertRegex(self.source, r"(?m)^  workflow_dispatch:\s*$")
         self.assertRegex(self.source, r"(?m)^  push:\s*$")
         for path in (
+            ".gitattributes",
             ".github/workflows/backend-bundle.yml",
             "backend-bundle/private-beta/**",
             "scripts/backend_bundle.py",
