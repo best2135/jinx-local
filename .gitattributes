@@ -1,3 +1,12 @@
 # The compliance inventory binds this development envelope's raw bytes. Keep
 # Git from rewriting its LF line ending on Windows checkouts.
 /runtime-manifests/development/envelope.json -text
+
+# Backend runtime provenance hashes the exact Git source bytes. Keep every
+# staged text input byte-identical when Git for Windows creates an archive.
+/api/** text eol=lf
+/scripts/backend_bundle.py text eol=lf
+/scripts/check_python_requirements.py text eol=lf
+/scripts/model_catalog.py text eol=lf
+/scripts/runtime_manifest.py text eol=lf
+/LICENSE text eol=lf
