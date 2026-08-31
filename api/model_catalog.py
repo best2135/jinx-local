@@ -218,6 +218,7 @@ def _entry_decision(verified: VerifiedCatalog, entry: Mapping[str, object]) -> d
         "capabilities": entry["capabilities"],
         "source": entry["source"],
         "files": entry["files"],
+        "provider_identity": entry.get("provider_identity"),
         "license": entry["license"],
         "rights": entry["rights"],
         "attribution": entry["attribution"],

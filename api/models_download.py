@@ -582,6 +582,7 @@ def _run_chat_pull(
     tag: str,
     *,
     asset_metadata: Mapping[str, object] | None = None,
+    provider_identity: Mapping[str, object] | None = None,
 ) -> dict | None:
     started_at = time.monotonic()
     for data in _ollama.pull(tag):
@@ -611,6 +612,17 @@ def _run_chat_pull(
     # model. Ollama's provider APIs must expose an exact digest and metadata
     # before the durable asset is marked ready.
     metadata = get_chat_model_metadata(tag)
+    if provider_identity is not None:
+        if provider_identity.get("provider") != "ollama" or provider_identity.get("model") != metadata["model"]:
+            raise OllamaModelVerificationError("Ollama provider identity does not match the catalog entry")
+        if (
+            provider_identity.get("manifest_sha256") != metadata["digest"]
+            or provider_identity.get("size_bytes") != metadata["size_bytes"]
+        ):
+            raise OllamaModelVerificationError("Ollama manifest identity does not match the catalog provider digest")
+        layers = provider_identity.get("layers")
+        if not isinstance(layers, list) or not layers:
+            raise OllamaModelVerificationError("Ollama catalog provider layers are missing")
     if asset_metadata is None:
         asset_metadata = {
             "key": tag,
@@ -657,6 +669,9 @@ def run_catalog_chat_pull(job_id: str, entry: Mapping[str, object], user_id: str
 
     source = entry.get("source") if isinstance(entry.get("source"), Mapping) else {}
     license_info = entry.get("license") if isinstance(entry.get("license"), Mapping) else {}
+    provider_identity = entry.get("provider_identity")
+    if not isinstance(provider_identity, Mapping):
+        raise OllamaModelVerificationError("catalog entry has no exact Ollama provider identity")
     return _run_chat_pull(
         job_id,
         str(entry.get("key") or ""),
@@ -674,6 +689,7 @@ def run_catalog_chat_pull(job_id: str, entry: Mapping[str, object], user_id: str
             "hardware": entry.get("hardware"),
             "metadata_status": "supported",
         },
+        provider_identity=provider_identity,
     )
 
 

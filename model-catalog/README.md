@@ -19,7 +19,11 @@ file records, license identifier/URL/acceptance flag, attribution, explicit
 rights, acquisition mode, NVIDIA/architecture hardware hints, byte storage
 hints, pinned-hash update semantics, declared availability, blocked reasons,
 and provenance status. File records carry URL, safe filename/subfolder,
-lowercase SHA-256, and exact byte size. Catalogs contain metadata only.
+lowercase SHA-256, and exact byte size. Ollama chat entries may additionally
+carry a typed `provider_identity` with the exact provider model, manifest
+SHA-256/size, and sorted layer SHA-256/size records; the manifest identity is
+the value reported by Ollama `/api/tags`, while the individual provider layers
+are not filesystem files. Catalogs contain metadata only.
 
 Acquisition mode is policy, not presentation:
 
@@ -34,7 +38,9 @@ Gated/manual sources must use `mirror_policy: forbidden`. Restricted or
 non-commercial sources may never use `allowed-after-audit`. Missing source,
 license, version, file hash, or size is surfaced as an unavailable entry rather
 than silently promoted to downloadable. Ollama entries carry explicit model
-rights; Ollama's runtime license does not grant rights to model weights.
+rights and, when downloadable, an exact provider identity; Ollama's runtime
+license does not grant rights to model weights. Their acquisition remains a
+provider pull and never a generic URL download or Jinx mirror.
 
 Only a `VerifiedCatalog` returned after envelope signature verification may be
 passed to the download-action selector; a raw or unsigned payload can be

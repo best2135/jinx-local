@@ -74,6 +74,7 @@ BLOCKED_REASONS = {
     "missing_license_url",
     "missing_attribution",
     "missing_rights",
+    "missing_provider_identity",
     "inconsistent_status",
 }
 
@@ -279,6 +280,37 @@ def _validate_files(value: object, path: str, *, allow_example: bool) -> None:
         _ = sha256
 
 
+def _validate_provider_identity(value: object, path: str, *, allow_example: bool) -> None:
+    """Validate provider-owned content identity without making it a file source."""
+
+    if value is None:
+        return
+    identity = _expect_object(value, path)
+    _expect_exact_keys(identity, path, required={"provider", "model", "manifest_sha256", "size_bytes", "layers"})
+    if _expect_enum(identity["provider"], f"{path}.provider", ("ollama",)) != "ollama":
+        raise CatalogError(f"{path}.provider must be ollama")
+    _expect_string(identity["model"], f"{path}.model")
+    _expect_string(identity["manifest_sha256"], f"{path}.manifest_sha256", pattern=SHA256_RE)
+    _expect_nonnegative_int(identity["size_bytes"], f"{path}.size_bytes")
+    layers = _expect_list(identity["layers"], f"{path}.layers")
+    if not layers:
+        raise CatalogError(f"{path}.layers cannot be empty")
+    seen: set[str] = set()
+    for index, raw_layer in enumerate(layers):
+        layer_path = f"{path}.layers[{index}]"
+        layer = _expect_object(raw_layer, layer_path)
+        _expect_exact_keys(layer, layer_path, required={"id", "sha256", "size_bytes"})
+        layer_id = _expect_string(layer["id"], f"{layer_path}.id", pattern=KEY_RE)
+        if layer_id in seen:
+            raise CatalogError(f"duplicate provider layer id: {layer_id}")
+        seen.add(layer_id)
+        _expect_string(layer["sha256"], f"{layer_path}.sha256", pattern=SHA256_RE)
+        _expect_nonnegative_int(layer["size_bytes"], f"{layer_path}.size_bytes")
+        if index and layers[index - 1]["id"] >= layer_id:
+            raise CatalogError(f"{path}.layers must be sorted by id")
+    _ = allow_example
+
+
 def _validate_license(value: object, path: str, *, allow_example: bool) -> None:
     if value is None:
         return
@@ -342,6 +374,7 @@ def _validate_entry(raw_entry: object, index: int, *, allow_example: bool) -> di
             "blocked_reasons",
             "provenance",
         },
+        optional={"provider_identity"},
     )
     _expect_string(entry["key"], f"{path}.key", pattern=KEY_RE)
     _expect_enum(entry["kind"], f"{path}.kind", KINDS)
@@ -349,6 +382,7 @@ def _validate_entry(raw_entry: object, index: int, *, allow_example: bool) -> di
     _expect_version(entry["version"], f"{path}.version", nullable=True)
     _validate_source(entry["source"], f"{path}.source", allow_example=allow_example)
     _validate_files(entry["files"], f"{path}.files", allow_example=allow_example)
+    _validate_provider_identity(entry.get("provider_identity"), f"{path}.provider_identity", allow_example=allow_example)
     if entry["kind"] == "chat":
         source = entry["source"]
         if not isinstance(source, Mapping) or source.get("provider") != "ollama":
@@ -357,6 +391,13 @@ def _validate_entry(raw_entry: object, index: int, *, allow_example: bool) -> di
             raise CatalogError(f"{path}: Ollama chat entries cannot declare filesystem files")
         if "chat" not in entry["capabilities"]:
             raise CatalogError(f"{path}: chat entries must declare the chat capability")
+        identity = entry.get("provider_identity")
+        if identity is not None and identity["provider"] != source["provider"]:
+            raise CatalogError(f"{path}: provider identity does not match the source provider")
+        if identity is not None and identity["model"] != entry["key"]:
+            raise CatalogError(f"{path}: provider identity model must match the catalog key")
+    elif entry.get("provider_identity") is not None:
+        raise CatalogError(f"{path}: provider identity is reserved for Ollama chat entries")
     elif entry["source"] is not None and entry["source"].get("provider") == "ollama":
         raise CatalogError(f"{path}: Ollama is reserved for chat entries")
     _validate_license(entry["license"], f"{path}.license", allow_example=allow_example)
@@ -472,6 +513,8 @@ def _entry_blocked_reasons(entry: Mapping[str, object]) -> list[str]:
     # after pull through /api/tags and /api/show rather than by catalog file
     # hashes. Every other direct/gated entry must still carry exact files.
     is_ollama_chat = entry["kind"] == "chat" and source is not None and source.get("provider") == "ollama"
+    if is_ollama_chat and entry.get("provider_identity") is None:
+        reasons.add("missing_provider_identity")
     if mode in {"direct", "gated-user-authorized", "blocked"} and not is_ollama_chat:
         if not files:
             reasons.add("missing_files")

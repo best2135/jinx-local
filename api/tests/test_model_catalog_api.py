@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from api import db, model_assets, model_catalog
+from api import db, model_assets, model_catalog, models_download
 from api.main import (
     ModelCatalogAcceptanceRequest,
     ModelCatalogDownloadRequest,
@@ -90,7 +90,8 @@ class ModelCatalogApiTests(unittest.TestCase):
         self.assertEqual(snapshot["status"], "verified")
         self.assertEqual(snapshot["catalog_version"], "2026.08.0")
         by_key = {entry["key"]: entry for entry in snapshot["entries"]}
-        self.assertEqual(by_key["base"]["action"], "download")
+        self.assertEqual(by_key["base"]["action"], "review-terms")
+        self.assertEqual(by_key["qwen3.5:9b"]["action"], "download")
         self.assertEqual(by_key["flux"]["action"], "review-terms")
         self.assertEqual(by_key["juggernaut"]["action"], "import-manually")
         self.assertEqual(by_key["wai_nsfw_illustrious"]["action"], "unavailable")
@@ -183,6 +184,9 @@ class ModelCatalogApiTests(unittest.TestCase):
     def test_catalog_download_verifies_hash_and_promotes_only_the_declared_path(self):
         release = _release_catalog()
         base = next(item for item in release["entries"] if item["key"] == "base")
+        base["acquisition"]["mode"] = "direct"
+        base["acquisition"]["requires_user_acceptance"] = False
+        base["status"] = "downloadable"
         payload = b"verified-model"
         base["files"][0].update({"sha256": hashlib.sha256(payload).hexdigest(), "size_bytes": len(payload)})
         verified = SimpleNamespace(payload=release, report=catalog_report(release))
@@ -242,7 +246,7 @@ class ModelCatalogApiTests(unittest.TestCase):
 
     def test_catalog_download_rejects_path_escape_and_hash_mismatch(self):
         release = _release_catalog()
-        base = next(item for item in release["entries"] if item["key"] == "base")
+        base = next(item for item in release["entries"] if item["key"] == "wan22")
         base["files"][0]["filename"] = "../outside.safetensors"
         verified = SimpleNamespace(payload=release, report=catalog_report(release))
         with patch.object(model_catalog, "load_verified_catalog", return_value=verified), patch.object(
@@ -251,10 +255,58 @@ class ModelCatalogApiTests(unittest.TestCase):
             # The catalog verifier normally rejects this filename; the worker
             # repeats the boundary check so a malformed in-memory payload can
             # never escape the model root either.
-            model_catalog.start_catalog_download("base")
+            model_catalog.start_catalog_download("wan22")
             work = model_catalog.job_runner.run_job.call_args.args[1]
             with self.assertRaises(model_catalog.ModelCatalogError):
                 work()
+
+    def test_catalog_chat_download_uses_provider_pull_without_file_transport(self):
+        with patch.dict(os.environ, self.env, clear=False), patch.object(
+            model_catalog.job_runner, "run_job"
+        ) as run_job, patch.object(
+            model_catalog.models_download, "run_catalog_chat_pull", return_value={"progress": 1.0}
+        ) as pull:
+            job_id = model_catalog.start_catalog_download("qwen3.5:9b")
+            work = run_job.call_args.args[1]
+            work()
+
+        self.assertTrue(job_id)
+        pull.assert_called_once()
+        pulled_entry = pull.call_args.args[1]
+        self.assertEqual(pulled_entry["source"]["provider"], "ollama")
+        self.assertEqual(pulled_entry["provider_identity"]["model"], "qwen3.5:9b")
+        self.assertEqual(pulled_entry["files"], [])
+
+    def test_catalog_chat_pull_checks_manifest_identity_and_provider_size(self):
+        entry = next(item for item in load_json(DEVELOPMENT_CATALOG)["entries"] if item["key"] == "qwen3.5:9b")
+        metadata = {
+            "provider": "ollama",
+            "model": "qwen3.5:9b",
+            "digest": entry["provider_identity"]["manifest_sha256"],
+            "size_bytes": entry["provider_identity"]["size_bytes"],
+            "modified_at": None,
+            "details": {},
+            "capabilities": ["completion"],
+        }
+        job_id = db.create_job("local", "model_download", "chat:qwen3.5:9b", resumable=True)
+        with patch.object(models_download._ollama, "pull", return_value=[]), patch.object(
+            models_download, "get_chat_model_metadata", return_value=metadata
+        ), patch.object(model_assets, "reconcile_ollama_asset", return_value={"label": "Qwen 3.5 9B"}):
+            models_download._run_chat_pull(
+                job_id,
+                "qwen3.5:9b",
+                provider_identity=entry["provider_identity"],
+            )
+
+            for field in ("manifest_sha256", "size_bytes"):
+                mismatched = copy.deepcopy(entry["provider_identity"])
+                mismatched[field] = "0" * 64 if field == "manifest_sha256" else 1
+                with self.assertRaises(models_download.OllamaModelVerificationError):
+                    models_download._run_chat_pull(
+                        job_id,
+                        "qwen3.5:9b",
+                        provider_identity=mismatched,
+                    )
 
     def test_accept_route_records_explicit_acceptance(self):
         with patch("api.main.INTERNAL_SECRET", "secret"), patch.object(

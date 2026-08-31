@@ -143,7 +143,7 @@ class ModelCatalogTests(unittest.TestCase):
             self.public_key,
             expected_key_id="catalog-test-2026",
         )
-        self.assertEqual({entry["key"] for entry in downloadable_entries(verified)}, {"wan22"})
+        self.assertEqual({entry["key"] for entry in downloadable_entries(verified)}, {"qwen3.5:9b", "wan22"})
 
     def test_gated_and_noncommercial_sources_cannot_be_mirrored(self):
         catalog = self.release_catalog()
@@ -152,6 +152,8 @@ class ModelCatalogTests(unittest.TestCase):
             validate_catalog(catalog)
 
         catalog = self.release_catalog()
+        catalog["entries"][0]["acquisition"]["mode"] = "direct"
+        catalog["entries"][0]["acquisition"]["requires_user_acceptance"] = False
         catalog["entries"][0]["acquisition"]["mirror_policy"] = "allowed-after-audit"
         with self.assertRaisesRegex(CatalogError, "non-commercial/restricted"):
             validate_catalog(catalog)
@@ -180,6 +182,47 @@ class ModelCatalogTests(unittest.TestCase):
         self.assertIn("missing_source", wai.blocked_reasons)
         self.assertIn("missing_license", wai.blocked_reasons)
 
+    def test_researched_starters_keep_exact_provider_and_file_identity(self):
+        catalog = load_json(DEVELOPMENT_CATALOG)
+        qwen = next(entry for entry in catalog["entries"] if entry["key"] == "qwen3.5:9b")
+        self.assertEqual(qwen["source"], {
+            "provider": "ollama",
+            "revision": "6488c96fa5faab64bb65cbd30d4289e20e6130ef535a93ef9a49f42eda893ea7",
+            "url": "https://ollama.com/library/qwen3.5%3A9b",
+        })
+        self.assertEqual(qwen["files"], [])
+        self.assertEqual(qwen["provider_identity"]["model"], "qwen3.5:9b")
+        self.assertEqual(
+            qwen["provider_identity"]["manifest_sha256"],
+            "6488c96fa5faab64bb65cbd30d4289e20e6130ef535a93ef9a49f42eda893ea7",
+        )
+        self.assertEqual(qwen["provider_identity"]["size_bytes"], 6594474711)
+        self.assertEqual(
+            [(layer["id"], layer["sha256"], layer["size_bytes"]) for layer in qwen["provider_identity"]["layers"]],
+            [
+                ("license", "7339fa418c9ad3e8e12e74ad0fd26a9cc4be8703f9c110728a992b193be85cb2", 11355),
+                ("model", "dec52a44569a2a25341c4e4d3fee25846eed4f6f0b936278e3a3c900bb99d37c", 6594462816),
+                ("params", "9371364b27a52acac9d87f88bd93c9db1174d8d6ec57f6888925cdc1788871ff", 65),
+            ],
+        )
+
+        sdxl = next(entry for entry in catalog["entries"] if entry["key"] == "base")
+        self.assertEqual(sdxl["source"]["revision"], "462165984030d82259a11f4367a4eed129e94a7b")
+        self.assertEqual(sdxl["files"][0]["sha256"], "31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b")
+        self.assertEqual(sdxl["files"][0]["size_bytes"], 6938078334)
+        self.assertEqual(sdxl["license"]["identifier"], "LicenseRef-CreativeML-Open-RAIL++-M")
+        self.assertTrue(sdxl["license"]["acceptance_required"])
+        self.assertEqual(sdxl["acquisition"]["mode"], "gated-user-authorized")
+
+    def test_ollama_identity_is_required_for_provider_downloads(self):
+        catalog = self.release_catalog()
+        qwen = next(entry for entry in catalog["entries"] if entry["key"] == "qwen3.5:9b")
+        qwen.pop("provider_identity")
+        validate_catalog(catalog)
+        report = next(item for item in catalog_report(catalog).entries if item.key == "qwen3.5:9b")
+        self.assertEqual(report.status, "unavailable")
+        self.assertIn("missing_provider_identity", report.blocked_reasons)
+
     def test_terms_acceptance_controls_download_actions(self):
         catalog = self.release_catalog()
         verified = verify_catalog_envelope(
@@ -188,9 +231,9 @@ class ModelCatalogTests(unittest.TestCase):
             expected_key_id="catalog-test-2026",
         )
         without_acceptance = {entry["key"] for entry in downloadable_entries(verified)}
-        with_acceptance = {entry["key"] for entry in downloadable_entries(verified, {"flux"})}
-        self.assertEqual(without_acceptance, {"base", "wan22"})
-        self.assertEqual(with_acceptance, {"base", "flux", "wan22"})
+        with_acceptance = {entry["key"] for entry in downloadable_entries(verified, {"base", "flux"})}
+        self.assertEqual(without_acceptance, {"qwen3.5:9b", "wan22"})
+        self.assertEqual(with_acceptance, {"qwen3.5:9b", "base", "flux", "wan22"})
 
     def test_declared_unavailable_entry_cannot_be_promoted_to_download(self):
         catalog = self.release_catalog()
@@ -214,10 +257,10 @@ class ModelCatalogTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
-        self.assertEqual(report["blocked_count"], 2)
+        self.assertEqual(report["blocked_count"], 1)
         self.assertEqual(
             {entry["key"] for entry in report["entries"] if entry["status"] == "unavailable"},
-            {"qwen3.5:9b", "wai_nsfw_illustrious"},
+            {"wai_nsfw_illustrious"},
         )
 
     def test_development_envelope_fixture_verifies(self):

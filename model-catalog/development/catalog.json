@@ -4,21 +4,21 @@
   "entries": [
     {
       "acquisition": {
-        "mirror_policy": "upstream-only",
-        "mode": "direct",
-        "requires_user_acceptance": false
+        "mirror_policy": "forbidden",
+        "mode": "gated-user-authorized",
+        "requires_user_acceptance": true
       },
-      "attribution": "Example-only metadata derived from the SDXL Base 1.0 registry entry.",
+      "attribution": "Stability AI SDXL Base 1.0; use is subject to the CreativeML Open RAIL++-M terms.",
       "blocked_reasons": [],
       "capabilities": ["image_to_image", "text_to_image", "upscale"],
       "files": [
         {
           "filename": "sd_xl_base_1.0.safetensors",
           "id": "base-checkpoint",
-          "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
-          "size_bytes": 1,
+          "sha256": "31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b",
+          "size_bytes": 6938078334,
           "subfolder": "checkpoints",
-          "url": "https://example.invalid/models/sdxl-base/sd_xl_base_1.0.safetensors"
+          "url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/462165984030d82259a11f4367a4eed129e94a7b/sd_xl_base_1.0.safetensors"
         }
       ],
       "hardware": {
@@ -31,28 +31,28 @@
       "kind": "image",
       "label": "SDXL Base 1.0",
       "license": {
-        "acceptance_required": false,
+        "acceptance_required": true,
         "identifier": "LicenseRef-CreativeML-Open-RAIL++-M",
-        "url": "https://example.invalid/licenses/creative-ml-open-rail-plus-plus-m"
+        "url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/462165984030d82259a11f4367a4eed129e94a7b/LICENSE.md"
       },
       "provenance": {
-        "notes": "Development fixture only; URLs, hashes, and sizes are placeholders.",
-        "status": "example-only"
+        "notes": "Official Stability AI repository revision and immutable Hugging Face artifact metadata from the private-beta research note; model bytes remain external to Jinx.",
+        "status": "audited"
       },
       "rights": {
         "commercial_use": "restricted",
         "redistribution": "upstream-terms",
-        "terms_url": "https://example.invalid/licenses/creative-ml-open-rail-plus-plus-m"
+        "terms_url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/462165984030d82259a11f4367a4eed129e94a7b/LICENSE.md"
       },
       "source": {
         "provider": "huggingface",
-        "revision": "example-revision-sdxl-base",
-        "url": "https://example.invalid/sources/stabilityai/stable-diffusion-xl-base-1.0"
+        "revision": "462165984030d82259a11f4367a4eed129e94a7b",
+        "url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0"
       },
-      "status": "downloadable",
+      "status": "terms-required",
       "storage": {
-        "download_size_bytes": 1,
-        "install_size_bytes": 1,
+        "download_size_bytes": 6938078334,
+        "install_size_bytes": 6938078334,
         "library_subfolder": "checkpoints"
       },
       "update": {
@@ -200,11 +200,11 @@
     {
       "acquisition": {
         "mirror_policy": "forbidden",
-        "mode": "blocked",
+        "mode": "direct",
         "requires_user_acceptance": false
       },
-      "attribution": "Example-only incomplete registry entry; no source or license is asserted.",
-      "blocked_reasons": ["missing_files"],
+      "attribution": "Qwen3.5-9B by Qwen; model rights and attribution follow the Qwen Apache-2.0 license.",
+      "blocked_reasons": [],
       "capabilities": ["chat"],
       "files": [],
       "hardware": {
@@ -215,30 +215,53 @@
       },
       "key": "qwen3.5:9b",
       "kind": "chat",
-      "label": "Qwen 3.5 9B (Ollama example)",
+      "label": "Qwen 3.5 9B",
       "license": {
-        "acceptance_required": true,
-        "identifier": "LicenseRef-Ollama-Model-Declared",
-        "url": "https://example.invalid/licenses/qwen3.5-9b"
+        "acceptance_required": false,
+        "identifier": "Apache-2.0",
+        "url": "https://github.com/QwenLM/Qwen/blob/main/LICENSE"
       },
       "provenance": {
-        "notes": "Development fixture only; Ollama model rights must be confirmed from the model card.",
-        "status": "example-only"
+        "notes": "Official Ollama qwen3.5:9b revision and provider-layer metadata from the private-beta research note; Ollama owns the provider store and Jinx never mirrors model weights.",
+        "status": "audited"
       },
       "rights": {
-        "commercial_use": "unknown",
-        "redistribution": "not-granted",
-        "terms_url": "https://example.invalid/licenses/qwen3.5-9b"
+        "commercial_use": "allowed",
+        "redistribution": "upstream-terms",
+        "terms_url": "https://github.com/QwenLM/Qwen/blob/main/LICENSE"
       },
       "source": {
         "provider": "ollama",
-        "revision": "example-model-tag-qwen3.5-9b",
-        "url": "https://example.invalid/sources/ollama/qwen3.5-9b"
+        "revision": "6488c96fa5faab64bb65cbd30d4289e20e6130ef535a93ef9a49f42eda893ea7",
+        "url": "https://ollama.com/library/qwen3.5%3A9b"
       },
-      "status": "unavailable",
+      "status": "downloadable",
+      "provider_identity": {
+        "provider": "ollama",
+        "model": "qwen3.5:9b",
+        "manifest_sha256": "6488c96fa5faab64bb65cbd30d4289e20e6130ef535a93ef9a49f42eda893ea7",
+        "size_bytes": 6594474711,
+        "layers": [
+          {
+            "id": "license",
+            "sha256": "7339fa418c9ad3e8e12e74ad0fd26a9cc4be8703f9c110728a992b193be85cb2",
+            "size_bytes": 11355
+          },
+          {
+            "id": "model",
+            "sha256": "dec52a44569a2a25341c4e4d3fee25846eed4f6f0b936278e3a3c900bb99d37c",
+            "size_bytes": 6594462816
+          },
+          {
+            "id": "params",
+            "sha256": "9371364b27a52acac9d87f88bd93c9db1174d8d6ec57f6888925cdc1788871ff",
+            "size_bytes": 65
+          }
+        ]
+      },
       "storage": {
-        "download_size_bytes": null,
-        "install_size_bytes": null,
+        "download_size_bytes": 6594474711,
+        "install_size_bytes": 6594474711,
         "library_subfolder": "ollama"
       },
       "update": {

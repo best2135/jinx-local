@@ -66,9 +66,10 @@ bypass provider authentication.
 Ollama chat entries are the one provider-owned exception: their signed
 catalog `source.provider` is `ollama` and their `files` list is intentionally
 empty. A chat pull is durable work, but completion is accepted only after the
-local Ollama API returns an exact 64-character digest and size from
+local Ollama API returns an exact 64-character manifest digest and size from
 `GET /api/tags`, plus bounded metadata and capabilities from `POST /api/show`.
-That provider digest is the recorded content identity; Jinx never invents a
+That provider digest is the recorded content identity and is distinct from the
+individual layer digests in an Ollama registry manifest; Jinx never invents a
 file hash, walks Ollama's shared blob store, or treats it as a movable
 filesystem manifest. If either API cannot provide the required identity, the
 job fails closed and no installed chat asset is recorded. Chat assets retain
