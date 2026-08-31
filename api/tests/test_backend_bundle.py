@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import csv
 import hashlib
 import io
@@ -11,8 +12,10 @@ from pathlib import Path
 
 from scripts.backend_bundle import (
     BackendBundleError,
+    _dependency_specifier_matches,
     build_bundle,
     generate_lock,
+    generate_resolver_report,
     validate_lock,
     verify_bundle,
 )
@@ -66,14 +69,17 @@ class BackendBundleTests(unittest.TestCase):
         abi: str = "none",
         name: str = "demo-backend",
         version: str = "1.0.0",
+        requires: tuple[str, ...] = (),
     ) -> None:
         normalized_name = name.replace("-", "_")
         dist_info = f"{normalized_name}-{version}.dist-info"
         members = {
             f"{normalized_name}/__init__.py": b"VALUE = 1\n",
             f"{dist_info}/METADATA": (
-                f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n\n".encode()
-            ),
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+                + "".join(f"Requires-Dist: {requirement}\n" for requirement in requires)
+                + "\n"
+            ).encode(),
             f"{dist_info}/WHEEL": (
                 f"Wheel-Version: 1.0\nGenerator: fixture\nRoot-Is-Purelib: true\n"
                 f"Tag: {python}-{abi}-{platform}\n\n"
@@ -83,7 +89,8 @@ class BackendBundleTests(unittest.TestCase):
         record = io.StringIO()
         writer = csv.writer(record, lineterminator="\n")
         for name, data in members.items():
-            writer.writerow([name, f"sha256={hashlib.sha256(data).hexdigest()}", str(len(data))])
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+            writer.writerow([name, f"sha256={digest}", str(len(data))])
         writer.writerow([f"{dist_info}/RECORD", "", ""])
         members[f"{dist_info}/RECORD"] = record.getvalue().encode()
         with zipfile.ZipFile(path, "w") as archive:
@@ -180,6 +187,45 @@ class BackendBundleTests(unittest.TestCase):
         report_path = self.root / "resolver.json"
         report_path.write_text(json.dumps(report or default_report), encoding="utf-8")
         return cpython_metadata, report_path
+
+    def _audit_manifest(self, *, wheel: Path | None = None, updates: dict | None = None) -> Path:
+        wheel = wheel or self.wheel
+        manifest = {
+            "schema": "jinx.backend-bundle-audit-input",
+            "schema_version": 1,
+            "api": {
+                "source_revision": "fixture-revision",
+                "source_url": "https://example.invalid/source/jinx-api",
+            },
+            "wheels": [
+                {
+                    "filename": wheel.name,
+                    "url": f"https://example.invalid/wheels/{wheel.name}",
+                    "source_url": "https://example.invalid/source/demo-backend",
+                    "source_revision": "fixture-revision",
+                    "license": {
+                        "spdx_id": "MIT",
+                        "url": "https://example.invalid/licenses/mit",
+                        "files": ["demo_backend-1.0.0.dist-info/LICENSE.txt"],
+                    },
+                }
+            ],
+        }
+        if updates:
+            manifest["wheels"][0].update(updates)
+        path = self.root / "audit.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        return path
+
+    def _generate_resolver_report(self, output: Path, **kwargs) -> dict:
+        return generate_resolver_report(
+            wheelhouse=self.wheelhouse,
+            audit_manifest=self._audit_manifest(),
+            requirements=self.production_requirements,
+            output=output,
+            allow_development=True,
+            **kwargs,
+        )
 
     def _generate_lock(self, output: Path, report: dict | None = None, **kwargs):
         cpython_metadata, resolver_report = self._resolver_inputs(report)
@@ -320,6 +366,72 @@ class BackendBundleTests(unittest.TestCase):
             json.loads(self.root.joinpath("second-lock.json").read_text(encoding="utf-8")),
         )
         self.assertEqual(first.wheels[0].filename, self.wheel.name)
+
+    def test_generate_resolver_report_is_deterministic_and_lock_compatible(self) -> None:
+        first = self._generate_resolver_report(self.root / "first-report.json")
+        self._generate_resolver_report(self.root / "second-report.json")
+        self.assertEqual(
+            (self.root / "first-report.json").read_bytes(),
+            (self.root / "second-report.json").read_bytes(),
+        )
+        self.assertEqual(first["wheels"][0]["dependencies"], [])
+        lock = self._generate_lock(self.root / "generated-lock.json", report=first)
+        self.assertEqual(lock.wheels[0].filename, self.wheel.name)
+
+    def test_generate_resolver_report_requires_audited_values_and_record_integrity(self) -> None:
+        for field, value in (
+            ("source_revision", "unknown"),
+            ("url", "https://example.invalid/wheels/not-the-wheel.whl"),
+        ):
+            with self.assertRaisesRegex(BackendBundleError, "explicit audited|artifact|locked wheel"):
+                generate_resolver_report(
+                    wheelhouse=self.wheelhouse,
+                    audit_manifest=self._audit_manifest(updates={field: value}),
+                    requirements=self.production_requirements,
+                    output=self.root / f"bad-{field}.json",
+                    allow_development=True,
+                )
+        corrupt = self.root / "corrupt.whl"
+        with zipfile.ZipFile(self.wheel) as source, zipfile.ZipFile(corrupt, "w") as target:
+            for info in source.infolist():
+                data = source.read(info)
+                if info.filename == "demo_backend/__init__.py":
+                    data = b"VALUE = 2\n"
+                target.writestr(info, data)
+        self.wheel.unlink()
+        corrupt.rename(self.wheel)
+        with self.assertRaisesRegex(BackendBundleError, "RECORD digest/size"):
+            generate_resolver_report(
+                wheelhouse=self.wheelhouse,
+                audit_manifest=self._audit_manifest(),
+                requirements=self.production_requirements,
+                output=self.root / "bad-record.json",
+                allow_development=True,
+            )
+
+    def test_generate_resolver_report_rejects_unresolved_dependency_marker_and_extra(self) -> None:
+        self._write_wheel(self.wheel, requires=("missing>=1",))
+        with self.assertRaisesRegex(BackendBundleError, "unresolved dependency"):
+            self._generate_resolver_report(self.root / "missing-dependency.json")
+        self._write_wheel(self.wheel, requires=("missing>=1; implementation_name == 'CPython'",))
+        with self.assertRaisesRegex(BackendBundleError, "unsupported dependency marker"):
+            self._generate_resolver_report(self.root / "bad-marker.json")
+
+    def test_resolver_supports_stable_pep440_constraints_and_abi3_wheels(self) -> None:
+        self.assertTrue(_dependency_specifier_matches("1.0", ">=1.0.0", "demo"))
+        self.assertTrue(_dependency_specifier_matches("1.4.9", "~=1.4", "demo"))
+        self.assertFalse(_dependency_specifier_matches("2.0", "~=1.4", "demo"))
+        self.assertTrue(_dependency_specifier_matches("1.4.5.1", "~=1.4.5", "demo"))
+        self.assertFalse(_dependency_specifier_matches("1.5", "~=1.4.5", "demo"))
+        self.assertFalse(_dependency_specifier_matches("2.1", "!=2.*", "demo"))
+        with self.assertRaisesRegex(BackendBundleError, "requires an audited resolver"):
+            _dependency_specifier_matches("1.0rc1", ">=1.0", "demo")
+
+        self.wheel.unlink()
+        self.wheel = self.wheelhouse / "demo_backend-1.0.0-cp39-abi3-win_amd64.whl"
+        self._write_wheel(self.wheel, platform="win_amd64", python="cp39", abi="abi3")
+        report = self._generate_resolver_report(self.root / "abi3-report.json")
+        self.assertEqual(report["wheels"][0]["abi_tags"], ["abi3"])
 
     def test_generate_lock_rejects_missing_transitive_extra_and_development_wheels(self) -> None:
         report = self._resolver_inputs()[1]

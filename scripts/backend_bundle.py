@@ -18,6 +18,7 @@ rechecks an already-built bundle without trusting its metadata blindly.
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
 import hashlib
 import io
@@ -31,6 +32,8 @@ import tempfile
 import zipfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from email import policy
+from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -44,6 +47,8 @@ SCHEMA_NAME = "jinx.backend-bundle-lock"
 SCHEMA_VERSION = 1
 RESOLVER_SCHEMA_NAME = "jinx.backend-bundle-resolver-report"
 RESOLVER_SCHEMA_VERSION = 1
+AUDIT_SCHEMA_NAME = "jinx.backend-bundle-audit-input"
+AUDIT_SCHEMA_VERSION = 1
 CPYTHON_METADATA_SCHEMA_NAME = "jinx.cpython-archive-metadata"
 CPYTHON_METADATA_SCHEMA_VERSION = 1
 BUNDLE_SCHEMA = "jinx.backend-bundle"
@@ -653,17 +658,14 @@ def _python_archive_to_staging(spec: PythonSpec, archive_path: Path, destination
 
 def _metadata_headers(raw: bytes, description: str) -> dict[str, list[str]]:
     try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise BackendBundleError(f"{description} METADATA is not UTF-8") from exc
+        message = BytesParser(policy=policy.default).parsebytes(raw, headersonly=True)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise BackendBundleError(f"{description} METADATA cannot be parsed") from exc
+    if message.defects:
+        raise BackendBundleError(f"{description} METADATA contains malformed headers")
     result: dict[str, list[str]] = {}
-    for line in text.splitlines():
-        if not line:
-            break
-        if ":" not in line:
-            continue
-        key, value = line.split(":", 1)
-        result.setdefault(key.casefold(), []).append(value.strip())
+    for key, value in message.items():
+        result.setdefault(key.casefold(), []).append(str(value).strip())
     return result
 
 
@@ -712,7 +714,13 @@ def _marker_selected(value: str, *, owner: str, root_extras: Mapping[str, tuple[
         expected = match.group("value")
         if key == "extra":
             actual_values = root_extras.get(owner, ())
-            actual = actual_values[0] if actual_values else ""
+            if match.group("op") == "==":
+                values.append(expected in actual_values)
+                continue
+            if match.group("op") == "!=":
+                values.append(expected not in actual_values)
+                continue
+            raise BackendBundleError(f"unsupported dependency marker comparison: {marker!r}")
         else:
             actual = {
                 "sys_platform": "win32",
@@ -839,6 +847,325 @@ def _resolver_wheel_entry(value: Any, index: int, *, allow_development: bool) ->
     if len({(_normalise_distribution(item["name"]), item["version"]) for item in deps}) != len(deps):
         raise BackendBundleError(f"{path}.dependencies contains duplicate distributions")
     return wheel, size_bytes, tuple(deps)
+
+
+_AMBIGUOUS_AUDIT_VALUES = frozenset(
+    {
+        "",
+        "ambiguous",
+        "auto",
+        "default",
+        "generated",
+        "head",
+        "inferred",
+        "latest",
+        "main",
+        "master",
+        "mixed",
+        "n/a",
+        "none",
+        "tip",
+        "trunk",
+        "unknown",
+        "unspecified",
+    }
+)
+
+
+def _audited_string(value: Any, path: str, *, pattern: re.Pattern[str] | None = None) -> str:
+    result = _expect_string(value, path, pattern=pattern)
+    if result.casefold() in _AMBIGUOUS_AUDIT_VALUES or result.casefold().startswith(("unknown ", "inferred ")):
+        raise BackendBundleError(f"{path} must be an explicit audited value")
+    return result
+
+
+def _audited_license(value: Any, path: str, *, allow_development: bool) -> dict[str, Any]:
+    spdx_id, url, files = _validate_license(value, path, allow_development=allow_development)
+    if spdx_id.casefold() in _AMBIGUOUS_AUDIT_VALUES or spdx_id.casefold().startswith("licenseref-"):
+        raise BackendBundleError(f"{path}.spdx_id must be an explicit SPDX identifier")
+    return {"spdx_id": spdx_id, "url": url, "files": list(files)}
+
+
+def _load_audit_manifest(path: Path, *, allow_development: bool) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+    value = _expect_object(load_json(path), "audit manifest")
+    _expect_exact_keys(value, "audit manifest", required={"schema", "schema_version", "api", "wheels"})
+    if value["schema"] != AUDIT_SCHEMA_NAME or value["schema_version"] != AUDIT_SCHEMA_VERSION:
+        raise BackendBundleError("audit manifest schema is unsupported")
+    api = _expect_object(value["api"], "audit.api")
+    _expect_exact_keys(api, "audit.api", required={"source_url", "source_revision"})
+    api_record = {
+        "source_url": _validate_url(api["source_url"], "audit.api.source_url", allow_development=allow_development),
+        "source_revision": _audited_string(api["source_revision"], "audit.api.source_revision", pattern=SOURCE_REVISION_RE),
+    }
+    records: dict[str, dict[str, Any]] = {}
+    wheel_values = _expect_list(value["wheels"], "audit.wheels")
+    for index, item in enumerate(wheel_values):
+        path_prefix = f"audit.wheels[{index}]"
+        wheel = _expect_object(item, path_prefix)
+        _expect_exact_keys(wheel, path_prefix, required={"filename", "url", "source_url", "source_revision", "license"})
+        filename = _safe_filename(wheel["filename"], f"{path_prefix}.filename", suffix=".whl")
+        if filename in records or filename.casefold() in {item.casefold() for item in records}:
+            raise BackendBundleError(f"audit.wheels contains duplicate filename {filename}")
+        records[filename] = {
+            "filename": filename,
+            "url": _validate_url(wheel["url"], f"{path_prefix}.url", allow_development=allow_development),
+            "source_url": _validate_url(wheel["source_url"], f"{path_prefix}.source_url", allow_development=allow_development),
+            "source_revision": _audited_string(
+                wheel["source_revision"], f"{path_prefix}.source_revision", pattern=SOURCE_REVISION_RE
+            ),
+            "license": _audited_license(wheel["license"], f"{path_prefix}.license", allow_development=allow_development),
+        }
+        _validate_artifact_url(records[filename]["url"], f"{path_prefix}.url", filename, allow_development=allow_development)
+    return api_record, records
+
+
+def _numeric_release(value: str, description: str) -> tuple[int, ...]:
+    """Parse the stable numeric PEP 440 subset without guessing ordering."""
+
+    if re.fullmatch(r"\d+(?:\.\d+)*", value) is None:
+        raise BackendBundleError(
+            f"{description} uses a non-numeric version that requires an audited resolver: {value!r}"
+        )
+    return tuple(int(part) for part in value.split("."))
+
+
+def _normalized_release(value: tuple[int, ...]) -> tuple[int, ...]:
+    result = list(value)
+    while len(result) > 1 and result[-1] == 0:
+        result.pop()
+    return tuple(result)
+
+
+def _release_has_prefix(actual: tuple[int, ...], prefix: tuple[int, ...]) -> bool:
+    padded = actual + (0,) * max(0, len(prefix) - len(actual))
+    return padded[: len(prefix)] == prefix
+
+
+def _dependency_specifier_matches(version: str, specifier: str, description: str) -> bool:
+    specifier = specifier.strip()
+    if not specifier:
+        return True
+    actual_release = _numeric_release(version, description)
+    actual = _normalized_release(actual_release)
+    for clause in specifier.split(","):
+        match = re.fullmatch(r"(===|==|!=|<=|>=|<|>|~=)\s*([A-Za-z0-9][A-Za-z0-9.!+_-]*\*?)", clause.strip())
+        if match is None:
+            raise BackendBundleError(f"{description} has an unsupported dependency specifier: {specifier!r}")
+        operator, expected_text = match.groups()
+        if expected_text.endswith("*"):
+            if operator not in {"==", "!="}:
+                raise BackendBundleError(f"{description} has an unsupported wildcard dependency specifier")
+            prefix = _numeric_release(expected_text[:-1].rstrip("."), description)
+            matches = _release_has_prefix(actual_release, prefix)
+            if operator == "==" and not matches:
+                return False
+            if operator == "!=" and matches:
+                return False
+            continue
+        expected_release = _numeric_release(expected_text, description)
+        expected = _normalized_release(expected_release)
+        if operator in {"===", "=="} and actual != expected:
+            return False
+        if operator == "!=" and actual == expected:
+            return False
+        if operator == "<" and not actual < expected:
+            return False
+        if operator == "<=" and not actual <= expected:
+            return False
+        if operator == ">" and not actual > expected:
+            return False
+        if operator == ">=" and not actual >= expected:
+            return False
+        if operator == "~=":
+            if len(expected_release) < 2:
+                raise BackendBundleError(f"{description} has an invalid compatible-release specifier")
+            if actual < expected or not _release_has_prefix(actual_release, expected_release[:-1]):
+                return False
+    return True
+
+
+def _parse_dependency(value: str, description: str) -> tuple[str, str]:
+    requirement = value.split(";", 1)[0].strip()
+    match = DEPENDENCY_NAME_RE.fullmatch(requirement)
+    if match is None:
+        raise BackendBundleError(f"{description} has an invalid Requires-Dist entry: {value!r}")
+    extras = requirement[len(match.group("name")) :]
+    if extras.startswith("["):
+        closing = extras.find("]")
+        if closing < 0:
+            raise BackendBundleError(f"{description} has malformed dependency extras: {value!r}")
+        extras = extras[closing + 1 :]
+    return _normalise_distribution(match.group("name")), extras.strip()
+
+
+def _inspect_resolver_wheel(path: Path, audit: Mapping[str, Any]) -> dict[str, Any]:
+    size_bytes, sha256 = sha256_file(path)
+    archive, members = _zip_members(path, f"wheel {path.name}")
+    try:
+        dist_info, metadata_info, wheel_info, record_info = _wheel_dist_info(members)
+        metadata = _metadata_headers(_read_member(archive, metadata_info, f"wheel {path.name}"), f"wheel {path.name}")
+        if len(metadata.get("name", [])) != 1 or len(metadata.get("version", [])) != 1:
+            raise BackendBundleError(f"wheel {path.name} METADATA must contain exactly one Name and Version")
+        name, version = metadata["name"][0], metadata["version"][0]
+        if VERSION_RE.fullmatch(version) is None:
+            raise BackendBundleError(f"wheel {path.name} has an invalid METADATA version")
+        python_tags, abi_tags, platform_tags = _parse_wheel_filename(path.name, name, version)
+        wheel_metadata = _metadata_headers(_read_member(archive, wheel_info, f"wheel {path.name}"), f"wheel {path.name}")
+        actual_tags = tuple(sorted(set(wheel_metadata.get("tag", []))))
+        expected_tags = tuple(
+            sorted(f"{python}-{abi}-{platform}" for python in python_tags for abi in abi_tags for platform in platform_tags)
+        )
+        if not actual_tags or actual_tags != expected_tags:
+            raise BackendBundleError(f"wheel {path.name} WHEEL tags do not match its filename")
+        if any(tag not in {"any", WINDOWS_PLATFORM} for tag in platform_tags):
+            raise BackendBundleError(f"wheel {path.name} is not a Windows-compatible wheel")
+        if "any" in platform_tags and any(tag != "none" for tag in abi_tags):
+            raise BackendBundleError(f"wheel {path.name} universal wheels must use the none ABI")
+        compatible_tag = False
+        for python_tag in python_tags:
+            for abi_tag in abi_tags:
+                if abi_tag == "none" and python_tag in {"py3", "py2.py3", "py312", "cp312"}:
+                    compatible_tag = True
+                if abi_tag == "cp312" and python_tag == "cp312":
+                    compatible_tag = True
+                abi3_match = re.fullmatch(r"cp3(?P<minor>\d+)", python_tag)
+                if abi_tag == "abi3" and abi3_match is not None and int(abi3_match.group("minor")) <= 12:
+                    compatible_tag = True
+        if not compatible_tag:
+            raise BackendBundleError(f"wheel {path.name} is incompatible with the managed CPython 3.12 runtime")
+        _validate_wheel_record(
+            archive,
+            _read_member(archive, record_info, f"wheel {path.name}"),
+            members,
+            f"wheel {path.name}",
+        )
+        member_names = {item.filename for item in members}
+        for license_file in audit["license"]["files"]:
+            if license_file not in member_names:
+                raise BackendBundleError(f"wheel {path.name} is missing audited license file {license_file}")
+        return {
+            **audit,
+            "filename": path.name,
+            "name": name,
+            "version": version,
+            "size_bytes": size_bytes,
+            "sha256": sha256,
+            "python_tags": list(python_tags),
+            "abi_tags": list(abi_tags),
+            "platform_tags": list(platform_tags),
+            "metadata_requirements": _metadata_requirements(
+                _read_member(archive, metadata_info, f"wheel {path.name}"), f"wheel {path.name}"
+            ),
+        }
+    finally:
+        archive.close()
+
+
+def generate_resolver_report(
+    *,
+    wheelhouse: str | os.PathLike[str],
+    audit_manifest: str | os.PathLike[str],
+    output: str | os.PathLike[str],
+    requirements: str | os.PathLike[str] = "api/requirements.txt",
+    allow_development: bool = False,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Generate a deterministic report from a complete, already-resolved wheelhouse."""
+
+    requirements_path = Path(requirements)
+    try:
+        parsed_requirements = parse_requirements(requirements_path, scope="production")
+    except RequirementsError as exc:
+        raise BackendBundleError(f"production requirements are invalid: {exc}") from exc
+    _requirements_size, requirements_digest = sha256_file(requirements_path)
+    api, audited_wheels = _load_audit_manifest(Path(audit_manifest), allow_development=allow_development)
+    wheelhouse_path = Path(wheelhouse)
+    if not wheelhouse_path.is_dir() or wheelhouse_path.is_symlink():
+        raise BackendBundleError(f"wheelhouse must be a real directory: {wheelhouse_path}")
+    entries = sorted(wheelhouse_path.iterdir(), key=lambda item: item.name)
+    if any(item.is_symlink() or not item.is_file() for item in entries):
+        raise BackendBundleError("wheelhouse must contain only regular wheel files")
+    if any(not WHEEL_RE.search(item.name) for item in entries):
+        raise BackendBundleError("wheelhouse must contain only .whl files")
+    filenames = [item.name for item in entries]
+    if len({filename.casefold() for filename in filenames}) != len(filenames):
+        raise BackendBundleError("wheelhouse contains duplicate filenames")
+    if filenames != sorted(audited_wheels) or set(filenames) != set(audited_wheels):
+        raise BackendBundleError("wheelhouse inventory does not exactly match audit manifest")
+    inspected = [_inspect_resolver_wheel(item, audited_wheels[item.name]) for item in entries]
+    names = [_normalise_distribution(item["name"]) for item in inspected]
+    if len(names) != len(set(names)):
+        raise BackendBundleError("wheelhouse contains duplicate distributions")
+    nodes = {name: item for name, item in zip(names, inspected, strict=True)}
+    root_extras = _root_extras(requirements_path)
+    for item, owner in zip(inspected, names, strict=True):
+        dependencies: list[dict[str, str]] = []
+        seen_dependencies: set[tuple[str, str]] = set()
+        for requirement in item["metadata_requirements"]:
+            if not _marker_selected(requirement, owner=owner, root_extras=root_extras):
+                continue
+            dependency_name, specifier = _parse_dependency(requirement, f"wheel {item['filename']}")
+            candidate = nodes.get(dependency_name)
+            if candidate is None or not _dependency_specifier_matches(candidate["version"], specifier, requirement):
+                raise BackendBundleError(f"wheel {item['filename']} has an unresolved dependency {requirement!r}")
+            key = (dependency_name, requirement)
+            if key in seen_dependencies:
+                raise BackendBundleError(f"wheel {item['filename']} declares a duplicate dependency {requirement!r}")
+            seen_dependencies.add(key)
+            dependencies.append({"name": candidate["name"], "version": candidate["version"], "requirement": requirement})
+        item["dependencies"] = sorted(
+            dependencies, key=lambda dep: (_normalise_distribution(dep["name"]), dep["version"], dep["requirement"])
+        )
+    roots = {
+        item.normalized_name: item.version
+        for item in parsed_requirements.requirements
+        if _marker_selected(item.marker or "", owner=item.normalized_name, root_extras=root_extras)
+    }
+    for name, version in roots.items():
+        if name not in nodes or nodes[name]["version"] != version:
+            raise BackendBundleError(f"production requirement {name} {version} is unresolved in wheelhouse")
+    reachable: set[str] = set()
+    pending = list(roots)
+    while pending:
+        name = pending.pop()
+        if name in reachable:
+            continue
+        reachable.add(name)
+        pending.extend(_normalise_distribution(dep["name"]) for dep in nodes[name]["dependencies"])
+    if reachable != set(nodes):
+        extras = sorted(set(nodes) - reachable)
+        raise BackendBundleError(f"wheelhouse contains extra/unreachable distribution(s): {', '.join(extras)}")
+    report = {
+        "schema": RESOLVER_SCHEMA_NAME,
+        "schema_version": RESOLVER_SCHEMA_VERSION,
+        "target": {"python_version": "3.12.8", "python_tag": "cp312", "os": "windows", "arch": "x86_64"},
+        "requirements": {"path": "api/requirements.txt", "scope": "production", "sha256": requirements_digest},
+        "api": api,
+        "wheels": [
+            {
+                key: item[key]
+                for key in (
+                    "filename", "name", "version", "url", "source_url", "source_revision", "sha256", "size_bytes",
+                    "license", "python_tags", "abi_tags", "platform_tags", "dependencies",
+                )
+            }
+            for item in inspected
+        ],
+    }
+    canonical = canonical_json(report)
+    output_path = Path(output)
+    if output_path.exists() and not force:
+        raise BackendBundleError(f"refusing to overwrite existing resolver report: {output_path}")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output_path.with_name(f".{output_path.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_bytes(canonical + b"\n")
+        os.replace(temporary, output_path)
+    except OSError as exc:
+        if temporary.exists():
+            temporary.unlink()
+        raise BackendBundleError(f"cannot publish generated resolver report {output_path}: {exc}") from exc
+    return report
 
 
 def generate_lock(
@@ -1021,12 +1348,57 @@ def _validate_record(raw: bytes, members: Sequence[zipfile.ZipInfo], description
     except (UnicodeDecodeError, csv.Error) as exc:
         raise BackendBundleError(f"{description} RECORD is invalid") from exc
     actual = {item.filename for item in members}
-    recorded = {row[0] for row in rows if row}
+    recorded: set[str] = set()
+    record_name = next((item.filename for item in members if item.filename.endswith(".dist-info/RECORD")), "")
+    if not record_name:
+        raise BackendBundleError(f"{description} RECORD is missing")
+    for row in rows:
+        if len(row) != 3 or not row[0] or row[0] in recorded:
+            raise BackendBundleError(f"{description} RECORD has malformed rows")
+        name, digest, size = row
+        if name not in actual:
+            raise BackendBundleError(f"{description} RECORD references missing member {name!r}")
+        if name == record_name:
+            if digest or size:
+                raise BackendBundleError(f"{description} RECORD row must have an empty digest and size")
+        else:
+            encoded_digest = digest.removeprefix("sha256=")
+            if not digest.startswith("sha256=") or re.fullmatch(r"[A-Za-z0-9_-]{43}", encoded_digest) is None:
+                raise BackendBundleError(f"{description} RECORD has a non-SHA-256 digest for {name!r}")
+            try:
+                expected_size = int(size)
+            except ValueError as exc:
+                raise BackendBundleError(f"{description} RECORD has an invalid size for {name!r}") from exc
+            if expected_size < 0:
+                raise BackendBundleError(f"{description} RECORD has a negative size for {name!r}")
+        recorded.add(name)
     if actual - recorded:
         missing = sorted(actual - recorded)
         raise BackendBundleError(f"{description} RECORD omits member(s): {', '.join(missing[:4])}")
-    if any(len(row) not in {1, 3} for row in rows):
-        raise BackendBundleError(f"{description} RECORD has malformed rows")
+
+
+def _validate_wheel_record(
+    archive: zipfile.ZipFile,
+    raw: bytes,
+    members: Sequence[zipfile.ZipInfo],
+    description: str,
+) -> None:
+    """Validate RECORD structure and every recorded member digest/size."""
+
+    _validate_record(raw, members, description)
+    try:
+        rows = list(csv.reader(io.StringIO(raw.decode("utf-8"))))
+    except (UnicodeDecodeError, csv.Error) as exc:
+        raise BackendBundleError(f"{description} RECORD is invalid") from exc
+    record_name = next(item.filename for item in members if item.filename.endswith(".dist-info/RECORD"))
+    member_by_name = {item.filename: item for item in members}
+    for name, digest, size in rows:
+        if name == record_name:
+            continue
+        data = _read_member(archive, member_by_name[name], description)
+        actual_digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+        if actual_digest != digest[7:] or len(data) != int(size):
+            raise BackendBundleError(f"{description} RECORD digest/size does not match member {name!r}")
 
 
 def _wheel_target(name: str, dist_info: str, site_packages: str) -> str | None:
@@ -1675,6 +2047,17 @@ def _parser() -> argparse.ArgumentParser:
     generate.add_argument("--output", required=True, type=Path)
     generate.add_argument("--development", action="store_true", help="allow .invalid fixture URLs")
     generate.add_argument("--force", action="store_true")
+    report = subparsers.add_parser(
+        "generate-resolver-report",
+        aliases=("resolver-report",),
+        help="generate a fail-closed resolver report from a complete wheelhouse",
+    )
+    report.add_argument("--wheelhouse", required=True, type=Path)
+    report.add_argument("--audit-manifest", "--provenance", dest="audit_manifest", required=True, type=Path)
+    report.add_argument("--requirements", type=Path, default=Path("api/requirements.txt"))
+    report.add_argument("--output", required=True, type=Path)
+    report.add_argument("--development", action="store_true", help="allow .invalid fixture URLs")
+    report.add_argument("--force", action="store_true")
     build = subparsers.add_parser("build", help="build a deterministic backend bundle")
     build.add_argument("lock", type=Path)
     build.add_argument("--cpython-archive", required=True, type=Path)
@@ -1713,6 +2096,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 force=args.force,
             )
             print(f"generated backend lock: {args.output} ({len(lock.wheels)} production wheel(s))")
+            return 0
+        if args.command in {"generate-resolver-report", "resolver-report"}:
+            report = generate_resolver_report(
+                wheelhouse=args.wheelhouse,
+                audit_manifest=args.audit_manifest,
+                requirements=args.requirements,
+                output=args.output,
+                allow_development=args.development,
+                force=args.force,
+            )
+            print(f"generated resolver report: {args.output} ({len(report['wheels'])} production wheel(s))")
             return 0
         lock = validate_lock(load_json(args.lock), allow_development=args.development)
         result = build_bundle(

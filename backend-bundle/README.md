@@ -7,9 +7,47 @@ wheelhouse whose files are listed in a lock file.
 
 ## Build
 
-Create a release lock from operator-supplied bytes and audited metadata. The
-generator does not download, invoke `pip`, inspect a system interpreter, infer
-licenses, or resolve dependencies:
+First generate the resolver report from the complete Windows CPython 3.12
+wheelhouse. The command reads each wheel's `METADATA`, `WHEEL`, and `RECORD`,
+but receives artifact/source URLs, immutable source revisions, and SPDX license
+files from an explicit audited manifest. It never downloads or invokes `pip`:
+
+```text
+python scripts/backend_bundle.py generate-resolver-report \
+  --wheelhouse input/wheelhouse \
+  --requirements api/requirements.txt \
+  --audit-manifest input/backend-bundle-audit.json \
+  --output input/windows-cp312-resolver.json
+```
+
+The audit manifest uses schema `jinx.backend-bundle-audit-input` (version 1):
+
+```json
+{
+  "schema": "jinx.backend-bundle-audit-input",
+  "schema_version": 1,
+  "api": {"source_url": "https://…", "source_revision": "<immutable revision>"},
+  "wheels": [{
+    "filename": "example-1.0.0-py3-none-any.whl",
+    "url": "https://…/example-1.0.0-py3-none-any.whl",
+    "source_url": "https://…",
+    "source_revision": "<immutable revision>",
+    "license": {"spdx_id": "MIT", "url": "https://…", "files": ["example-1.0.0.dist-info/LICENSE.txt"]}
+  }]
+}
+```
+
+Values such as `unknown`, `inferred`, `mixed`, or `LicenseRef-*` are rejected;
+the command will not invent provenance or license evidence. The wheelhouse
+must contain exactly the audited `.whl` files. Missing or ambiguous dependency
+markers, unresolved `Requires-Dist` entries, duplicate distributions, invalid
+`RECORD` hashes/sizes, and unreachable extra wheels fail closed. Output is
+canonical and atomically published, so repeated runs over unchanged inputs are
+byte-for-byte deterministic.
+
+Then create a release lock from the report and other operator-supplied bytes.
+The lock generator also does not download, invoke `pip`, inspect a system
+interpreter, infer licenses, or resolve dependencies:
 
 ```text
 python scripts/backend_bundle.py generate-lock \
