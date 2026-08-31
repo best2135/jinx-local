@@ -1,0 +1,93 @@
+name: Windows NVIDIA ComfyUI image smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      comfyui_root:
+        description: "Externally staged ComfyUI root (contains python\\python.exe and main.py)"
+        required: true
+        type: string
+      models_root:
+        description: "Externally staged ComfyUI model root"
+        required: true
+        type: string
+      checkpoint_path:
+        description: "Externally staged SDXL checkpoint path"
+        required: true
+        type: string
+      runtime_manifest_path:
+        description: "Signed runtime manifest envelope path"
+        required: true
+        type: string
+      runtime_manifest_sha256:
+        description: "Expected SHA-256 of the signed runtime manifest envelope"
+        required: true
+        type: string
+      runtime_manifest_public_key_path:
+        description: "Trusted runtime-manifest Ed25519 public key path"
+        required: true
+        type: string
+      runtime_manifest_key_id:
+        description: "Trusted runtime-manifest key id"
+        required: true
+        type: string
+      catalog_path:
+        description: "Signed model catalog envelope path"
+        required: true
+        type: string
+      catalog_sha256:
+        description: "Expected SHA-256 of the signed model catalog envelope"
+        required: true
+        type: string
+      catalog_public_key_path:
+        description: "Trusted model-catalog Ed25519 public key path"
+        required: true
+        type: string
+      catalog_key_id:
+        description: "Trusted model-catalog key id"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  image-smoke:
+    name: Real ComfyUI SDXL image smoke (self-hosted NVIDIA)
+    environment: desktop-private-beta
+    # This must never silently fall back to a generic hosted Windows runner.
+    runs-on: [self-hosted, windows, x64, nvidia]
+    timeout-minutes: 15
+    steps:
+      - name: Check out smoke contract
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Verify staged pins and run image smoke
+        shell: pwsh
+        env:
+          COMFYUI_ROOT: ${{ inputs.comfyui_root }}
+          MODELS_ROOT: ${{ inputs.models_root }}
+          CHECKPOINT_PATH: ${{ inputs.checkpoint_path }}
+          RUNTIME_MANIFEST_PATH: ${{ inputs.runtime_manifest_path }}
+          RUNTIME_MANIFEST_SHA256: ${{ inputs.runtime_manifest_sha256 }}
+          RUNTIME_MANIFEST_PUBLIC_KEY_PATH: ${{ inputs.runtime_manifest_public_key_path }}
+          RUNTIME_MANIFEST_KEY_ID: ${{ inputs.runtime_manifest_key_id }}
+          CATALOG_PATH: ${{ inputs.catalog_path }}
+          CATALOG_SHA256: ${{ inputs.catalog_sha256 }}
+          CATALOG_PUBLIC_KEY_PATH: ${{ inputs.catalog_public_key_path }}
+          CATALOG_KEY_ID: ${{ inputs.catalog_key_id }}
+        run: |
+          & "$env:GITHUB_WORKSPACE\scripts\windows_image_smoke.ps1" `
+            -ComfyUiRoot $env:COMFYUI_ROOT `
+            -ModelsRoot $env:MODELS_ROOT `
+            -CheckpointPath $env:CHECKPOINT_PATH `
+            -RuntimeManifestPath $env:RUNTIME_MANIFEST_PATH `
+            -RuntimeManifestSha256 $env:RUNTIME_MANIFEST_SHA256 `
+            -RuntimeManifestPublicKeyPath $env:RUNTIME_MANIFEST_PUBLIC_KEY_PATH `
+            -RuntimeManifestKeyId $env:RUNTIME_MANIFEST_KEY_ID `
+            -CatalogPath $env:CATALOG_PATH `
+            -CatalogSha256 $env:CATALOG_SHA256 `
+            -CatalogPublicKeyPath $env:CATALOG_PUBLIC_KEY_PATH `
+            -CatalogKeyId $env:CATALOG_KEY_ID
