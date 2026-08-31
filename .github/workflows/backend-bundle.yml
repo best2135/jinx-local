@@ -176,7 +176,7 @@ jobs:
             $resolved = $resolverByFilename[$filename]
             foreach ($field in @("url", "sha256", "version")) {
               if ([string]$wheel.$field -cne [string]$resolved.$field) {
-                throw "resolver report does not match lock for $filename: $field"
+                throw "resolver report does not match lock for ${filename}: $field"
               }
             }
             $destination = Join-Path $wheelhouse $filename

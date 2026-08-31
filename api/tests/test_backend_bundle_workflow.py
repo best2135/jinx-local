@@ -52,6 +52,7 @@ class BackendBundleWorkflowTests(unittest.TestCase):
             "Invoke-WebRequest",
             "JINX_BACKEND_BUNDLE_WHEELHOUSE",
             "exactly the 22 locked wheels",
+            "${filename}: $field",
         ):
             self.assertIn(marker, self.source)
         self.assertNotIn("pip install", self.source)
