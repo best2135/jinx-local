@@ -433,6 +433,8 @@ class DesktopReleaseHelperTests(unittest.TestCase):
             self.assertIsNotNone(workflow_rust_version)
             self.assertEqual(workflow_rust_version.group(1), rust_version.group(1))
             self.assertIn("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", workflow)
+            self.assertIn("cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check", workflow)
+            self.assertNotIn("cargo fmt --all -- --check", workflow)
             for action in re.findall(r"uses:\s*([^\s#]+)", workflow):
                 self.assertRegex(action, r"@[0-9a-f]{40}$", action)
         self.assertIn("workflow_dispatch:", release)

@@ -102,7 +102,7 @@ jobs:
       - name: Check Rust source
         shell: pwsh
         run: |
-          cargo fmt --all -- --check
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
           cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
 
       - name: Verify development contracts and fail-closed compliance

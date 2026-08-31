@@ -203,7 +203,7 @@ jobs:
           python -m ruff check api scripts/desktop_release.py scripts/desktop_bootstrap_preflight.py
           python -m compileall -q api scripts
           python -m unittest api.tests.test_desktop_release api.tests.test_desktop_bootstrap_preflight api.tests.test_runtime_manifests api.tests.test_model_catalog api.tests.test_release_compliance -v
-          cargo fmt --all -- --check
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
           cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
 
       - name: Resolve repository-relative release inputs
