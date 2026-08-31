@@ -84,6 +84,11 @@ class BackendBundleWorkflowTests(unittest.TestCase):
         self.assertNotIn("runner.temp }}/jinx-backend-bundle-${{ github.run_id }}/*.zip", self.source)
         self.assertIn("if: success()", self.source)
         self.assertIn("if: failure()", self.source)
+        self.assertIn('if (-not $?) { throw "authenticated desktop handshake smoke failed" }', self.source)
+        self.assertNotIn(
+            'if ($LASTEXITCODE -ne 0) { throw "authenticated desktop handshake smoke failed" }',
+            self.source,
+        )
         self.assertIn("jinx-backend-bundle-failed-evidence-${{ github.run_id }}", self.source)
         failure_step = self.source.split("Publish failed smoke evidence without a runtime bundle", 1)[1]
         self.assertNotIn("/output/*.zip", failure_step)

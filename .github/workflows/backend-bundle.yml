@@ -298,7 +298,7 @@ jobs:
               -Endpoint "http://127.0.0.1:$port/desktop/handshake/v1" `
               -ExpectedApiVersion "0.1.0" `
               -ExpectedRuntimeManifestVersion "backend-bundle-ci"
-            if ($LASTEXITCODE -ne 0) { throw "authenticated desktop handshake smoke failed" }
+            if (-not $?) { throw "authenticated desktop handshake smoke failed" }
           } finally {
             if ($null -ne $api -and -not $api.HasExited) {
               Stop-Process -Id $api.Id -Force -ErrorAction SilentlyContinue
