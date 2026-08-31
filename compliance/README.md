@@ -79,6 +79,25 @@ incomplete. `test_check.py` proves that the checked-in evidence remains blocked
 and that even a record with otherwise complete metadata cannot pass without a
 real artifact digest. The checker never downloads upstream URLs.
 
+For the Windows beta's operator-supplied Ollama runtime, audit the exact
+official standalone ZIP offline before adding its evidence to a release
+inventory:
+
+```bash
+python scripts/ollama_archive_audit.py /path/to/ollama-windows-amd64.zip \
+  --version 0.12.0 \
+  --archive-sha256 <sha256> \
+  --archive-size <bytes> \
+  --source-url https://github.com/ollama/ollama/releases/download/v0.12.0/ollama-windows-amd64.zip \
+  --output compliance-evidence/ollama-0.12.0-audit.json
+```
+
+The audit does not download or extract the archive. It fails closed unless the
+bytes match the supplied version/hash/size and source URL, every regular
+member is safe and hashed, `ollama.exe` is present, and identifiable license
+and notice files are present. Their presence is retained as evidence only;
+the auditor never infers third-party rights or redistribution permission.
+
 ## Release commands
 
 Validate only the inventory shape:
