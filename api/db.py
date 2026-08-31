@@ -1,7 +1,9 @@
 """SQLite persistence for chats, generations, devices, and background jobs.
 
-Single-file DB at api/data/jinx.db — matches this app's single-instance scope
-(see chat_store.py's docstring on why a flat JSON store was fine before this).
+Single-file DB under the configured Jinx data root. Self-hosted deployments
+default to api/data/jinx.db; the desktop shell supplies a durable root outside
+the replaceable runtime. This matches the app's single-instance scope (see
+chat_store.py's docstring on why a flat JSON store was fine before this).
 No ORM: every other blocking-I/O module in this package (chat_store.py,
 image_models.py, video_models.py) is plain stdlib + asyncio.to_thread, so this
 follows the same shape. Each function opens and closes its own short-lived
@@ -17,11 +19,10 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
 
-from api import job_states
+from api import data_paths, job_states
 
-_DB_FILE = Path(__file__).resolve().parent / "data" / "jinx.db"
+_DB_FILE = data_paths.root() / "jinx.db"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS chat_sessions (

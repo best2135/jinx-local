@@ -53,7 +53,7 @@ CPYTHON_METADATA_SCHEMA_NAME = "jinx.cpython-archive-metadata"
 CPYTHON_METADATA_SCHEMA_VERSION = 1
 BUNDLE_SCHEMA = "jinx.backend-bundle"
 BUNDLE_SCHEMA_VERSION = 1
-BUILDER_VERSION = "1"
+BUILDER_VERSION = "2"
 WINDOWS_PLATFORM = "win_amd64"
 PYTHON_VERSION_RE = re.compile(r"^(?P<major>3)\.(?P<minor>\d+)\.(?P<micro>\d+)$")
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
@@ -169,6 +169,11 @@ class BundleLock:
     bundle_version: str
     api_source_revision: str
     api_source_url: str
+    api_source_sha256: str
+    api_requirements_sha256: str
+    api_helpers_sha256: str
+    jinx_license_sha256: str
+    builder_sha256: str
     python: PythonSpec
     wheels: tuple[WheelSpec, ...]
     canonical_bytes: bytes
@@ -501,11 +506,48 @@ def validate_lock(lock: Any, *, allow_development: bool = False) -> BundleLock:
     if len(names) != len(set(names)):
         raise BackendBundleError("lock.wheels must contain at most one version of each distribution")
     api = _expect_object(value["api"], "lock.api")
-    _expect_exact_keys(api, "lock.api", required={"source_revision", "source_url"})
+    _expect_exact_keys(
+        api,
+        "lock.api",
+        required={
+            "source_revision",
+            "source_url",
+            "source_sha256",
+            "requirements_sha256",
+            "helpers_sha256",
+            "license",
+            "builder",
+        },
+    )
     api_source_revision = _expect_string(api["source_revision"], "lock.api.source_revision", pattern=SOURCE_REVISION_RE)
     api_source_url = _validate_url(api["source_url"], "lock.api.source_url", allow_development=allow_development)
+    api_source_sha256 = _expect_sha256(api["source_sha256"], "lock.api.source_sha256")
+    api_requirements_sha256 = _expect_sha256(api["requirements_sha256"], "lock.api.requirements_sha256")
+    api_helpers_sha256 = _expect_sha256(api["helpers_sha256"], "lock.api.helpers_sha256")
+    license_binding = _expect_object(api["license"], "lock.api.license")
+    _expect_exact_keys(license_binding, "lock.api.license", required={"path", "spdx_id", "sha256"})
+    if license_binding["path"] != "LICENSE" or license_binding["spdx_id"] != "Apache-2.0":
+        raise BackendBundleError("lock.api.license must bind the root Apache-2.0 LICENSE")
+    jinx_license_sha256 = _expect_sha256(license_binding["sha256"], "lock.api.license.sha256")
+    builder_binding = _expect_object(api["builder"], "lock.api.builder")
+    _expect_exact_keys(builder_binding, "lock.api.builder", required={"path", "sha256"})
+    if builder_binding["path"] != "scripts/backend_bundle.py":
+        raise BackendBundleError("lock.api.builder must bind scripts/backend_bundle.py")
+    builder_sha256 = _expect_sha256(builder_binding["sha256"], "lock.api.builder.sha256")
     canonical_bytes = canonical_json(value)
-    return BundleLock(bundle_version, api_source_revision, api_source_url, python, wheels, canonical_bytes)
+    return BundleLock(
+        bundle_version,
+        api_source_revision,
+        api_source_url,
+        api_source_sha256,
+        api_requirements_sha256,
+        api_helpers_sha256,
+        jinx_license_sha256,
+        builder_sha256,
+        python,
+        wheels,
+        canonical_bytes,
+    )
 
 
 def _ensure_regular_file(path: Path, description: str) -> None:
@@ -547,9 +589,9 @@ def _assert_archive_name(name: str, path: str, *, directory: bool = False) -> st
     return name
 
 
-def _is_forbidden_payload_path(path: str) -> bool:
+def _is_forbidden_payload_path(path: str, *, allow_public_certificate: bool = False) -> bool:
     normalized = path.replace("\\", "/")
-    if normalized.casefold() in ALLOWED_PUBLIC_CERTIFICATE_PATHS:
+    if allow_public_certificate and normalized.casefold() in ALLOWED_PUBLIC_CERTIFICATE_PATHS:
         return False
     parts = [part.casefold() for part in normalized.split("/")]
     name = parts[-1]
@@ -576,6 +618,7 @@ def _zip_members(
     *,
     allow_registry: bool = False,
     allow_upstream_wheel_only: bool = False,
+    allow_public_certificate: bool = False,
 ) -> tuple[zipfile.ZipFile, tuple[zipfile.ZipInfo, ...]]:
     _ensure_regular_file(path, description)
     try:
@@ -603,7 +646,11 @@ def _zip_members(
                 and name.casefold().endswith(".json")
             )
             is_upstream_wheel_only = allow_upstream_wheel_only and _is_upstream_wheel_only_path(name)
-            if _is_forbidden_payload_path(name) and not is_registry_file and not is_upstream_wheel_only:
+            if (
+                _is_forbidden_payload_path(name, allow_public_certificate=allow_public_certificate)
+                and not is_registry_file
+                and not is_upstream_wheel_only
+            ):
                 raise BackendBundleError(f"{description} contains forbidden payload member {name!r}")
             members.append(info)
     except BackendBundleError:
@@ -1059,7 +1106,12 @@ def _parse_dependency(value: str, description: str) -> tuple[str, str]:
 
 def _inspect_resolver_wheel(path: Path, audit: Mapping[str, Any]) -> dict[str, Any]:
     size_bytes, sha256 = sha256_file(path)
-    archive, members = _zip_members(path, f"wheel {path.name}", allow_upstream_wheel_only=True)
+    archive, members = _zip_members(
+        path,
+        f"wheel {path.name}",
+        allow_upstream_wheel_only=True,
+        allow_public_certificate=path.name.split("-", 1)[0].replace("_", "-").casefold() == "certifi",
+    )
     try:
         dist_info, metadata_info, wheel_info, record_info = _wheel_dist_info(members)
         metadata = _metadata_headers(_read_member(archive, metadata_info, f"wheel {path.name}"), f"wheel {path.name}")
@@ -1235,6 +1287,10 @@ def generate_lock(
     resolver_report: str | os.PathLike[str],
     output: str | os.PathLike[str],
     requirements: str | os.PathLike[str] = "api/requirements.txt",
+    api_root: str | os.PathLike[str] = "api",
+    scripts_root: str | os.PathLike[str] = "scripts",
+    jinx_license_file: str | os.PathLike[str] = "LICENSE",
+    builder_file: str | os.PathLike[str] = __file__,
     allow_development: bool = False,
     force: bool = False,
 ) -> BundleLock:
@@ -1294,7 +1350,12 @@ def generate_lock(
         actual_size, actual_digest = sha256_file(wheel_path)
         if actual_size != size_bytes or actual_digest != spec.sha256:
             raise BackendBundleError(f"wheel {spec.filename} hash/size does not match resolver report")
-        archive, members = _zip_members(wheel_path, f"wheel {spec.filename}", allow_upstream_wheel_only=True)
+        archive, members = _zip_members(
+            wheel_path,
+            f"wheel {spec.filename}",
+            allow_upstream_wheel_only=True,
+            allow_public_certificate=_normalise_distribution(spec.name) == "certifi",
+        )
         try:
             _dist_info, metadata_info, wheel_info, _record_info = _wheel_dist_info(members)
             metadata_raw = _read_member(archive, metadata_info, f"wheel {spec.filename}")
@@ -1345,6 +1406,14 @@ def generate_lock(
     if reachable != set(nodes):
         extras = sorted(set(nodes) - reachable)
         raise BackendBundleError(f"resolver graph contains extra/unreachable distribution(s): {', '.join(extras)}")
+    input_bindings = _source_input_bindings(
+        Path(api_root),
+        Path(scripts_root),
+        Path(jinx_license_file),
+        Path(builder_file),
+    )
+    if input_bindings["requirements_sha256"] != requirements_digest:
+        raise BackendBundleError("API source binding does not match the exact production requirements input")
     lock_data = {
         "schema": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
@@ -1373,7 +1442,11 @@ def generate_lock(
             }
             for spec in specs
         ],
-        "api": {"source_revision": api_source_revision, "source_url": api_source_url},
+        "api": {
+            "source_revision": api_source_revision,
+            "source_url": api_source_url,
+            **input_bindings,
+        },
     }
     lock = validate_lock(lock_data, allow_development=allow_development)
     output_path = Path(output)
@@ -1479,7 +1552,12 @@ def _wheel_to_staging(spec: WheelSpec, wheel_path: Path, destination: Path, occu
     size, digest = sha256_file(wheel_path)
     if digest != spec.sha256:
         raise BackendBundleError(f"wheel {spec.filename} SHA-256 does not match the lock")
-    archive, members = _zip_members(wheel_path, f"wheel {spec.filename}", allow_upstream_wheel_only=True)
+    archive, members = _zip_members(
+        wheel_path,
+        f"wheel {spec.filename}",
+        allow_upstream_wheel_only=True,
+        allow_public_certificate=_normalise_distribution(spec.name) == "certifi",
+    )
     try:
         dist_info, metadata_info, wheel_info, record_info = _wheel_dist_info(members)
         metadata = _metadata_headers(_read_member(archive, metadata_info, f"wheel {spec.filename}"), f"wheel {spec.filename}")
@@ -1602,6 +1680,73 @@ def _collect_scripts(scripts_root: Path, destination: Path) -> tuple[str, ...]:
     return tuple(staged)
 
 
+def _collect_jinx_license(license_file: Path, destination: Path) -> str:
+    _ensure_regular_file(license_file, "Jinx license")
+    if license_file.name != "LICENSE":
+        raise BackendBundleError("Jinx license input must be the root LICENSE file")
+    data = license_file.read_bytes()
+    if not data:
+        raise BackendBundleError("Jinx license input is empty")
+    _write_bytes(destination, "LICENSE", data)
+    return "LICENSE"
+
+
+def _records_for_paths(root: Path, paths: Iterable[str]) -> tuple[dict[str, Any], ...]:
+    records: list[dict[str, Any]] = []
+    for relative in sorted(set(paths)):
+        target = root.joinpath(*relative.split("/"))
+        size, digest = sha256_file(target)
+        records.append({"path": relative, "size_bytes": size, "sha256": digest})
+    return tuple(records)
+
+
+def _input_bindings(
+    staging: Path,
+    source_files: Sequence[str],
+    helper_files: Sequence[str],
+    license_path: str,
+    builder_file: Path,
+) -> dict[str, Any]:
+    source_records = _records_for_paths(staging, source_files)
+    helper_records = _records_for_paths(staging, helper_files)
+    requirements = next(
+        (item for item in source_records if item["path"] == "backend/api/requirements.txt"),
+        None,
+    )
+    if requirements is None:
+        raise BackendBundleError("API source is missing its production requirements input")
+    license_record = _records_for_paths(staging, (license_path,))[0]
+    _ensure_regular_file(builder_file, "backend bundle builder")
+    _builder_size, builder_digest = sha256_file(builder_file)
+    return {
+        "source_sha256": hashlib.sha256(canonical_json(list(source_records))).hexdigest(),
+        "requirements_sha256": requirements["sha256"],
+        "helpers_sha256": hashlib.sha256(canonical_json(list(helper_records))).hexdigest(),
+        "license": {
+            "path": license_path,
+            "spdx_id": "Apache-2.0",
+            "sha256": license_record["sha256"],
+        },
+        "builder": {"path": "scripts/backend_bundle.py", "sha256": builder_digest},
+    }
+
+
+def _source_input_bindings(
+    api_root: Path,
+    scripts_root: Path,
+    license_file: Path,
+    builder_file: Path,
+) -> dict[str, Any]:
+    staging = Path(tempfile.mkdtemp(prefix=".jinx-backend-source-bindings-"))
+    try:
+        source_files = _collect_source_files(api_root, staging, label="API source")
+        helper_files = _collect_scripts(scripts_root, staging)
+        license_path = _collect_jinx_license(license_file, staging)
+        return _input_bindings(staging, source_files, helper_files, license_path, builder_file)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 def _write_entrypoint(destination: Path) -> str:
     relative = "backend/entrypoint.py"
     source = "\n".join(
@@ -1656,8 +1801,11 @@ def _file_inventory(root: Path, *, exclude: Iterable[str] = ()) -> tuple[dict[st
 
 def _notice_index(python: Mapping[str, Any], wheels: Sequence[Mapping[str, Any]]) -> str:
     lines = [
-        "Jinx backend bundle third-party notices",
-        "========================================",
+        "Jinx backend bundle notices",
+        "===========================",
+        "",
+        "Jinx backend source - Apache-2.0",
+        "The Jinx license is preserved at LICENSE.",
         "",
         f"CPython {python['version']} - {python['license']['spdx_id']}",
         f"Source: {python['url']}",
@@ -1692,6 +1840,8 @@ def _build_staging(
     wheelhouse: Path,
     api_root: Path,
     scripts_root: Path,
+    license_file: Path,
+    builder_file: Path,
 ) -> tuple[Path, dict[str, Any], dict[str, Any], dict[str, Any]]:
     staging = Path(tempfile.mkdtemp(prefix=f".{_bundle_id(lock)}-stage-"))
     try:
@@ -1719,6 +1869,21 @@ def _build_staging(
             wheel_records.append(_wheel_to_staging(spec, wheel_path, staging, occupied))
         source_files = _collect_source_files(api_root, staging, label="API source")
         helper_files = _collect_scripts(scripts_root, staging)
+        license_path = _collect_jinx_license(license_file, staging)
+        input_bindings = _input_bindings(staging, source_files, helper_files, license_path, builder_file)
+        expected_bindings = {
+            "source_sha256": lock.api_source_sha256,
+            "requirements_sha256": lock.api_requirements_sha256,
+            "helpers_sha256": lock.api_helpers_sha256,
+            "license": {
+                "path": "LICENSE",
+                "spdx_id": "Apache-2.0",
+                "sha256": lock.jinx_license_sha256,
+            },
+            "builder": {"path": "scripts/backend_bundle.py", "sha256": lock.builder_sha256},
+        }
+        if input_bindings != expected_bindings:
+            raise BackendBundleError("API, helper, license, or builder input does not match the lock")
         entrypoint = _write_entrypoint(staging)
         notice_text = _notice_index(python_record, wheel_records)
         _write_bytes(staging, "THIRD-PARTY-NOTICES.txt", notice_text.encode("utf-8"))
@@ -1744,8 +1909,9 @@ def _build_staging(
             "api": {
                 "source_revision": lock.api_source_revision,
                 "source_url": lock.api_source_url,
-                "source_files": list(source_files),
-                "production_helpers": list(helper_files),
+                "source_files": sorted(source_files),
+                "production_helpers": sorted(helper_files),
+                **input_bindings,
             },
             "cpython": python_record,
             "wheels": wheel_records,
@@ -1773,6 +1939,22 @@ def _build_staging(
                 "manifest_artifact_id": "backend-bundle",
             },
             "components": [
+                {
+                    "id": "jinx-backend-source",
+                    "kind": "application-source",
+                    "name": "Jinx backend source",
+                    "version": lock.bundle_version,
+                    "sha256": lock.api_source_sha256,
+                    "size_bytes": sum(item["size_bytes"] for item in _records_for_paths(staging, source_files)),
+                    "license_id": "Apache-2.0",
+                    "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+                    "license_files": ["LICENSE"],
+                    "source_url": lock.api_source_url,
+                    "source_revision": lock.api_source_revision,
+                    "artifact_path": "backend/api",
+                    "scope": "production",
+                    "production": True,
+                },
                 {
                     "id": "cpython-embeddable",
                     "kind": "runtime-binary",
@@ -1823,16 +2005,37 @@ def _build_staging(
         provenance = {
             "schema": "jinx.backend-bundle-provenance",
             "schema_version": 1,
-            "builder": {"name": "scripts/backend_bundle.py", "version": BUILDER_VERSION},
+            "builder": {
+                "name": "scripts/backend_bundle.py",
+                "version": BUILDER_VERSION,
+                "sha256": lock.builder_sha256,
+            },
             "bundle_id": _bundle_id(lock),
             "lock_sha256": hashlib.sha256(lock.canonical_bytes).hexdigest(),
-            "api": {"source_url": lock.api_source_url, "source_revision": lock.api_source_revision},
+            "api": {
+                "source_url": lock.api_source_url,
+                "source_revision": lock.api_source_revision,
+                "source_files": sorted(source_files),
+                "production_helpers": sorted(helper_files),
+                **input_bindings,
+            },
             "cpython": python_record,
             "wheels": wheel_records,
             "payload_sha256": payload_digest,
             "reproducible": True,
         }
         sbom_components = [
+            {
+                "type": "application",
+                "bom-ref": "jinx-backend-source",
+                "name": "Jinx backend source",
+                "version": lock.bundle_version,
+                "hashes": [{"alg": "SHA-256", "content": lock.api_source_sha256}],
+                "licenses": [{"license": {"id": "Apache-2.0"}}],
+                "externalReferences": [
+                    {"type": "vcs", "url": lock.api_source_url, "comment": lock.api_source_revision}
+                ],
+            },
             {
                 "type": "application",
                 "bom-ref": "cpython-embeddable",
@@ -1872,10 +2075,15 @@ def _build_staging(
             },
             "components": sorted(sbom_components, key=lambda item: item["bom-ref"]),
         }
-        _write_json(staging / "bundle.json", bundle)
         _write_json(staging / "inventory.json", inventory)
         _write_json(staging / "provenance.json", provenance)
         _write_json(staging / "sbom.cyclonedx.json", sbom)
+        evidence_files = _records_for_paths(
+            staging,
+            ("inventory.json", "provenance.json", "sbom.cyclonedx.json"),
+        )
+        bundle["evidence"] = list(evidence_files)
+        _write_json(staging / "bundle.json", bundle)
         return staging, bundle, inventory, provenance | {"sbom": sbom}
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
@@ -1965,6 +2173,8 @@ def build_bundle(
     wheelhouse: str | os.PathLike[str],
     api_root: str | os.PathLike[str],
     scripts_root: str | os.PathLike[str],
+    license_file: str | os.PathLike[str] = "LICENSE",
+    builder_file: str | os.PathLike[str] = __file__,
     output: str | os.PathLike[str],
     metadata_dir: str | os.PathLike[str] | None = None,
     force: bool = False,
@@ -1979,7 +2189,13 @@ def build_bundle(
         raise BackendBundleError(f"metadata directory already exists; pass force explicitly to replace it: {metadata_path}")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     staging, bundle, inventory, provenance_with_sbom = _build_staging(
-        lock, Path(cpython_archive), Path(wheelhouse), Path(api_root), Path(scripts_root)
+        lock,
+        Path(cpython_archive),
+        Path(wheelhouse),
+        Path(api_root),
+        Path(scripts_root),
+        Path(license_file),
+        Path(builder_file),
     )
     try:
         if existing_output and output_path.suffix.casefold() != ".zip":
@@ -2053,6 +2269,7 @@ def verify_bundle(path: str | os.PathLike[str]) -> dict[str, Any]:
                 "wheels",
                 "payload_sha256",
                 "files",
+                "evidence",
                 "exclusions",
             },
         )
@@ -2063,8 +2280,47 @@ def verify_bundle(path: str | os.PathLike[str]) -> dict[str, Any]:
         for path in _iter_staged_files(root):
             relative = path.relative_to(root).as_posix()
             is_registry_file = relative.casefold().startswith("backend/api/models/") and relative.casefold().endswith(".json")
-            if _is_forbidden_payload_path(relative) and not is_registry_file:
+            is_certifi_ca = relative.casefold() == "python/lib/site-packages/certifi/cacert.pem"
+            if (
+                _is_forbidden_payload_path(relative, allow_public_certificate=is_certifi_ca)
+                and not is_registry_file
+            ):
                 raise BackendBundleError(f"bundle contains forbidden payload member {relative!r}")
+        evidence = _expect_list(bundle["evidence"], "bundle.evidence")
+        evidence_records = []
+        expected_evidence_paths = ["inventory.json", "provenance.json", "sbom.cyclonedx.json"]
+        for index, item in enumerate(evidence):
+            record = _expect_object(item, f"bundle.evidence[{index}]")
+            _expect_exact_keys(record, f"bundle.evidence[{index}]", required={"path", "size_bytes", "sha256"})
+            relative = _safe_relative(record["path"], f"bundle.evidence[{index}].path")
+            size = record["size_bytes"]
+            if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+                raise BackendBundleError(f"bundle.evidence[{index}].size_bytes must be positive")
+            digest = _expect_sha256(record["sha256"], f"bundle.evidence[{index}].sha256")
+            target = root.joinpath(*relative.split("/"))
+            actual_size, actual_digest = sha256_file(target)
+            if actual_size != size or actual_digest != digest:
+                raise BackendBundleError(f"bundle evidence hash mismatch: {relative}")
+            evidence_records.append({"path": relative, "size_bytes": size, "sha256": digest})
+        if [item["path"] for item in evidence_records] != expected_evidence_paths:
+            raise BackendBundleError("bundle evidence inventory must bind the three release evidence files")
+        inventory = _expect_object(load_json(root / "inventory.json"), "inventory")
+        provenance = _expect_object(load_json(root / "provenance.json"), "provenance")
+        sbom = _expect_object(load_json(root / "sbom.cyclonedx.json"), "SBOM")
+        if (
+            inventory.get("schema") != "jinx.backend-bundle-inventory"
+            or inventory.get("bundle_id") != bundle["bundle_id"]
+            or inventory.get("payload_sha256") != bundle["payload_sha256"]
+        ):
+            raise BackendBundleError("bundle inventory is inconsistent with bundle.json")
+        if (
+            provenance.get("schema") != "jinx.backend-bundle-provenance"
+            or provenance.get("bundle_id") != bundle["bundle_id"]
+            or provenance.get("payload_sha256") != bundle["payload_sha256"]
+        ):
+            raise BackendBundleError("bundle provenance is inconsistent with bundle.json")
+        if sbom.get("bomFormat") != "CycloneDX" or sbom.get("specVersion") != "1.5":
+            raise BackendBundleError("bundle SBOM is unsupported")
         files = _expect_list(bundle["files"], "bundle.files")
         records = []
         for index, item in enumerate(files):
@@ -2093,6 +2349,59 @@ def verify_bundle(path: str | os.PathLike[str]) -> dict[str, Any]:
         payload_digest = hashlib.sha256(canonical_json(records)).hexdigest()
         if bundle["payload_sha256"] != payload_digest:
             raise BackendBundleError("bundle payload SHA-256 does not match its file inventory")
+        api_binding = _expect_object(bundle["api"], "bundle.api")
+        _expect_exact_keys(
+            api_binding,
+            "bundle.api",
+            required={
+                "source_revision",
+                "source_url",
+                "source_files",
+                "production_helpers",
+                "source_sha256",
+                "requirements_sha256",
+                "helpers_sha256",
+                "license",
+                "builder",
+            },
+        )
+        source_paths = _expect_list(api_binding["source_files"], "bundle.api.source_files")
+        helper_paths = _expect_list(api_binding["production_helpers"], "bundle.api.production_helpers")
+        record_by_path = {item["path"]: item for item in records}
+        if any(not isinstance(path, str) or not path.startswith("backend/api/") for path in source_paths) or source_paths != sorted(
+            source_paths
+        ):
+            raise BackendBundleError("bundle API source file list is invalid")
+        if helper_paths != ["backend/scripts/model_catalog.py", "backend/scripts/runtime_manifest.py"]:
+            raise BackendBundleError("bundle production helper list is invalid")
+        if any(path not in record_by_path for path in [*source_paths, *helper_paths, "LICENSE"]):
+            raise BackendBundleError("bundle source binding references a missing payload file")
+        source_records = [record_by_path[path] for path in source_paths]
+        helper_records = [record_by_path[path] for path in helper_paths]
+        if api_binding["source_sha256"] != hashlib.sha256(canonical_json(source_records)).hexdigest():
+            raise BackendBundleError("bundle API source digest does not match its files")
+        requirements_record = record_by_path.get("backend/api/requirements.txt")
+        if requirements_record is None or api_binding["requirements_sha256"] != requirements_record["sha256"]:
+            raise BackendBundleError("bundle requirements digest does not match API source")
+        if api_binding["helpers_sha256"] != hashlib.sha256(canonical_json(helper_records)).hexdigest():
+            raise BackendBundleError("bundle helper digest does not match its files")
+        license_binding = _expect_object(api_binding["license"], "bundle.api.license")
+        if license_binding != {
+            "path": "LICENSE",
+            "spdx_id": "Apache-2.0",
+            "sha256": record_by_path["LICENSE"]["sha256"],
+        }:
+            raise BackendBundleError("bundle Jinx license binding is invalid")
+        builder_binding = _expect_object(api_binding["builder"], "bundle.api.builder")
+        _expect_exact_keys(builder_binding, "bundle.api.builder", required={"path", "sha256"})
+        if builder_binding.get("path") != "scripts/backend_bundle.py":
+            raise BackendBundleError("bundle builder path is invalid")
+        _expect_sha256(builder_binding.get("sha256"), "bundle.api.builder.sha256")
+        if provenance.get("api") != api_binding:
+            raise BackendBundleError("bundle provenance API binding does not match bundle.json")
+        provenance_builder = _expect_object(provenance.get("builder"), "provenance.builder")
+        if provenance_builder.get("sha256") != builder_binding["sha256"]:
+            raise BackendBundleError("bundle provenance builder digest does not match bundle.json")
         runtime = _expect_object(bundle["runtime"], "bundle.runtime")
         for field, expected in {
             "python_executable": "python/python.exe",
@@ -2128,6 +2437,10 @@ def _parser() -> argparse.ArgumentParser:
     generate.add_argument("--wheelhouse", required=True, type=Path)
     generate.add_argument("--resolver-report", required=True, type=Path)
     generate.add_argument("--requirements", type=Path, default=Path("api/requirements.txt"))
+    generate.add_argument("--api-root", type=Path, default=Path("api"))
+    generate.add_argument("--scripts-root", type=Path, default=Path("scripts"))
+    generate.add_argument("--license-file", type=Path, default=Path("LICENSE"))
+    generate.add_argument("--builder-file", type=Path, default=Path(__file__))
     generate.add_argument("--output", required=True, type=Path)
     generate.add_argument("--development", action="store_true", help="allow .invalid fixture URLs")
     generate.add_argument("--force", action="store_true")
@@ -2148,6 +2461,8 @@ def _parser() -> argparse.ArgumentParser:
     build.add_argument("--wheelhouse", required=True, type=Path)
     build.add_argument("--api-root", type=Path, default=Path("api"))
     build.add_argument("--scripts-root", type=Path, default=Path("scripts"))
+    build.add_argument("--license-file", type=Path, default=Path("LICENSE"))
+    build.add_argument("--builder-file", type=Path, default=Path(__file__))
     build.add_argument("--output", required=True, type=Path)
     build.add_argument("--metadata-dir", type=Path)
     build.add_argument("--force", action="store_true")
@@ -2175,6 +2490,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 wheelhouse=args.wheelhouse,
                 resolver_report=args.resolver_report,
                 requirements=args.requirements,
+                api_root=args.api_root,
+                scripts_root=args.scripts_root,
+                jinx_license_file=args.license_file,
+                builder_file=args.builder_file,
                 output=args.output,
                 allow_development=args.development,
                 force=args.force,
@@ -2199,6 +2518,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             wheelhouse=args.wheelhouse,
             api_root=args.api_root,
             scripts_root=args.scripts_root,
+            license_file=args.license_file,
+            builder_file=args.builder_file,
             output=args.output,
             metadata_dir=args.metadata_dir,
             force=args.force,

@@ -485,6 +485,11 @@ impl RuntimeSupervisor {
             .endpoint(ComponentName::ComfyUi)
             .map(|endpoint| endpoint.base_url)
             .unwrap_or_else(|| UNAVAILABLE_ENDPOINT.to_owned());
+        let data_root = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| format!("couldn't locate durable Jinx data: {error}"))?
+            .join("data");
 
         let mut command = Command::new(&spec.program);
         command
@@ -497,6 +502,7 @@ impl RuntimeSupervisor {
         for (key, value) in compose_api_environment(
             &token,
             &launch.manifest_version,
+            &data_root,
             &launch.library_path,
             &launch.comfy_models_dir,
             &ollama_url,
@@ -848,6 +854,7 @@ fn redact_credentials(mut value: String, secrets: &[CredentialSecret]) -> String
 fn compose_api_environment(
     token: &str,
     manifest_version: &str,
+    data_root: &Path,
     library_path: &Path,
     comfy_models_dir: &Path,
     ollama_url: &str,
@@ -869,6 +876,10 @@ fn compose_api_environment(
         (
             "JINX_RUNTIME_MANIFEST_VERSION".to_owned(),
             manifest_version.to_owned(),
+        ),
+        (
+            "JINX_DATA_DIR".to_owned(),
+            data_root.to_string_lossy().into_owned(),
         ),
         (
             "JINX_LIBRARY_PATH".to_owned(),
@@ -1724,6 +1735,7 @@ mod tests {
         let environment = compose_api_environment(
             "fresh-token",
             "2026.08.0",
+            Path::new("C:\\Users\\demo\\AppData\\Roaming\\app.jinx.local\\data"),
             Path::new("C:\\Users\\demo\\Jinx Library"),
             Path::new("C:\\Users\\demo\\AppData\\Local\\Jinx\\models\\comfyui"),
             "http://127.0.0.1:41001",
@@ -1732,6 +1744,10 @@ mod tests {
             None,
         );
         assert_eq!(value(&environment, "API_SHARED_SECRET"), "fresh-token");
+        assert_eq!(
+            value(&environment, "JINX_DATA_DIR"),
+            "C:\\Users\\demo\\AppData\\Roaming\\app.jinx.local\\data"
+        );
         assert_eq!(
             value(&environment, "JINX_LIBRARY_PATH"),
             "C:\\Users\\demo\\Jinx Library"
@@ -1754,6 +1770,7 @@ mod tests {
         let environment = compose_api_environment(
             "token",
             "2026.08.0",
+            Path::new("C:\\data"),
             Path::new("C:\\Library"),
             Path::new("C:\\models"),
             UNAVAILABLE_ENDPOINT,
@@ -1780,6 +1797,7 @@ mod tests {
         let environment = compose_api_environment(
             "token",
             "2026.08.0",
+            Path::new("C:\\data"),
             Path::new("C:\\Library"),
             Path::new("C:\\models"),
             UNAVAILABLE_ENDPOINT,
@@ -1810,6 +1828,7 @@ mod tests {
         let environment = compose_api_environment(
             "token",
             "2026.08.0",
+            Path::new("C:\\data"),
             Path::new("C:\\Library"),
             Path::new("C:\\models"),
             UNAVAILABLE_ENDPOINT,

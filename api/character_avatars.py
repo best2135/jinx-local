@@ -2,7 +2,7 @@
 
 Uploads are decoded and re-encoded as bounded WebP files. This strips source
 metadata, avoids serving arbitrary uploaded bytes, and keeps the database
-small while the existing api/data volume provides durable local storage.
+small while the configured Jinx data root provides durable local storage.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from api import db
+from api import data_paths, db
 
 MAX_AVATAR_BYTES = 5 * 1024 * 1024
 MAX_AVATAR_PIXELS = 25_000_000
@@ -27,7 +27,7 @@ ALLOWED_IMAGE_FORMATS = frozenset({"JPEG", "PNG", "WEBP"})
 _AVATAR_DIR = Path(
     os.getenv(
         "JINX_CHARACTER_AVATAR_DIR",
-        str(Path(__file__).resolve().parent / "data" / "character_avatars"),
+        str(data_paths.root() / "character_avatars"),
     )
 )
 

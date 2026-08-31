@@ -15,6 +15,7 @@ from scripts.backend_bundle import (
     _dependency_specifier_matches,
     _is_upstream_wheel_only_path,
     _marker_selected,
+    _source_input_bindings,
     _zip_members,
     build_bundle,
     generate_lock,
@@ -38,6 +39,10 @@ class BackendBundleTests(unittest.TestCase):
         self.scripts_root.mkdir()
         (self.scripts_root / "model_catalog.py").write_text("def verify_catalog_envelope(value): return value\n", encoding="utf-8")
         (self.scripts_root / "runtime_manifest.py").write_text("def verify_envelope(value): return value\n", encoding="utf-8")
+        self.builder = self.scripts_root / "backend_bundle.py"
+        self.builder.write_text("BUILDER = 1\n", encoding="utf-8")
+        self.license = self.root / "LICENSE"
+        self.license.write_text("Apache License\nVersion 2.0, January 2004\n", encoding="utf-8")
         self.wheelhouse = self.root / "wheelhouse"
         self.wheelhouse.mkdir()
         self.cpython = self.root / "python-3.12.8-embed-amd64.zip"
@@ -52,9 +57,9 @@ class BackendBundleTests(unittest.TestCase):
                 archive.writestr(name, data)
         self.wheel = self.wheelhouse / "demo_backend-1.0.0-py3-none-any.whl"
         self._write_wheel(self.wheel)
-        self.lock = self._make_lock()
         self.production_requirements = self.api_root / "requirements.txt"
         self.production_requirements.write_text("demo-backend==1.0.0\n", encoding="utf-8")
+        self.lock = self._make_lock()
 
     def tearDown(self) -> None:
         self.tempdir.cleanup()
@@ -103,6 +108,12 @@ class BackendBundleTests(unittest.TestCase):
 
     def _make_lock(self, *, wheel: Path | None = None, wheel_name: str = "demo-backend") -> dict:
         wheel = wheel or self.wheel
+        input_bindings = _source_input_bindings(
+            self.api_root,
+            self.scripts_root,
+            self.license,
+            self.builder,
+        )
         return {
             "schema": "jinx.backend-bundle-lock",
             "schema_version": 1,
@@ -141,6 +152,7 @@ class BackendBundleTests(unittest.TestCase):
             "api": {
                 "source_revision": "fixture-revision",
                 "source_url": "https://example.invalid/source/jinx-api",
+                **input_bindings,
             },
         }
 
@@ -239,6 +251,10 @@ class BackendBundleTests(unittest.TestCase):
             wheelhouse=self.wheelhouse,
             resolver_report=resolver_report,
             requirements=self.production_requirements,
+            api_root=self.api_root,
+            scripts_root=self.scripts_root,
+            jinx_license_file=self.license,
+            builder_file=self.builder,
             output=output,
             allow_development=True,
             **kwargs,
@@ -251,8 +267,16 @@ class BackendBundleTests(unittest.TestCase):
             wheelhouse=self.wheelhouse,
             api_root=self.api_root,
             scripts_root=self.scripts_root,
+            license_file=self.license,
+            builder_file=self.builder,
             output=output,
         )
+
+    @staticmethod
+    def _replace_zip_member(source: Path, destination: Path, member: str, replacement: bytes) -> None:
+        with zipfile.ZipFile(source) as original, zipfile.ZipFile(destination, "w") as changed:
+            for info in original.infolist():
+                changed.writestr(info, replacement if info.filename == member else original.read(info))
 
     def test_build_is_deterministic_and_matches_managed_runtime_layout(self) -> None:
         (self.api_root / "tests").mkdir()
@@ -276,6 +300,7 @@ class BackendBundleTests(unittest.TestCase):
             names = set(archive.namelist())
             self.assertIn("backend/api/main.py", names)
             self.assertIn("backend/api/models/image.json", names)
+            self.assertIn("LICENSE", names)
             self.assertNotIn("backend/models/README.md", names)
             self.assertNotIn("api/tests/test_main.py", names)
             self.assertNotIn("backend/api/tests/test_main.py", names)
@@ -296,11 +321,36 @@ class BackendBundleTests(unittest.TestCase):
         self.assertEqual(sbom["bomFormat"], "CycloneDX")
         self.assertEqual(
             {component["name"] for component in sbom["components"]},
-            {"CPython embeddable distribution", "demo-backend"},
+            {"Jinx backend source", "CPython embeddable distribution", "demo-backend"},
         )
         self.assertIn("demo_backend-1.0.0.dist-info/LICENSE.txt", "\n".join(
             json.dumps(component) for component in inventory["components"]
         ))
+
+    def test_source_helpers_license_and_builder_must_match_the_lock(self) -> None:
+        cases = (
+            (self.api_root / "main.py", b"app = object()\n# changed\n"),
+            (self.scripts_root / "model_catalog.py", b"CHANGED = True\n"),
+            (self.license, b"different license bytes\n"),
+            (self.builder, b"BUILDER = 2\n"),
+        )
+        for index, (path, replacement) in enumerate(cases):
+            with self.subTest(path=path.name):
+                original = path.read_bytes()
+                path.write_bytes(replacement)
+                try:
+                    with self.assertRaisesRegex(BackendBundleError, "does not match the lock"):
+                        self._build(self.root / f"blocked-input-{index}.zip")
+                finally:
+                    path.write_bytes(original)
+
+    def test_embedded_release_evidence_is_hash_bound_and_verified(self) -> None:
+        result = self._build(self.root / "bundle.zip")
+        for index, member in enumerate(("inventory.json", "provenance.json", "sbom.cyclonedx.json")):
+            tampered = self.root / f"tampered-{index}.zip"
+            self._replace_zip_member(result.output, tampered, member, b'{"tampered":true}\n')
+            with self.assertRaisesRegex(BackendBundleError, "evidence hash mismatch"):
+                verify_bundle(tampered)
 
     def test_cpython_hash_mismatch_fails_closed(self) -> None:
         lock = json.loads(json.dumps(self.lock))
@@ -362,7 +412,7 @@ class BackendBundleTests(unittest.TestCase):
         self._write_wheel(allowed, name="certifi")
         with zipfile.ZipFile(allowed, "a") as archive:
             archive.writestr("certifi/cacert.pem", b"public CA certificates\n")
-        archive, members = _zip_members(allowed, "certifi wheel")
+        archive, members = _zip_members(allowed, "certifi wheel", allow_public_certificate=True)
         archive.close()
         self.assertIn("certifi/cacert.pem", {item.filename for item in members})
 
@@ -372,6 +422,8 @@ class BackendBundleTests(unittest.TestCase):
             archive.writestr("other/cacert.pem", b"not the public certifi bundle\n")
         with self.assertRaisesRegex(BackendBundleError, "forbidden payload member"):
             _zip_members(forbidden, "other wheel")
+        with self.assertRaisesRegex(BackendBundleError, "forbidden payload member"):
+            _zip_members(allowed, "wrongly classified certifi wheel")
         self.assertTrue(_is_upstream_wheel_only_path("certifi/tests/test_certify.py"))
         self.assertFalse(_is_upstream_wheel_only_path("other/tests/test_runtime.py"))
 

@@ -15,7 +15,9 @@ import shutil
 import tempfile
 from pathlib import Path, PurePosixPath
 
-DEFAULT_ROOT = Path(__file__).resolve().parent / "data" / "workspaces"
+from api import data_paths
+
+DEFAULT_ROOT = data_paths.root() / "workspaces"
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_DIRECTORY_ENTRIES = 500
 MAX_SEARCH_FILES = 5000

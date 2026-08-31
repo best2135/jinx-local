@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from api import job_states
+from api import data_paths, job_states
 
 DESKTOP_RUNTIME_ENV = "JINX_DESKTOP_RUNTIME"
 LIBRARY_PATH_ENV = "JINX_LIBRARY_PATH"
@@ -41,7 +41,7 @@ SPACE_RESERVE_BYTES = 0
 
 MediaKind = Literal["image", "video"]
 
-DEFAULT_DATA_ROOT = Path(__file__).resolve().parent / "data"
+DEFAULT_DATA_ROOT = data_paths.root()
 DEFAULT_MEDIA_DIRS: dict[MediaKind, Path] = {
     "image": DEFAULT_DATA_ROOT / "images",
     "video": DEFAULT_DATA_ROOT / "videos",

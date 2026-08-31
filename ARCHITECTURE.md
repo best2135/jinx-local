@@ -305,6 +305,11 @@ signed runtime manifest and stages independently verifiable components:
 - ComfyUI is downloaded into its own runtime directory, launched as a separate
   process, and retains its GPL license, exact source reference, and notices.
 
+The desktop launches FastAPI with an explicit Jinx data root under the app data
+directory. SQLite, relocation journals, avatars, and default workspaces live
+there rather than inside a versioned backend runtime, so repair, update, and
+rollback replace executable bytes without replacing or mutating authored state.
+
 The initial desktop distribution is a signed per-user installer, not a portable
 ZIP. First-time runtime and starter-model setup requires internet access;
 ordinary inference remains local afterward. An offline bundle is a separate
