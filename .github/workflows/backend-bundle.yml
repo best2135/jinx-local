@@ -218,8 +218,19 @@ jobs:
             --builder-file $env:JINX_BACKEND_BUNDLE_BUILDER `
             --output $generatedLock --force
           python $env:JINX_BACKEND_BUNDLE_BUILDER validate $generatedLock
-          python -c "import json,sys; a=json.load(open(sys.argv[1], encoding='utf-8')); b=json.load(open(sys.argv[2], encoding='utf-8')); assert a == b, 'tracked resolver/lock input differs from regenerated output'" $generatedResolver backend-bundle/private-beta/resolver.json
-          python -c "import json,sys; a=json.load(open(sys.argv[1], encoding='utf-8')); b=json.load(open(sys.argv[2], encoding='utf-8')); assert a == b, 'tracked lock differs from regenerated output'" $generatedLock backend-bundle/private-beta/lock.json
+          foreach ($comparison in @(
+            @($generatedResolver, "backend-bundle/private-beta/resolver.json", "resolver"),
+            @($generatedLock, "backend-bundle/private-beta/lock.json", "lock")
+          )) {
+            $actualPretty = "$($comparison[0]).pretty.json"
+            $expectedPretty = "$($comparison[0]).expected.pretty.json"
+            python -m json.tool $comparison[0] $actualPretty
+            python -m json.tool $comparison[1] $expectedPretty
+            git diff --no-index --no-ext-diff -- $expectedPretty $actualPretty
+            if ($LASTEXITCODE -ne 0) {
+              throw "tracked $($comparison[2]) differs from the regenerated Windows result"
+            }
+          }
 
       - name: Build and verify deterministic backend bundle
         shell: pwsh
