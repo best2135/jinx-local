@@ -1,0 +1,570 @@
+name: Jinx desktop private beta packaging (unsigned)
+
+# This workflow produces an unsigned, manually dispatched beta candidate. It
+# is not a signed release and never creates a GitHub Release or publishes a
+# tag. Production trust, manifests, catalogs, bootstrap pins, and compliance
+# remain mandatory even though Windows binary signing is intentionally omitted.
+on:
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: "Version encoded by the checked-out Tauri configuration"
+        required: true
+        default: "0.1.0"
+        type: string
+      api_version:
+        description: "FastAPI contract version bound by the runtime manifest"
+        required: true
+        default: "0.1.0"
+        type: string
+      runtime_manifest:
+        description: "Repository-relative production signed runtime-manifest envelope"
+        required: true
+        default: "runtime-manifests/release/envelope.json"
+        type: string
+      catalog_envelope:
+        description: "Repository-relative production signed model-catalog envelope"
+        required: true
+        default: "model-catalog/release/envelope.json"
+        type: string
+      compliance_inventory:
+        description: "Repository-relative audited private-beta compliance inventory"
+        required: true
+        default: "compliance/private-beta/inventory.json"
+        type: string
+      artifact_root:
+        description: "Repository-relative staging root for exact audited runtime bytes"
+        required: true
+        default: "dist"
+        type: string
+      process_smoke:
+        description: "Run the target-only Tauri process/single-instance smoke"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jinx-desktop-private-beta-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Windows 11 private beta packaging (unsigned)
+    runs-on: windows-2022
+    environment:
+      name: desktop-private-beta
+    timeout-minutes: 75
+    env:
+      JINX_DESKTOP_VERSION: ${{ inputs.app_version }}
+      JINX_DESKTOP_API_VERSION: ${{ inputs.api_version }}
+      PYTHONUTF8: "1"
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.12.0"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12.8"
+          cache: pip
+          cache-dependency-path: |
+            api/requirements.txt
+            api/requirements-dev.txt
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # pinned commit
+        with:
+          toolchain: "1.98.0"
+          target: x86_64-pc-windows-msvc
+          components: rustfmt
+
+      - name: Install JavaScript dependencies
+        run: npm ci
+
+      - name: Resolve production inputs below the workspace
+        shell: pwsh
+        env:
+          JINX_RUNTIME_MANIFEST_INPUT: ${{ inputs.runtime_manifest }}
+          JINX_CATALOG_ENVELOPE_INPUT: ${{ inputs.catalog_envelope }}
+          JINX_COMPLIANCE_INVENTORY_INPUT: ${{ inputs.compliance_inventory }}
+          JINX_ARTIFACT_ROOT_INPUT: ${{ inputs.artifact_root }}
+        run: |
+          function Resolve-WorkspaceInput {
+            param([string]$RelativePath, [string]$Label)
+            if ([string]::IsNullOrWhiteSpace($RelativePath) -or [IO.Path]::IsPathRooted($RelativePath)) {
+              throw "$Label must be a non-empty repository-relative path"
+            }
+            $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE)
+            $candidate = [IO.Path]::GetFullPath((Join-Path $workspace $RelativePath))
+            $prefix = ($workspace -replace "[\\/]+$", "") + [IO.Path]::DirectorySeparatorChar
+            if (-not $candidate.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "$Label escapes the repository workspace"
+            }
+            if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+              throw "$Label does not exist"
+            }
+            if ($candidate -match "[\\/]development([\\/]|$)" -or $candidate -match "[\\/]fixture([\\/]|$)") {
+              throw "$Label cannot use a development fixture"
+            }
+            $candidate
+          }
+          $manifest = Resolve-WorkspaceInput $env:JINX_RUNTIME_MANIFEST_INPUT "runtime manifest"
+          $catalog = Resolve-WorkspaceInput $env:JINX_CATALOG_ENVELOPE_INPUT "model catalog envelope"
+          $inventory = Resolve-WorkspaceInput $env:JINX_COMPLIANCE_INVENTORY_INPUT "compliance inventory"
+          $artifactRoot = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE $env:JINX_ARTIFACT_ROOT_INPUT))
+          $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE)
+          $workspacePrefix = ($workspace -replace "[\\/]+$", "") + [IO.Path]::DirectorySeparatorChar
+          if (-not $artifactRoot.StartsWith($workspacePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "artifact staging root escapes the repository workspace"
+          }
+          New-Item -ItemType Directory -Path $artifactRoot -Force | Out-Null
+          "JINX_RUNTIME_MANIFEST_PATH=$manifest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_CATALOG_ENVELOPE_PATH=$catalog" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_COMPLIANCE_INVENTORY_PATH=$inventory" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_ARTIFACT_ROOT=$artifactRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify protected production and private-beta inputs
+        shell: pwsh
+        env:
+          JINX_UPDATE_PUBLIC_KEY: ${{ secrets.JINX_UPDATE_PUBLIC_KEY }}
+          JINX_UPDATE_KEY_ID: ${{ secrets.JINX_UPDATE_KEY_ID }}
+          JINX_RUNTIME_MANIFEST_PUBLIC_KEY: ${{ secrets.JINX_RUNTIME_MANIFEST_PUBLIC_KEY }}
+          JINX_RUNTIME_MANIFEST_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_KEY_ID }}
+          JINX_MODEL_CATALOG_PUBLIC_KEY: ${{ secrets.JINX_MODEL_CATALOG_PUBLIC_KEY }}
+          JINX_MODEL_CATALOG_KEY_ID: ${{ secrets.JINX_MODEL_CATALOG_KEY_ID }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256 }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_URL: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_URL }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_SHA256: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_SHA256 }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_ID: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_ID }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_VERSION: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_VERSION }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID }}
+          JINX_PRIVATE_BETA_BACKEND_ARTIFACT_URL: ${{ secrets.JINX_PRIVATE_BETA_BACKEND_ARTIFACT_URL }}
+          JINX_PRIVATE_BETA_BACKEND_ARTIFACT_SHA256: ${{ secrets.JINX_PRIVATE_BETA_BACKEND_ARTIFACT_SHA256 }}
+          JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_URL: ${{ secrets.JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_URL }}
+          JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_SHA256: ${{ secrets.JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_SHA256 }}
+          JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_URL: ${{ secrets.JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_URL }}
+          JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256: ${{ secrets.JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256 }}
+        run: |
+          $required = @(
+            "JINX_UPDATE_PUBLIC_KEY", "JINX_UPDATE_KEY_ID",
+            "JINX_RUNTIME_MANIFEST_PUBLIC_KEY", "JINX_RUNTIME_MANIFEST_KEY_ID",
+            "JINX_MODEL_CATALOG_PUBLIC_KEY", "JINX_MODEL_CATALOG_KEY_ID",
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL", "JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256",
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID", "JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION",
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID", "JINX_MODEL_CATALOG_BOOTSTRAP_URL",
+            "JINX_MODEL_CATALOG_BOOTSTRAP_SHA256", "JINX_MODEL_CATALOG_BOOTSTRAP_ID",
+            "JINX_MODEL_CATALOG_BOOTSTRAP_VERSION", "JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID",
+            "JINX_PRIVATE_BETA_BACKEND_ARTIFACT_URL", "JINX_PRIVATE_BETA_BACKEND_ARTIFACT_SHA256",
+            "JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_URL", "JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_SHA256",
+            "JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_URL", "JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256"
+          )
+          foreach ($name in $required) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "protected private-beta input is missing: $name"
+            }
+          }
+          foreach ($name in @(
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256", "JINX_MODEL_CATALOG_BOOTSTRAP_SHA256",
+            "JINX_PRIVATE_BETA_BACKEND_ARTIFACT_SHA256", "JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_SHA256",
+            "JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256"
+          )) {
+            if ([Environment]::GetEnvironmentVariable($name) -cnotmatch '^[0-9a-f]{64}$') {
+              throw "protected private-beta SHA-256 input is malformed: $name"
+            }
+          }
+          foreach ($name in @(
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL", "JINX_MODEL_CATALOG_BOOTSTRAP_URL",
+            "JINX_PRIVATE_BETA_BACKEND_ARTIFACT_URL", "JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_URL",
+            "JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_URL"
+          )) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($value -notmatch '^https://[^\s/#?]+/[^\s#?]+$') {
+              throw "protected private-beta HTTPS URL input is malformed: $name"
+            }
+          }
+          foreach ($name in @(
+            "JINX_UPDATE_KEY_ID", "JINX_RUNTIME_MANIFEST_KEY_ID", "JINX_MODEL_CATALOG_KEY_ID",
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID", "JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION",
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID", "JINX_MODEL_CATALOG_BOOTSTRAP_ID",
+            "JINX_MODEL_CATALOG_BOOTSTRAP_VERSION", "JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID"
+          )) {
+            if ([Environment]::GetEnvironmentVariable($name) -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$') {
+              throw "protected private-beta identity input is malformed: $name"
+            }
+          }
+
+      - name: Write protected trust keys and bootstrap pins without logging values
+        shell: pwsh
+        env:
+          JINX_UPDATE_PUBLIC_KEY: ${{ secrets.JINX_UPDATE_PUBLIC_KEY }}
+          JINX_UPDATE_KEY_ID: ${{ secrets.JINX_UPDATE_KEY_ID }}
+          JINX_RUNTIME_MANIFEST_PUBLIC_KEY: ${{ secrets.JINX_RUNTIME_MANIFEST_PUBLIC_KEY }}
+          JINX_RUNTIME_MANIFEST_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_KEY_ID }}
+          JINX_MODEL_CATALOG_PUBLIC_KEY: ${{ secrets.JINX_MODEL_CATALOG_PUBLIC_KEY }}
+          JINX_MODEL_CATALOG_KEY_ID: ${{ secrets.JINX_MODEL_CATALOG_KEY_ID }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256 }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION }}
+          JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_URL: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_URL }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_SHA256: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_SHA256 }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_ID: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_ID }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_VERSION: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_VERSION }}
+          JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID: ${{ secrets.JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID }}
+        run: |
+          $runtimeKey = Join-Path $env:RUNNER_TEMP "jinx-runtime-private-beta-public-key.pub"
+          $catalogKey = Join-Path $env:RUNNER_TEMP "jinx-catalog-private-beta-public-key.pub"
+          $updateKey = Join-Path $env:RUNNER_TEMP "jinx-update-private-beta-public-key.pub"
+          [IO.File]::WriteAllText($runtimeKey, $env:JINX_RUNTIME_MANIFEST_PUBLIC_KEY)
+          [IO.File]::WriteAllText($catalogKey, $env:JINX_MODEL_CATALOG_PUBLIC_KEY)
+          [IO.File]::WriteAllText($updateKey, $env:JINX_UPDATE_PUBLIC_KEY)
+          "JINX_RUNTIME_PUBLIC_KEY_PATH=$runtimeKey" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_CATALOG_PUBLIC_KEY_PATH=$catalogKey" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_UPDATE_PUBLIC_KEY_PATH=$updateKey" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          foreach ($name in @(
+            "JINX_UPDATE_KEY_ID", "JINX_RUNTIME_MANIFEST_KEY_ID", "JINX_MODEL_CATALOG_KEY_ID",
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL", "JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256",
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID", "JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION",
+            "JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID", "JINX_MODEL_CATALOG_BOOTSTRAP_URL",
+            "JINX_MODEL_CATALOG_BOOTSTRAP_SHA256", "JINX_MODEL_CATALOG_BOOTSTRAP_ID",
+            "JINX_MODEL_CATALOG_BOOTSTRAP_VERSION", "JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID"
+          )) {
+            "$name=$([Environment]::GetEnvironmentVariable($name))" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
+      - name: Verify immutable production bootstrap pins
+        shell: pwsh
+        run: |
+          $bootstrap = Join-Path $env:RUNNER_TEMP "jinx-private-beta-bootstrap-preflight.json"
+          python scripts/desktop_bootstrap_preflight.py `
+            --runtime-envelope $env:JINX_RUNTIME_MANIFEST_PATH `
+            --catalog-envelope $env:JINX_CATALOG_ENVELOPE_PATH | Out-File -FilePath $bootstrap -Encoding utf8
+          if ($LASTEXITCODE -ne 0) {
+            throw "production bootstrap preflight failed; immutable URL, key ID, exact hash, and identity pins are required"
+          }
+          "JINX_DESKTOP_BOOTSTRAP_PREFLIGHT=$bootstrap" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify signed production runtime and model catalog envelopes
+        shell: pwsh
+        run: |
+          python scripts/runtime_manifest.py verify $env:JINX_RUNTIME_MANIFEST_PATH `
+            --public-key $env:JINX_RUNTIME_PUBLIC_KEY_PATH `
+            --key-id $env:JINX_RUNTIME_MANIFEST_KEY_ID `
+            --windows-build 22000 `
+            --client-version $env:JINX_DESKTOP_VERSION `
+            --api-version $env:JINX_DESKTOP_API_VERSION `
+            --capability chat `
+            --capability image
+          if ($LASTEXITCODE -ne 0) {
+            throw "production runtime manifest signature verification failed"
+          }
+          python scripts/model_catalog.py verify $env:JINX_CATALOG_ENVELOPE_PATH `
+            --public-key $env:JINX_CATALOG_PUBLIC_KEY_PATH `
+            --key-id $env:JINX_MODEL_CATALOG_KEY_ID `
+            --client-version $env:JINX_DESKTOP_VERSION
+          if ($LASTEXITCODE -ne 0) {
+            throw "production model catalog signature verification failed"
+          }
+
+      - name: Verify deterministic desktop packaging contract
+        shell: pwsh
+        run: |
+          $preflight = Join-Path $env:RUNNER_TEMP "jinx-desktop-private-beta-preflight.json"
+          $output = & python scripts/desktop_release.py preflight `
+            --config src-tauri/tauri.conf.json `
+            --package-json package.json `
+            --lockfile package-lock.json `
+            --runtime-manifest $env:JINX_RUNTIME_MANIFEST_PATH `
+            --version $env:JINX_DESKTOP_VERSION 2>&1
+          $exitCode = $LASTEXITCODE
+          $output | Out-File -FilePath $preflight -Encoding utf8
+          if ($exitCode -ne 0) {
+            throw "desktop packaging preflight failed"
+          }
+          "JINX_DESKTOP_PREFLIGHT=$preflight" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify Python dependency scopes and pins
+        run: python scripts/check_python_requirements.py --json
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --requirement api/requirements.txt
+          python -m pip install --requirement api/requirements-dev.txt
+
+      - name: Check JavaScript, Python, and Rust source
+        shell: pwsh
+        run: |
+          npx tsc --noEmit --pretty false
+          npm run lint
+          npm run test:unit
+          python -m ruff check api scripts/desktop_release.py scripts/desktop_bootstrap_preflight.py scripts/release_compliance.py
+          python -m compileall -q api scripts
+          python -m unittest api.tests.test_desktop_release api.tests.test_desktop_bootstrap_preflight api.tests.test_runtime_manifests api.tests.test_model_catalog api.tests.test_release_compliance -v
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+          cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+
+      - name: Download and verify externally staged audited runtime artifacts
+        shell: pwsh
+        env:
+          JINX_PRIVATE_BETA_BACKEND_ARTIFACT_URL: ${{ secrets.JINX_PRIVATE_BETA_BACKEND_ARTIFACT_URL }}
+          JINX_PRIVATE_BETA_BACKEND_ARTIFACT_SHA256: ${{ secrets.JINX_PRIVATE_BETA_BACKEND_ARTIFACT_SHA256 }}
+          JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_URL: ${{ secrets.JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_URL }}
+          JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_SHA256: ${{ secrets.JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_SHA256 }}
+          JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_URL: ${{ secrets.JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_URL }}
+          JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256: ${{ secrets.JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256 }}
+        run: |
+          $manifest = Get-Content -Raw -LiteralPath $env:JINX_RUNTIME_MANIFEST_PATH | ConvertFrom-Json
+          $specs = @(
+            [pscustomobject]@{ name = "backend"; id = "backend-bundle"; url = $env:JINX_PRIVATE_BETA_BACKEND_ARTIFACT_URL; sha256 = $env:JINX_PRIVATE_BETA_BACKEND_ARTIFACT_SHA256 },
+            [pscustomobject]@{ name = "ollama"; id = "ollama-standalone"; url = $env:JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_URL; sha256 = $env:JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_SHA256 },
+            [pscustomobject]@{ name = "comfyui"; id = "comfyui-runtime"; url = $env:JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_URL; sha256 = $env:JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256 }
+          )
+          foreach ($spec in $specs) {
+            if ($spec.url -notmatch '^https://[^/#?]+/[^#?]+$' -or $spec.sha256 -notmatch '^[0-9a-f]{64}$') {
+              throw "private-beta $($spec.name) artifact URL or SHA-256 input is malformed"
+            }
+            $matches = @($manifest.payload.artifacts | Where-Object { $_.id -eq $spec.id })
+            if ($matches.Count -ne 1) {
+              throw "production runtime manifest does not declare exactly one $($spec.name) artifact"
+            }
+            $artifact = $matches[0]
+            if ([string]$artifact.url -cne [string]$spec.url -or [string]$artifact.sha256 -cne [string]$spec.sha256) {
+              throw "private-beta $($spec.name) protected pin does not match the signed runtime manifest"
+            }
+            $destination = Join-Path $env:JINX_ARTIFACT_ROOT ([string]$artifact.download_name)
+            try {
+              Invoke-WebRequest -Uri $spec.url -OutFile $destination -MaximumRedirection 5 -UseBasicParsing
+            } catch {
+              throw "private-beta $($spec.name) artifact download failed"
+            }
+            $file = Get-Item -LiteralPath $destination -ErrorAction Stop
+            $actual = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -cne [string]$spec.sha256 -or $file.Length -ne [int64]$artifact.size_bytes) {
+              throw "private-beta $($spec.name) artifact bytes do not match the signed manifest"
+            }
+            if ($spec.name -eq "backend") {
+              python scripts/backend_bundle.py verify $destination
+              if ($LASTEXITCODE -ne 0) { throw "private-beta backend bundle layout verification failed" }
+              "JINX_BACKEND_BUNDLE_PATH=$destination" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+            $inventoryEntries = @((Get-Content -Raw -LiteralPath $env:JINX_COMPLIANCE_INVENTORY_PATH | ConvertFrom-Json).components | Where-Object { $_.id -eq $spec.id })
+            if ($inventoryEntries.Count -ne 1) {
+              throw "compliance inventory does not declare exactly one $($spec.name) component"
+            }
+            $relative = [string]$inventoryEntries[0].artifact_path
+            if ([IO.Path]::IsPathRooted($relative) -or $relative -match '(^|[\\/])\.\.([\\/]|$)') {
+              throw "private-beta $($spec.name) inventory artifact path is unsafe"
+            }
+            $inventoryPath = [IO.Path]::GetFullPath((Join-Path $env:JINX_ARTIFACT_ROOT $relative))
+            $root = [IO.Path]::GetFullPath($env:JINX_ARTIFACT_ROOT)
+            $prefix = ($root -replace "[\\/]+$", "") + [IO.Path]::DirectorySeparatorChar
+            if (-not $inventoryPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "private-beta $($spec.name) inventory artifact path escapes staging root"
+            }
+            if ($inventoryPath -ne [IO.Path]::GetFullPath($destination)) {
+              New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($inventoryPath)) -Force | Out-Null
+              Copy-Item -LiteralPath $destination -Destination $inventoryPath -Force
+            }
+          }
+          python scripts/runtime_manifest.py verify $env:JINX_RUNTIME_MANIFEST_PATH `
+            --public-key $env:JINX_RUNTIME_PUBLIC_KEY_PATH `
+            --key-id $env:JINX_RUNTIME_MANIFEST_KEY_ID `
+            --artifact-root $env:JINX_ARTIFACT_ROOT `
+            --windows-build 22000 `
+            --client-version $env:JINX_DESKTOP_VERSION `
+            --api-version $env:JINX_DESKTOP_API_VERSION `
+            --capability chat `
+            --capability image
+          if ($LASTEXITCODE -ne 0) {
+            throw "downloaded runtime artifacts failed signed manifest verification"
+          }
+
+      - name: Build the unsigned current-user NSIS installer
+        env:
+          JINX_DESKTOP_TRUST_MODE: production
+          JINX_UPDATE_PUBLIC_KEY: ${{ secrets.JINX_UPDATE_PUBLIC_KEY }}
+          JINX_UPDATE_KEY_ID: ${{ secrets.JINX_UPDATE_KEY_ID }}
+          JINX_RUNTIME_MANIFEST_PUBLIC_KEY: ${{ secrets.JINX_RUNTIME_MANIFEST_PUBLIC_KEY }}
+          JINX_RUNTIME_MANIFEST_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_KEY_ID }}
+          JINX_MODEL_CATALOG_PUBLIC_KEY: ${{ secrets.JINX_MODEL_CATALOG_PUBLIC_KEY }}
+          JINX_MODEL_CATALOG_KEY_ID: ${{ secrets.JINX_MODEL_CATALOG_KEY_ID }}
+        run: npm run desktop:build
+
+      - name: Verify unsigned installer files and payload policy
+        shell: pwsh
+        run: |
+          # The package policy verifies no model weights, NVIDIA driver, or full CUDA toolkit bytes.
+          $bundle = Join-Path $env:GITHUB_WORKSPACE "src-tauri\target\release\bundle"
+          python scripts/desktop_release.py verify-package --bundle-root $bundle --version $env:JINX_DESKTOP_VERSION
+          if ($LASTEXITCODE -ne 0) {
+            throw "unsigned NSIS package verification failed"
+          }
+          $preflight = Get-Content -Raw -LiteralPath $env:JINX_DESKTOP_PREFLIGHT | ConvertFrom-Json
+          $expectedInstaller = [string]$preflight.installer_filename
+          $installers = @(Get-ChildItem -LiteralPath $bundle -Recurse -File | Where-Object { $_.Name -ieq $expectedInstaller })
+          if ($installers.Count -ne 1) {
+            throw "Tauri did not produce exactly one expected x64 NSIS installer"
+          }
+          $installer = $installers[0]
+          $application = Join-Path $env:GITHUB_WORKSPACE "src-tauri\target\release\jinx-desktop.exe"
+          if (-not (Test-Path -LiteralPath $application -PathType Leaf)) {
+            throw "Tauri did not produce the expected packaged application executable"
+          }
+          & "$env:GITHUB_WORKSPACE\scripts\desktop_smoke.ps1" `
+            -Mode package `
+            -InstallerPath $installer.FullName `
+            -ApplicationPath $application `
+            -ExpectedVersion $env:JINX_DESKTOP_VERSION `
+            -TauriConfigPath "$env:GITHUB_WORKSPACE\src-tauri\tauri.conf.json" `
+            -PackageRoot $bundle
+          if ($LASTEXITCODE -ne 0) {
+            throw "unsigned installer payload policy verification failed"
+          }
+          "JINX_INSTALLER_PATH=$($installer.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Generate and verify the production private-beta compliance bundle
+        shell: pwsh
+        run: |
+          $compliance = Join-Path $env:RUNNER_TEMP "jinx-compliance-private-beta"
+          New-Item -ItemType Directory -Path $compliance -Force | Out-Null
+          python scripts/desktop_release.py stage-installer `
+            --installer $env:JINX_INSTALLER_PATH `
+            --inventory $env:JINX_COMPLIANCE_INVENTORY_PATH `
+            --artifact-root $env:JINX_ARTIFACT_ROOT `
+            --version $env:JINX_DESKTOP_VERSION
+          if ($LASTEXITCODE -ne 0) {
+            throw "private-beta installer could not be staged at its audited inventory path"
+          }
+          python scripts/release_compliance.py generate $env:JINX_COMPLIANCE_INVENTORY_PATH `
+            --runtime-manifest $env:JINX_RUNTIME_MANIFEST_PATH `
+            --public-key $env:JINX_RUNTIME_PUBLIC_KEY_PATH `
+            --key-id $env:JINX_RUNTIME_MANIFEST_KEY_ID `
+            --artifact-root $env:JINX_ARTIFACT_ROOT `
+            --evidence-root $env:GITHUB_WORKSPACE `
+            --output-dir $compliance
+          if ($LASTEXITCODE -ne 0) {
+            throw "production private-beta compliance gate blocked this candidate"
+          }
+          python scripts/desktop_release.py verify-inputs `
+            --runtime-manifest $env:JINX_RUNTIME_MANIFEST_PATH `
+            --runtime-public-key $env:JINX_RUNTIME_PUBLIC_KEY_PATH `
+            --runtime-key-id $env:JINX_RUNTIME_MANIFEST_KEY_ID `
+            --catalog-envelope $env:JINX_CATALOG_ENVELOPE_PATH `
+            --catalog-public-key $env:JINX_CATALOG_PUBLIC_KEY_PATH `
+            --catalog-key-id $env:JINX_MODEL_CATALOG_KEY_ID `
+            --compliance-report (Join-Path $compliance "report.json") `
+            --compliance-dir $compliance `
+            --expect-compliance pass `
+            --app-version $env:JINX_DESKTOP_VERSION `
+            --client-version $env:JINX_DESKTOP_VERSION `
+            --api-version $env:JINX_DESKTOP_API_VERSION
+          if ($LASTEXITCODE -ne 0) {
+            throw "signed production runtime/catalog/compliance inputs failed verification"
+          }
+          "JINX_COMPLIANCE_PATH=$compliance" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Start the local API and verify the authenticated handshake
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath $env:JINX_BACKEND_BUNDLE_PATH -PathType Leaf)) {
+            throw "verified private-beta backend bundle is unavailable"
+          }
+          $backendRoot = Join-Path $env:RUNNER_TEMP "jinx-private-beta-backend-smoke"
+          if (Test-Path -LiteralPath $backendRoot) { Remove-Item -LiteralPath $backendRoot -Recurse -Force }
+          Expand-Archive -LiteralPath $env:JINX_BACKEND_BUNDLE_PATH -DestinationPath $backendRoot
+          $backendPython = Join-Path $backendRoot "python\python.exe"
+          $backendWorkingDirectory = Join-Path $backendRoot "backend"
+          if (-not (Test-Path -LiteralPath $backendPython -PathType Leaf) -or
+              -not (Test-Path -LiteralPath $backendWorkingDirectory -PathType Container)) {
+            throw "private-beta backend bundle is missing its managed runtime layout"
+          }
+          $port = Get-Random -Minimum 18000 -Maximum 18999
+          $secret = [Guid]::NewGuid().ToString("N")
+          $env:JINX_SMOKE_SECRET = $secret
+          $env:API_SHARED_SECRET = $secret
+          $env:JINX_API_VERSION = $env:JINX_DESKTOP_API_VERSION
+          $env:JINX_RUNTIME_MANIFEST_VERSION = "private-beta-ci-smoke"
+          $stdoutLog = Join-Path $env:RUNNER_TEMP "jinx-private-beta-api-handshake.stdout.log"
+          $stderrLog = Join-Path $env:RUNNER_TEMP "jinx-private-beta-api-handshake.stderr.log"
+          $api = Start-Process -FilePath $backendPython `
+            -ArgumentList @("-m", "uvicorn", "api.main:app", "--host", "127.0.0.1", "--port", $port) `
+            -WorkingDirectory $backendWorkingDirectory `
+            -RedirectStandardOutput $stdoutLog `
+            -RedirectStandardError $stderrLog `
+            -PassThru -WindowStyle Hidden
+          try {
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 40; $attempt++) {
+              try {
+                $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 2
+                if ($health.ok -eq $true) { $ready = $true; break }
+              } catch { Start-Sleep -Milliseconds 500 }
+            }
+            if (-not $ready) {
+              throw "FastAPI did not start on the loopback smoke port"
+            }
+            & "$env:GITHUB_WORKSPACE\scripts\desktop_smoke.ps1" `
+              -Mode handshake `
+              -Endpoint "http://127.0.0.1:$port/desktop/handshake/v1" `
+              -ExpectedApiVersion $env:JINX_DESKTOP_API_VERSION `
+              -ExpectedRuntimeManifestVersion "private-beta-ci-smoke"
+            if ($LASTEXITCODE -ne 0) { throw "authenticated API handshake verification failed" }
+          } finally {
+            if ($null -ne $api -and -not $api.HasExited) { Stop-Process -Id $api.Id -Force -ErrorAction SilentlyContinue }
+            Remove-Item Env:JINX_SMOKE_SECRET -ErrorAction SilentlyContinue
+            Remove-Item Env:API_SHARED_SECRET -ErrorAction SilentlyContinue
+            Remove-Item Env:JINX_API_VERSION -ErrorAction SilentlyContinue
+            Remove-Item Env:JINX_RUNTIME_MANIFEST_VERSION -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $backendRoot) { Remove-Item -LiteralPath $backendRoot -Recurse -Force -ErrorAction SilentlyContinue }
+          }
+
+      - name: Verify CI secret redaction behavior
+        shell: pwsh
+        run: |
+          $env:JINX_SMOKE_SECRET = "private-beta-redaction-sentinel"
+          & "$env:GITHUB_WORKSPACE\scripts\desktop_smoke.ps1" -Mode redaction
+          Remove-Item Env:JINX_SMOKE_SECRET -ErrorAction SilentlyContinue
+
+      - name: Run optional target-only process/single-instance smoke
+        if: ${{ inputs.process_smoke == true }}
+        shell: pwsh
+        run: |
+          $executable = Join-Path $env:GITHUB_WORKSPACE "src-tauri\target\release\jinx-desktop.exe"
+          & "$env:GITHUB_WORKSPACE\scripts\desktop_smoke.ps1" `
+            -Mode process `
+            -ProcessExecutable $executable `
+            -RequireProcessSmoke
+
+      - name: Upload unsigned private-beta installer and evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jinx-desktop-private-beta-unsigned-${{ github.run_id }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            ${{ github.workspace }}/src-tauri/target/release/bundle/nsis
+            ${{ github.workspace }}/src-tauri/target/release/jinx-desktop.exe
+            ${{ runner.temp }}/jinx-private-beta-*.json
+            ${{ runner.temp }}/jinx-private-beta-api-handshake.*.log
+            ${{ runner.temp }}/jinx-compliance-private-beta
