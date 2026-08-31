@@ -817,13 +817,7 @@ fn redact_assignment(input: &str, key: &str, consume_to_end: bool) -> String {
     while let Some(relative) = lower[cursor..].find(&key_lower) {
         let start = cursor + relative;
         let end = start + key_lower.len();
-        let is_cli_option = start >= 2
-            && input[..start].ends_with("--")
-            && (start == 2
-                || input[..start - 2]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|character| character.is_whitespace()));
+        let is_cli_option = is_cli_option_start(input, start);
         let boundary_before = start == 0
             || !input[..start]
                 .chars()
@@ -947,31 +941,29 @@ fn redact_cli_option(input: &str, key: &str, consume_to_end: bool) -> String {
             cursor = end;
             continue;
         }
-        let value_end = if consume_to_end {
-            input[value_start..]
-                .char_indices()
-                .find(|(offset, character)| {
-                    let absolute = value_start + *offset;
-                    *character == '-'
-                        && absolute > value_start
-                        && input[absolute..].starts_with("--")
-                        && is_redactable_cli_option(input, absolute)
-                        && input[..absolute]
-                            .chars()
-                            .next_back()
-                            .is_some_and(|character| character.is_whitespace())
+        let (value_end, separator_start) = if consume_to_end {
+            next_redactable_cli_option(input, value_start)
+                .map_or((input.len(), input.len()), |(separator_start, option_start)| {
+                    (option_start, separator_start)
                 })
-                .map(|(offset, _)| value_start + offset)
-                .unwrap_or(input.len())
         } else {
-            input[value_start..]
-                .char_indices()
-                .find(|(_, character)| character.is_whitespace() || matches!(*character, ',' | ';' | ')' | ']' | '}'))
-                .map(|(offset, _)| value_start + offset)
-                .unwrap_or(input.len())
+            (
+                input[value_start..]
+                    .char_indices()
+                    .find(|(_, character)| {
+                        character.is_whitespace()
+                            || matches!(*character, ',' | ';' | ')' | ']' | '}')
+                    })
+                    .map(|(offset, _)| value_start + offset)
+                    .unwrap_or(input.len()),
+                input.len(),
+            )
         };
         redacted.push_str(&input[output_cursor..value_start]);
         redacted.push_str("<redacted>");
+        if consume_to_end && value_end != input.len() {
+            redacted.push_str(&input[separator_start..value_end]);
+        }
         output_cursor = value_end;
         if consume_to_end {
             // A CLI value may contain spaces; stop at the next recognized
@@ -996,6 +988,46 @@ fn redact_cli_option(input: &str, key: &str, consume_to_end: bool) -> String {
         redacted.push_str(&input[output_cursor..]);
         redacted
     }
+}
+
+fn next_redactable_cli_option(input: &str, value_start: usize) -> Option<(usize, usize)> {
+    input[value_start..]
+        .char_indices()
+        .find_map(|(offset, character)| {
+            let option_start = value_start + offset;
+            if character != '-'
+                || option_start <= value_start
+                || !input[option_start..].starts_with("--")
+                || !is_cli_option_start(input, option_start)
+                || !is_redactable_cli_option(input, option_start)
+            {
+                return None;
+            }
+            let mut separator_start = option_start;
+            while separator_start > value_start {
+                let previous = input[..separator_start].chars().next_back();
+                let Some(previous) = previous else {
+                    break;
+                };
+                if !previous.is_whitespace()
+                    && !matches!(previous, ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}')
+                {
+                    break;
+                }
+                separator_start -= previous.len_utf8();
+            }
+            Some((separator_start, option_start))
+        })
+}
+
+fn is_cli_option_start(input: &str, start: usize) -> bool {
+    start >= 2
+        && input[..start].ends_with("--")
+        && (start == 2
+            || input[..start - 2].chars().next_back().is_some_and(|character| {
+                character.is_whitespace()
+                    || matches!(character, ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}')
+            }))
 }
 
 fn is_redactable_cli_option(input: &str, start: usize) -> bool {
@@ -1138,7 +1170,9 @@ fn redact_absolute_paths(input: &str) -> String {
             output.push_str("<path>");
             let mut end = index + if unc { 2 } else if windows_drive { 3 } else { 1 };
             while let Some((_, value)) = characters.get(end) {
-                if value.is_whitespace() || matches!(*value, ',' | ';' | ')' | ']' | '}' | '"' | '\'') {
+                if ((!windows_drive && !unc) && value.is_whitespace())
+                    || matches!(*value, ',' | ';' | ')' | ']' | '}' | '"' | '\'')
+                {
                     break;
                 }
                 end += 1;
@@ -1337,28 +1371,45 @@ mod tests {
     }
 
     #[test]
-    fn redacts_repeated_equals_cli_secrets_without_dropping_option_shape() {
-        assert_eq!(
-            safe_text(
-                "cmd --token=first --token=second --prompt=private words",
-                "fallback",
-                MAX_ERROR_CHARS,
+    fn redacts_equals_cli_options_with_stable_separators() {
+        for (input, expected) in [
+            (
+                "cmd --prompt=PRIVATE PROMPT --token=secret",
+                "cmd --prompt=<redacted> --token=<redacted>",
             ),
-            "cmd --token=<redacted> --token=<redacted> --prompt=<redacted>"
-        );
+            (
+                "cmd --token=first --token=second --prompt=private words",
+                "cmd --token=<redacted> --token=<redacted> --prompt=<redacted>",
+            ),
+            ("cmd --token=secret", "cmd --token=<redacted>"),
+            (
+                "cmd,--token=first,--token=second",
+                "cmd,--token=<redacted>,--token=<redacted>",
+            ),
+        ] {
+            assert_eq!(safe_text(input, "fallback", MAX_ERROR_CHARS), expected, "{input}");
+        }
     }
 
     #[test]
-    fn preserves_a_placeholder_for_windows_paths_after_secret_redaction() {
-        let sanitized = safe_text(
-            "Authorization: Bearer abc123 at C:\\Users\\Alice\\Jinx",
-            "fallback",
-            MAX_ERROR_CHARS,
-        );
-
-        assert!(!sanitized.contains("abc123"));
-        assert!(!sanitized.contains("C:\\Users\\Alice"));
-        assert!(sanitized.contains("<path>"));
+    fn preserves_path_placeholders_across_authorization_forms() {
+        for (input, secret, path) in [
+            (
+                "Authorization: Bearer abc123 at C:\\Users\\Alice\\Jinx",
+                "abc123",
+                "C:\\Users\\Alice",
+            ),
+            (
+                "authorization=Basic dXNlcjpwYXNz; path C:\\Program Files\\Jinx",
+                "dXNlcjpwYXNz",
+                "C:\\Program Files\\Jinx",
+            ),
+        ] {
+            let sanitized = safe_text(input, "fallback", MAX_ERROR_CHARS);
+            assert!(!sanitized.contains(secret), "{sanitized}");
+            assert!(!sanitized.contains(path), "{sanitized}");
+            assert!(sanitized.contains("<path>"), "{sanitized}");
+        }
     }
 
     #[test]
