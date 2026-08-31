@@ -2239,7 +2239,12 @@ def verify_bundle(path: str | os.PathLike[str]) -> dict[str, Any]:
     bundle_path = Path(path)
     temporary: Path | None = None
     if bundle_path.is_file() and bundle_path.suffix.casefold() == ".zip":
-        archive, members = _zip_members(bundle_path, "backend bundle ZIP", allow_registry=True)
+        archive, members = _zip_members(
+            bundle_path,
+            "backend bundle ZIP",
+            allow_registry=True,
+            allow_public_certificate=True,
+        )
         temporary = Path(tempfile.mkdtemp(prefix="jinx-backend-verify-"))
         try:
             for info in members:
