@@ -998,7 +998,7 @@ fn next_redactable_cli_option(input: &str, value_start: usize) -> Option<(usize,
             if character != '-'
                 || option_start <= value_start
                 || !input[option_start..].starts_with("--")
-                || !is_cli_option_start(input, option_start)
+                || !is_cli_option_start(input, option_start + 2)
                 || !is_redactable_cli_option(input, option_start)
             {
                 return None;
@@ -1383,9 +1383,14 @@ mod tests {
             ),
             ("cmd --token=secret", "cmd --token=<redacted>"),
             (
+                "cmd --prompt=PRIVATE PROMPT --token=secret\n",
+                "cmd --prompt=<redacted> --token=<redacted>",
+            ),
+            (
                 "cmd,--token=first,--token=second",
                 "cmd,--token=<redacted>,--token=<redacted>",
             ),
+            ("healthy status", "healthy status"),
         ] {
             assert_eq!(safe_text(input, "fallback", MAX_ERROR_CHARS), expected, "{input}");
         }
