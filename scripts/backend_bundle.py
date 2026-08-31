@@ -57,11 +57,13 @@ BUILDER_VERSION = "1"
 WINDOWS_PLATFORM = "win_amd64"
 PYTHON_VERSION_RE = re.compile(r"^(?P<major>3)\.(?P<minor>\d+)\.(?P<micro>\d+)$")
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+PACKAGE_VERSION_RE = re.compile(r"^\d+(?:\.\d+)+$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 WHEEL_RE = re.compile(r"\.whl$", re.IGNORECASE)
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SOURCE_REVISION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$")
 IGNORED_SOURCE_SUFFIXES = frozenset({".md", ".rst", ".adoc", ".map"})
+IGNORED_SOURCE_DIR_PARTS = frozenset({".venv", "__pycache__", "tests", "test", "coverage", "cache", "caches"})
 SOURCE_SUFFIXES = frozenset({".py", ".json", ".txt"})
 FORBIDDEN_NAME_PARTS = frozenset(
     {
@@ -103,6 +105,13 @@ FORBIDDEN_SUFFIXES = frozenset(
         ".pt",
     }
 )
+ALLOWED_PUBLIC_CERTIFICATE_PATHS = frozenset(
+    {
+        "certifi/cacert.pem",
+        "python/lib/site-packages/certifi/cacert.pem",
+    }
+)
+UPSTREAM_WHEEL_ONLY_PATH_PREFIXES = ("certifi/tests/",)
 DEV_TOOL_NAMES = frozenset(
     {
         "black",
@@ -433,7 +442,7 @@ def _validate_wheel(data: Any, index: int, *, allow_development: bool) -> WheelS
     )
     filename = _safe_filename(value["filename"], f"{path}.filename", suffix=".whl")
     name = _expect_string(value["name"], f"{path}.name")
-    version = _expect_string(value["version"], f"{path}.version", pattern=VERSION_RE)
+    version = _expect_string(value["version"], f"{path}.version", pattern=PACKAGE_VERSION_RE)
     python_tags, abi_tags, platform_tags = _parse_wheel_filename(filename, name, version)
     locked_python_tags = _validate_sorted_tags(value["python_tags"], f"{path}.python_tags")
     locked_abi_tags = _validate_sorted_tags(value["abi_tags"], f"{path}.abi_tags")
@@ -540,6 +549,8 @@ def _assert_archive_name(name: str, path: str, *, directory: bool = False) -> st
 
 def _is_forbidden_payload_path(path: str) -> bool:
     normalized = path.replace("\\", "/")
+    if normalized.casefold() in ALLOWED_PUBLIC_CERTIFICATE_PATHS:
+        return False
     parts = [part.casefold() for part in normalized.split("/")]
     name = parts[-1]
     stem, suffix = os.path.splitext(name)
@@ -554,8 +565,17 @@ def _is_forbidden_payload_path(path: str) -> bool:
     return False
 
 
+def _is_upstream_wheel_only_path(path: str) -> bool:
+    normalized = path.replace("\\", "/").casefold()
+    return normalized.startswith(UPSTREAM_WHEEL_ONLY_PATH_PREFIXES)
+
+
 def _zip_members(
-    path: Path, description: str, *, allow_registry: bool = False
+    path: Path,
+    description: str,
+    *,
+    allow_registry: bool = False,
+    allow_upstream_wheel_only: bool = False,
 ) -> tuple[zipfile.ZipFile, tuple[zipfile.ZipInfo, ...]]:
     _ensure_regular_file(path, description)
     try:
@@ -582,7 +602,8 @@ def _zip_members(
                 and name.casefold().startswith("backend/api/models/")
                 and name.casefold().endswith(".json")
             )
-            if _is_forbidden_payload_path(name) and not is_registry_file:
+            is_upstream_wheel_only = allow_upstream_wheel_only and _is_upstream_wheel_only_path(name)
+            if _is_forbidden_payload_path(name) and not is_registry_file and not is_upstream_wheel_only:
                 raise BackendBundleError(f"{description} contains forbidden payload member {name!r}")
             members.append(info)
     except BackendBundleError:
@@ -696,57 +717,95 @@ def _marker_selected(value: str, *, owner: str, root_extras: Mapping[str, tuple[
     marker = value.split(";", 1)[1].strip()
     if not marker:
         raise BackendBundleError(f"invalid empty dependency marker: {value!r}")
-    clauses = re.split(r"\s+(and|or)\s+", marker, flags=re.IGNORECASE)
-    values: list[bool] = []
-    operators: list[str] = []
-    for index, clause in enumerate(clauses):
-        if index % 2:
-            operators.append(clause.casefold())
-            continue
-        atom = clause.strip()
-        match = re.fullmatch(
-            r"(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*(?P<op>==|!=|<=|>=|<|>)\s*(['\"])(?P<value>.*?)\3",
-            atom,
-        )
+    token_pattern = re.compile(
+        r"\s*(?:(?P<paren>[()])|(?P<op>==|!=|<=|>=|<|>)|"
+        r"(?P<string>'[^']*'|\"[^\"]*\")|(?P<identifier>[A-Za-z_][A-Za-z0-9_]*))"
+    )
+    tokens: list[tuple[str, str]] = []
+    position = 0
+    while position < len(marker):
+        match = token_pattern.match(marker, position)
         if match is None:
             raise BackendBundleError(f"unsupported dependency marker (refusing to guess): {marker!r}")
-        key = match.group("key")
-        expected = match.group("value")
+        kind = next(key for key, token in match.groupdict().items() if token is not None)
+        token = match.group(kind)
+        if kind == "identifier" and token.casefold() in {"and", "or"}:
+            kind, token = "boolean", token.casefold()
+        tokens.append((kind, token))
+        position = match.end()
+
+    cursor = 0
+
+    def comparison() -> bool:
+        nonlocal cursor
+        if cursor + 2 >= len(tokens):
+            raise BackendBundleError(f"unsupported dependency marker (refusing to guess): {marker!r}")
+        key_kind, key = tokens[cursor]
+        op_kind, op = tokens[cursor + 1]
+        value_kind, quoted = tokens[cursor + 2]
+        if key_kind != "identifier" or op_kind != "op" or value_kind != "string":
+            raise BackendBundleError(f"unsupported dependency marker (refusing to guess): {marker!r}")
+        cursor += 3
+        expected = quoted[1:-1]
         if key == "extra":
             actual_values = root_extras.get(owner, ())
-            if match.group("op") == "==":
-                values.append(expected in actual_values)
-                continue
-            if match.group("op") == "!=":
-                values.append(expected not in actual_values)
-                continue
+            if op == "==":
+                return expected in actual_values
+            if op == "!=":
+                return expected not in actual_values
             raise BackendBundleError(f"unsupported dependency marker comparison: {marker!r}")
-        else:
-            actual = {
-                "sys_platform": "win32",
-                "platform_system": "Windows",
-                "platform_machine": "AMD64",
-                "python_implementation": "CPython",
-                "python_version": "3.12",
-                "python_full_version": "3.12.8",
-            }.get(key)
-            if actual is None:
-                raise BackendBundleError(f"unsupported dependency marker variable: {key}")
-        op = match.group("op")
+        actual = {
+            "sys_platform": "win32",
+            "platform_system": "Windows",
+            "platform_machine": "AMD64",
+            "python_implementation": "CPython",
+            "platform_python_implementation": "CPython",
+            "python_version": "3.12",
+            "python_full_version": "3.12.8",
+        }.get(key)
+        if actual is None:
+            raise BackendBundleError(f"unsupported dependency marker variable: {key}")
         if key in {"python_version", "python_full_version"} and op in {"<", "<=", ">", ">="}:
             actual_parts = tuple(int(part) if part.isdigit() else part for part in actual.split("."))
             expected_parts = tuple(int(part) if part.isdigit() else part for part in expected.split("."))
-            values.append({"<": actual_parts < expected_parts, "<=": actual_parts <= expected_parts, ">": actual_parts > expected_parts, ">=": actual_parts >= expected_parts}[op])
-        elif op == "==":
-            values.append(actual == expected)
-        elif op == "!=":
-            values.append(actual != expected)
-        else:
-            raise BackendBundleError(f"unsupported dependency marker comparison: {marker!r}")
-    result = values[0]
-    for operator, value_result in zip(operators, values[1:], strict=True):
-        result = result and value_result if operator == "and" else result or value_result
-    return result
+            return {"<": actual_parts < expected_parts, "<=": actual_parts <= expected_parts, ">": actual_parts > expected_parts, ">=": actual_parts >= expected_parts}[op]
+        if op == "==":
+            return actual == expected
+        if op == "!=":
+            return actual != expected
+        raise BackendBundleError(f"unsupported dependency marker comparison: {marker!r}")
+
+    def atom() -> bool:
+        nonlocal cursor
+        if cursor < len(tokens) and tokens[cursor] == ("paren", "("):
+            cursor += 1
+            result = expression()
+            if cursor >= len(tokens) or tokens[cursor] != ("paren", ")"):
+                raise BackendBundleError(f"unsupported dependency marker (refusing to guess): {marker!r}")
+            cursor += 1
+            return result
+        return comparison()
+
+    def conjunction() -> bool:
+        nonlocal cursor
+        results = [atom()]
+        while cursor < len(tokens) and tokens[cursor] == ("boolean", "and"):
+            cursor += 1
+            results.append(atom())
+        return all(results)
+
+    def expression() -> bool:
+        nonlocal cursor
+        results = [conjunction()]
+        while cursor < len(tokens) and tokens[cursor] == ("boolean", "or"):
+            cursor += 1
+            results.append(conjunction())
+        return any(results)
+
+    selected = expression()
+    if cursor != len(tokens):
+        raise BackendBundleError(f"unsupported dependency marker (refusing to guess): {marker!r}")
+    return selected
 
 
 def _root_extras(requirements_path: Path) -> dict[str, tuple[str, ...]]:
@@ -837,7 +896,7 @@ def _resolver_wheel_entry(value: Any, index: int, *, allow_development: bool) ->
         dep_value = _expect_object(dependency, dep_path)
         _expect_exact_keys(dep_value, dep_path, required={"name", "version", "requirement"})
         name = _expect_string(dep_value["name"], f"{dep_path}.name")
-        version = _expect_string(dep_value["version"], f"{dep_path}.version", pattern=VERSION_RE)
+        version = _expect_string(dep_value["version"], f"{dep_path}.version", pattern=PACKAGE_VERSION_RE)
         requirement = _expect_string(dep_value["requirement"], f"{dep_path}.requirement")
         if _normalise_distribution(name) != _requirement_name(requirement, dep_path):
             raise BackendBundleError(f"{dep_path} name does not match requirement")
@@ -1000,14 +1059,14 @@ def _parse_dependency(value: str, description: str) -> tuple[str, str]:
 
 def _inspect_resolver_wheel(path: Path, audit: Mapping[str, Any]) -> dict[str, Any]:
     size_bytes, sha256 = sha256_file(path)
-    archive, members = _zip_members(path, f"wheel {path.name}")
+    archive, members = _zip_members(path, f"wheel {path.name}", allow_upstream_wheel_only=True)
     try:
         dist_info, metadata_info, wheel_info, record_info = _wheel_dist_info(members)
         metadata = _metadata_headers(_read_member(archive, metadata_info, f"wheel {path.name}"), f"wheel {path.name}")
         if len(metadata.get("name", [])) != 1 or len(metadata.get("version", [])) != 1:
             raise BackendBundleError(f"wheel {path.name} METADATA must contain exactly one Name and Version")
         name, version = metadata["name"][0], metadata["version"][0]
-        if VERSION_RE.fullmatch(version) is None:
+        if PACKAGE_VERSION_RE.fullmatch(version) is None:
             raise BackendBundleError(f"wheel {path.name} has an invalid METADATA version")
         python_tags, abi_tags, platform_tags = _parse_wheel_filename(path.name, name, version)
         wheel_metadata = _metadata_headers(_read_member(archive, wheel_info, f"wheel {path.name}"), f"wheel {path.name}")
@@ -1235,7 +1294,7 @@ def generate_lock(
         actual_size, actual_digest = sha256_file(wheel_path)
         if actual_size != size_bytes or actual_digest != spec.sha256:
             raise BackendBundleError(f"wheel {spec.filename} hash/size does not match resolver report")
-        archive, members = _zip_members(wheel_path, f"wheel {spec.filename}")
+        archive, members = _zip_members(wheel_path, f"wheel {spec.filename}", allow_upstream_wheel_only=True)
         try:
             _dist_info, metadata_info, wheel_info, _record_info = _wheel_dist_info(members)
             metadata_raw = _read_member(archive, metadata_info, f"wheel {spec.filename}")
@@ -1420,7 +1479,7 @@ def _wheel_to_staging(spec: WheelSpec, wheel_path: Path, destination: Path, occu
     size, digest = sha256_file(wheel_path)
     if digest != spec.sha256:
         raise BackendBundleError(f"wheel {spec.filename} SHA-256 does not match the lock")
-    archive, members = _zip_members(wheel_path, f"wheel {spec.filename}")
+    archive, members = _zip_members(wheel_path, f"wheel {spec.filename}", allow_upstream_wheel_only=True)
     try:
         dist_info, metadata_info, wheel_info, record_info = _wheel_dist_info(members)
         metadata = _metadata_headers(_read_member(archive, metadata_info, f"wheel {spec.filename}"), f"wheel {spec.filename}")
@@ -1442,13 +1501,25 @@ def _wheel_to_staging(spec: WheelSpec, wheel_path: Path, destination: Path, occu
                 raise BackendBundleError(f"wheel {spec.filename} is missing locked license file {license_file}")
         site_packages = "python/Lib/site-packages"
         for info in members:
+            if _is_upstream_wheel_only_path(info.filename):
+                continue
             target = _wheel_target(info.filename, dist_info, site_packages)
             if target is None:
                 continue
             if target in occupied:
                 raise BackendBundleError(f"wheel installation path collision: {target}")
             occupied.add(target)
-            _copy_archive_member(archive, info, destination, target)
+            if info is record_info:
+                record_rows = csv.reader(io.StringIO(_read_member(archive, info, f"wheel {spec.filename}").decode("utf-8")))
+                filtered = io.StringIO()
+                writer = csv.writer(filtered, lineterminator="\n")
+                for row in record_rows:
+                    if row and _is_upstream_wheel_only_path(row[0]):
+                        continue
+                    writer.writerow(row)
+                _write_bytes(destination, target, filtered.getvalue().encode("utf-8"))
+            else:
+                _copy_archive_member(archive, info, destination, target)
         notice_root = f"notices/wheels/{_normalise_distribution(spec.name)}-{spec.version}"
         for license_file in spec.license_files:
             _write_bytes(
@@ -1480,25 +1551,38 @@ def _collect_source_files(source_root: Path, destination: Path, *, label: str) -
     if not source_root.is_dir() or source_root.is_symlink():
         raise BackendBundleError(f"{label} must be a real directory: {source_root}")
     staged: list[str] = []
-    for source in sorted(source_root.rglob("*"), key=lambda path: path.as_posix().casefold()):
-        relative = source.relative_to(source_root).as_posix()
-        if source.is_symlink():
-            raise BackendBundleError(f"{label} contains an unsupported symlink: {relative}")
-        if not source.is_file():
-            continue
-        is_registry_file = relative.casefold().startswith("models/") and source.suffix.casefold() == ".json"
-        if source.suffix.casefold() in IGNORED_SOURCE_SUFFIXES:
-            if any(part.casefold() in FORBIDDEN_NAME_PARTS - {"models"} for part in relative.split("/")):
+    for current, directory_names, filenames in os.walk(source_root, topdown=True, followlinks=False):
+        current_path = Path(current)
+        kept_directories: list[str] = []
+        for name in sorted(directory_names, key=str.casefold):
+            directory = current_path / name
+            relative = directory.relative_to(source_root).as_posix()
+            if directory.is_symlink():
+                raise BackendBundleError(f"{label} contains an unsupported symlink: {relative}")
+            if name.casefold() in IGNORED_SOURCE_DIR_PARTS:
+                continue
+            kept_directories.append(name)
+        directory_names[:] = kept_directories
+        for filename in sorted(filenames, key=str.casefold):
+            source = current_path / filename
+            relative = source.relative_to(source_root).as_posix()
+            if source.is_symlink():
+                raise BackendBundleError(f"{label} contains an unsupported symlink: {relative}")
+            if not source.is_file():
+                raise BackendBundleError(f"{label} contains an unsupported file type: {relative}")
+            is_registry_file = relative.casefold().startswith("models/") and source.suffix.casefold() == ".json"
+            if source.suffix.casefold() in IGNORED_SOURCE_SUFFIXES:
+                if any(part.casefold() in FORBIDDEN_NAME_PARTS - {"models"} for part in relative.split("/")):
+                    raise BackendBundleError(f"{label} contains forbidden user/dev data: {relative}")
+                continue
+            if _is_forbidden_payload_path(relative) and not is_registry_file:
                 raise BackendBundleError(f"{label} contains forbidden user/dev data: {relative}")
-            continue
-        if _is_forbidden_payload_path(relative) and not is_registry_file:
-            raise BackendBundleError(f"{label} contains forbidden user/dev data: {relative}")
-        if source.suffix.casefold() not in SOURCE_SUFFIXES:
-            raise BackendBundleError(f"{label} contains an unsupported source file type: {relative}")
-        target = f"backend/api/{relative}"
-        _ensure_regular_file(source, f"{label} source")
-        _write_bytes(destination, target, source.read_bytes())
-        staged.append(target)
+            if source.suffix.casefold() not in SOURCE_SUFFIXES:
+                raise BackendBundleError(f"{label} contains an unsupported source file type: {relative}")
+            target = f"backend/api/{relative}"
+            _ensure_regular_file(source, f"{label} source")
+            _write_bytes(destination, target, source.read_bytes())
+            staged.append(target)
     if not staged:
         raise BackendBundleError(f"{label} contains no production source files")
     return tuple(staged)
@@ -1990,8 +2074,8 @@ def verify_bundle(path: str | os.PathLike[str]) -> dict[str, Any]:
             if relative in {"bundle.json", "inventory.json", "provenance.json", "sbom.cyclonedx.json"}:
                 raise BackendBundleError("bundle.files must not contain self-referential metadata")
             size = record["size_bytes"]
-            if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
-                raise BackendBundleError(f"bundle.files[{index}].size_bytes must be positive")
+            if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+                raise BackendBundleError(f"bundle.files[{index}].size_bytes must be non-negative")
             digest = _expect_sha256(record["sha256"], f"bundle.files[{index}].sha256")
             target = root.joinpath(*relative.split("/"))
             _ensure_regular_file(target, "bundle member")

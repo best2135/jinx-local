@@ -1,0 +1,15 @@
+{
+  "schema": "jinx.cpython-archive-metadata",
+  "schema_version": 1,
+  "version": "3.12.8",
+  "filename": "python-3.12.8-embed-amd64.zip",
+  "url": "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip",
+  "sha256": "8d3f33be9eb810f23c102f08475af2854e50484b8e4e06275e937be61ce3d2fb",
+  "size_bytes": 11094114,
+  "python_tag": "cp312",
+  "license": {
+    "spdx_id": "PSF-2.0",
+    "url": "https://docs.python.org/3.12/license.html",
+    "files": ["LICENSE.txt"]
+  }
+}

@@ -13,6 +13,9 @@ from pathlib import Path
 from scripts.backend_bundle import (
     BackendBundleError,
     _dependency_specifier_matches,
+    _is_upstream_wheel_only_path,
+    _marker_selected,
+    _zip_members,
     build_bundle,
     generate_lock,
     generate_resolver_report,
@@ -75,6 +78,7 @@ class BackendBundleTests(unittest.TestCase):
         dist_info = f"{normalized_name}-{version}.dist-info"
         members = {
             f"{normalized_name}/__init__.py": b"VALUE = 1\n",
+            f"{normalized_name}/py.typed": b"",
             f"{dist_info}/METADATA": (
                 f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
                 + "".join(f"Requires-Dist: {requirement}\n" for requirement in requires)
@@ -251,6 +255,10 @@ class BackendBundleTests(unittest.TestCase):
         )
 
     def test_build_is_deterministic_and_matches_managed_runtime_layout(self) -> None:
+        (self.api_root / "tests").mkdir()
+        (self.api_root / "tests" / "test_main.py").write_text("raise AssertionError\n", encoding="utf-8")
+        (self.api_root / ".venv").mkdir()
+        (self.api_root / ".venv" / "local.py").write_text("LOCAL = True\n", encoding="utf-8")
         first = self._build(self.root / "first.zip")
         second = self._build(self.root / "second.zip")
         self.assertEqual(first.output.read_bytes(), second.output.read_bytes())
@@ -270,6 +278,8 @@ class BackendBundleTests(unittest.TestCase):
             self.assertIn("backend/api/models/image.json", names)
             self.assertNotIn("backend/models/README.md", names)
             self.assertNotIn("api/tests/test_main.py", names)
+            self.assertNotIn("backend/api/tests/test_main.py", names)
+            self.assertNotIn("backend/api/.venv/local.py", names)
 
     def test_sidecar_inventory_and_sbom_bind_every_dependency(self) -> None:
         result = self._build(self.root / "bundle.zip")
@@ -347,10 +357,34 @@ class BackendBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(BackendBundleError, "forbidden user/dev data"):
             self._build(self.root / "blocked-again.zip")
 
+    def test_only_certifis_public_ca_bundle_may_use_a_pem_suffix(self) -> None:
+        allowed = self.root / "certifi-1.0.0-py3-none-any.whl"
+        self._write_wheel(allowed, name="certifi")
+        with zipfile.ZipFile(allowed, "a") as archive:
+            archive.writestr("certifi/cacert.pem", b"public CA certificates\n")
+        archive, members = _zip_members(allowed, "certifi wheel")
+        archive.close()
+        self.assertIn("certifi/cacert.pem", {item.filename for item in members})
+
+        forbidden = self.root / "other-1.0.0-py3-none-any.whl"
+        self._write_wheel(forbidden, name="other")
+        with zipfile.ZipFile(forbidden, "a") as archive:
+            archive.writestr("other/cacert.pem", b"not the public certifi bundle\n")
+        with self.assertRaisesRegex(BackendBundleError, "forbidden payload member"):
+            _zip_members(forbidden, "other wheel")
+        self.assertTrue(_is_upstream_wheel_only_path("certifi/tests/test_certify.py"))
+        self.assertFalse(_is_upstream_wheel_only_path("other/tests/test_runtime.py"))
+
     def test_invalid_release_url_requires_development_mode(self) -> None:
         with self.assertRaisesRegex(BackendBundleError, "development-only host"):
             validate_lock(self.lock)
         validate_lock(self.lock, allow_development=True)
+
+    def test_stable_python_package_versions_may_use_two_release_segments(self) -> None:
+        lock = json.loads(json.dumps(self.lock))
+        lock["wheels"][0]["filename"] = "demo_backend-3.19-py3-none-any.whl"
+        lock["wheels"][0]["version"] = "3.19"
+        validate_lock(lock, allow_development=True)
 
     def test_directory_output_is_supported(self) -> None:
         result = self._build(self.root / "directory")
@@ -432,6 +466,29 @@ class BackendBundleTests(unittest.TestCase):
         self._write_wheel(self.wheel, platform="win_amd64", python="cp39", abi="abi3")
         report = self._generate_resolver_report(self.root / "abi3-report.json")
         self.assertEqual(report["wheels"][0]["abi_tags"], ["abi3"])
+
+    def test_marker_parser_honors_parentheses_aliases_and_boolean_precedence(self) -> None:
+        self.assertFalse(
+            _marker_selected(
+                "brotli; (platform_python_implementation == 'CPython') and extra == 'brotli'",
+                owner="httpx",
+                root_extras={},
+            )
+        )
+        self.assertTrue(
+            _marker_selected(
+                "demo; sys_platform == 'win32' or sys_platform == 'linux' and extra == 'missing'",
+                owner="demo",
+                root_extras={},
+            )
+        )
+        self.assertFalse(
+            _marker_selected(
+                "demo; (sys_platform == 'win32' or sys_platform == 'linux') and extra == 'missing'",
+                owner="demo",
+                root_extras={},
+            )
+        )
 
     def test_generate_lock_rejects_missing_transitive_extra_and_development_wheels(self) -> None:
         report = self._resolver_inputs()[1]
