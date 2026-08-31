@@ -8,8 +8,10 @@ ENV CREWAI_DISABLE_TELEMETRY=true
 
 WORKDIR /app
 
-COPY api/requirements.txt /tmp/jinx-production-requirements.txt
-RUN pip install --requirement /tmp/jinx-production-requirements.txt
+# The Docker image is the full self-hosted edition. Desktop packaging binds
+# api/requirements.txt directly through scripts/backend_bundle.py instead.
+COPY api/requirements.txt api/requirements-optional.txt api/requirements-self-hosted.txt /tmp/
+RUN pip install --requirement /tmp/requirements-self-hosted.txt
 
 # Self-contained — no sibling-repo imports, no discord.py dependency.
 COPY api ./api

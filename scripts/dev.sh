@@ -13,7 +13,7 @@ COMFYUI_DIR="${COMFYUI_DIR:-$HOME/Downloads/stable/ComfyUI}"
 COMFYUI_PYTHON="${COMFYUI_PYTHON:-$COMFYUI_DIR/.venv/bin/python}"
 
 if [ ! -x "$UVICORN" ] || [ ! -x "$API_PYTHON" ]; then
-  echo "[api] missing api/.venv — create it with Python 3.12 or 3.13 and install api/requirements.txt plus api/requirements-dev.txt"
+  echo "[api] missing api/.venv — create it with Python 3.12 or 3.13 and install api/requirements-self-hosted.txt plus api/requirements-dev.txt"
   exit 1
 fi
 if ! "$API_PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] in {(3, 12), (3, 13)} else 1)'; then

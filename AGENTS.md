@@ -102,7 +102,8 @@ Development:
 npm install
 cp .env.local.example .env.local
 python3.12 -m venv api/.venv
-api/.venv/bin/pip install -r api/requirements.txt
+api/.venv/bin/pip install -r api/requirements-self-hosted.txt
+api/.venv/bin/pip install -r api/requirements-dev.txt
 ./scripts/dev.sh
 ```
 

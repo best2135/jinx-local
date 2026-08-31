@@ -22,9 +22,19 @@ from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import requests
-from ddgs import DDGS
-from mcp import ClientSession
-from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+
+try:
+    from ddgs import DDGS
+except ImportError:  # Optional self-hosted search integration.
+    DDGS = None  # type: ignore[assignment,misc]
+
+try:
+    from mcp import ClientSession
+    from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+except ImportError:  # Optional self-hosted MCP integration.
+    ClientSession = None  # type: ignore[assignment,misc]
+    create_mcp_http_client = None  # type: ignore[assignment]
+    streamable_http_client = None  # type: ignore[assignment]
 
 _MAX_FETCH_BYTES = 1_500_000
 _MAX_TOOL_TEXT = 12_000
@@ -105,6 +115,8 @@ def _validate_public_web_url(raw_url: str) -> str:
 
 
 async def _web_search(arguments: dict[str, Any]) -> str:
+    if DDGS is None:
+        raise InternetToolError("Web search is unavailable because its optional package is not installed.")
     query = str(arguments.get("query") or "").strip()
     if not query:
         raise InternetToolError("A search query is required.")
@@ -175,6 +187,16 @@ def _mcp_name(server_name: str, tool_name: str) -> str:
     return f"mcp__{safe_server[:28]}__{safe_tool[:40]}"
 
 
+def _require_mcp_dependencies() -> None:
+    if ClientSession is None or create_mcp_http_client is None or streamable_http_client is None:
+        raise InternetToolError("MCP tools are unavailable because their optional package is not installed.")
+
+
+def _require_mcp_transport() -> None:
+    if create_mcp_http_client is None or streamable_http_client is None:
+        raise InternetToolError("MCP tools are unavailable because their optional package is not installed.")
+
+
 def _desktop_runtime_enabled() -> bool:
     return os.getenv(_DESKTOP_RUNTIME_ENV, "").strip().casefold() in {"1", "true", "yes", "on"}
 
@@ -240,6 +262,7 @@ def _mcp_request_headers(server: dict[str, Any]) -> dict[str, str]:
 async def _mcp_connection(server: dict[str, Any]):
     """Open one MCP session with a native-resolved, request-scoped header."""
 
+    _require_mcp_transport()
     url = _validate_web_url(str(server.get("url") or ""))
     headers = _mcp_request_headers(server)
     async with create_mcp_http_client(headers=headers) as http_client:
@@ -248,6 +271,7 @@ async def _mcp_connection(server: dict[str, Any]):
 
 
 async def _list_mcp_server_tools(server: dict[str, Any]) -> list[Tool]:
+    _require_mcp_dependencies()
     name = str(server.get("name") or "MCP server").strip()
     async with _mcp_connection(server) as (read_stream, write_stream, _):
         async with ClientSession(read_stream, write_stream) as session:
@@ -293,25 +317,29 @@ async def available_tools(
     allowed_mcp_urls: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Tool], list[str]]:
     tools: list[Tool] = []
+    warnings: list[str] = []
     if allow_web_search:
-        tools.append(Tool(
-            spec={
-                "type": "function",
-                "function": {
-                    "name": "web_search",
-                    "description": "Search the public web for current information. Returns titles, URLs, and snippets.",
-                    "parameters": {
-                        "type": "object",
-                        "required": ["query"],
-                        "properties": {
-                            "query": {"type": "string", "description": "The search query."},
-                            "max_results": {"type": "integer", "minimum": 1, "maximum": 8},
+        if DDGS is None:
+            warnings.append("Web search is unavailable.")
+        else:
+            tools.append(Tool(
+                spec={
+                    "type": "function",
+                    "function": {
+                        "name": "web_search",
+                        "description": "Search the public web for current information. Returns titles, URLs, and snippets.",
+                        "parameters": {
+                            "type": "object",
+                            "required": ["query"],
+                            "properties": {
+                                "query": {"type": "string", "description": "The search query."},
+                                "max_results": {"type": "integer", "minimum": 1, "maximum": 8},
+                            },
                         },
                     },
                 },
-            },
-            call=_web_search,
-        ))
+                call=_web_search,
+            ))
     if allow_web_fetch:
         tools.append(Tool(
             spec={
@@ -328,7 +356,6 @@ async def available_tools(
             },
             call=_web_fetch,
         ))
-    warnings: list[str] = []
     enabled_servers = [server for server in mcp_servers if server.get("enabled") is True]
     if allowed_mcp_urls is not None:
         from api.character_store import canonicalize_mcp_url

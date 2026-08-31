@@ -1,0 +1,16 @@
+# Optional integrations used by the advanced self-hosted edition. These are
+# intentionally absent from the desktop backend bundle. Keep every entry
+# exact-pinned so this input remains reproducible when enabled.
+ddgs==9.15.0
+mcp==1.28.1
+# Base CrewAI only. Jinx supplies its own Ollama BaseLLM adapter, so the
+# LiteLLM and tools extras are deliberately not installed.
+crewai==1.15.17
+# Optional workflow-engine dependencies. Set JINX_ENABLE_CHAT_WORKFLOWS=1 to
+# use them; LangFlow remains an optional local service configured through
+# LANGFLOW_BASE_URL/LANGFLOW_FLOW_IDS.
+langchain-core==1.6.0
+langgraph==1.2.11
+# Native Windows PTY support for the Code workspace terminal. POSIX hosts use
+# the standard-library pty module instead.
+pywinpty==2.0.15; sys_platform == "win32"

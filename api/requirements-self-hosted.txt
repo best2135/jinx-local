@@ -1,0 +1,4 @@
+# Full self-hosted runtime input. The aggregate is deliberately composed from
+# the minimal desktop core and separately audited optional integrations.
+-r requirements.txt
+-r requirements-optional.txt

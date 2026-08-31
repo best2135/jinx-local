@@ -18,9 +18,26 @@ class PythonRequirementsTests(unittest.TestCase):
         self.assertEqual(inventory["schema"], "jinx.python-dependency-inventory")
         inputs = inventory["inputs"]
         self.assertIsInstance(inputs, list)
-        self.assertEqual([item["scope"] for item in inputs], ["production", "development"])
+        self.assertEqual(
+            [item["scope"] for item in inputs],
+            ["production", "development", "optional", "self-hosted"],
+        )
+        self.assertEqual(
+            [item["name"] for item in inputs[0]["packages"]],
+            ["fastapi", "uvicorn", "python-multipart", "requests", "httpx", "python-dotenv", "pydantic", "pillow"],
+        )
         self.assertTrue(inputs[1]["require_hashes"])
         self.assertEqual([item["name"] for item in inputs[1]["packages"]], ["ruff"])
+        self.assertEqual(
+            [item["name"] for item in inputs[2]["packages"]],
+            ["ddgs", "mcp", "crewai", "langchain-core", "langgraph", "pywinpty"],
+        )
+
+    def test_optional_dependencies_do_not_enter_desktop_core(self) -> None:
+        inventory = inspect_requirements(PRODUCTION, DEVELOPMENT)
+        core = {item["name"] for item in inventory["inputs"][0]["packages"]}
+        optional = {item["name"] for item in inventory["inputs"][2]["packages"]}
+        self.assertFalse(core & optional)
 
     def test_inventory_is_json_serializable_and_scope_is_explicit(self) -> None:
         inventory = inspect_requirements(PRODUCTION, DEVELOPMENT)
@@ -76,6 +93,39 @@ class PythonRequirementsTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(RequirementsError, "Windows-only"):
                 inspect_requirements(production, development)
+
+    def test_self_hosted_aggregate_rejects_optional_leak_into_core(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            production = root / "requirements.txt"
+            optional = root / "requirements-optional.txt"
+            self_hosted = root / "requirements-self-hosted.txt"
+            development = root / "requirements-dev.txt"
+            production.write_text(
+                "\n".join(
+                    [
+                        "fastapi==0.141.1",
+                        "uvicorn==0.52.0",
+                        "python-multipart==0.0.32",
+                        "requests==2.34.2",
+                        "httpx==0.28.1",
+                        "python-dotenv==1.2.2",
+                        "pydantic==2.12.5",
+                        "pillow==12.3.0",
+                        "ddgs==9.15.0",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            optional.write_text("mcp==1.28.1\n", encoding="utf-8")
+            self_hosted.write_text("-r requirements.txt\n-r requirements-optional.txt\n", encoding="utf-8")
+            development.write_text(
+                "--require-hashes\nruff==0.9.10 --hash=sha256:" + "0" * 64 + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RequirementsError, "desktop core package set"):
+                inspect_requirements(production, development, optional, self_hosted)
 
 
 if __name__ == "__main__":

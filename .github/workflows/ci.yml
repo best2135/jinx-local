@@ -34,6 +34,8 @@ jobs:
           cache: pip
           cache-dependency-path: |
             api/requirements.txt
+            api/requirements-optional.txt
+            api/requirements-self-hosted.txt
             api/requirements-dev.txt
 
       - name: Install JavaScript dependencies
@@ -44,7 +46,7 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          python -m pip install --requirement api/requirements.txt
+          python -m pip install --requirement api/requirements-self-hosted.txt
           python -m pip install --requirement api/requirements-dev.txt
 
       - name: Typecheck and lint application source

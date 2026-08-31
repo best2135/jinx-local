@@ -38,6 +38,26 @@ class InternetSettingsTests(unittest.TestCase):
 
 
 class LocalToolLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_search_package_returns_controlled_unavailable_result(self):
+        with patch("api.internet_tools.DDGS", None):
+            result = await internet_tools.execute_tool(
+                {"web_search": internet_tools.Tool({}, internet_tools._web_search)},
+                "web_search",
+                {"query": "Jinx"},
+            )
+        self.assertEqual(json.loads(result)["error"], "The external tool is unavailable.")
+
+    async def test_missing_mcp_package_is_controlled_unavailable(self):
+        with patch.multiple(
+            internet_tools,
+            ClientSession=None,
+            create_mcp_http_client=None,
+            streamable_http_client=None,
+        ):
+            with self.assertRaisesRegex(internet_tools.InternetToolError, "MCP tools are unavailable"):
+                async with internet_tools._mcp_connection({"url": "https://example.test/mcp"}):
+                    pass
+
     async def test_native_mcp_credential_is_injected_as_bearer_header(self):
         server = {
             "name": "Docs",

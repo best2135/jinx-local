@@ -1,6 +1,7 @@
-# Development-only checks. Runtime images install api/requirements.txt only.
+# Development-only checks. Desktop bundles use api/requirements.txt, while
+# self-hosted images/development use api/requirements-self-hosted.txt.
 # Keep this input independently hash-locked; it is installed after the
-# production input in local development and CI.
+# runtime input in local development and CI.
 --require-hashes
 ruff==0.9.10 \
   --hash=sha256:eb4d25532cfd9fe461acc83498361ec2e2252795b4f40b17e80692814329e42d \

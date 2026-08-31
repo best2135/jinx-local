@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Validate Jinx's production/development Python dependency boundary.
+"""Validate Jinx's desktop/self-hosted/development dependency boundaries.
 
 The checker intentionally uses only the Python standard library so it can run
-before either requirements input has been installed.  Production requirements
-must be exact pins and may not contain known development tooling.  The
-development input is a separate, hash-locked file so lint/test tooling cannot
-accidentally become part of a runtime image or backend bundle.
+before either requirements input has been installed. Desktop core and optional
+self-hosted requirements must be exact pins. The development input is a
+separate, hash-locked file so lint/test tooling cannot accidentally become
+part of a runtime image or backend bundle. The self-hosted input is an
+aggregate of the core and optional inputs.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ from pathlib import Path
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PRODUCTION = DEFAULT_ROOT / "api" / "requirements.txt"
+DEFAULT_OPTIONAL = DEFAULT_ROOT / "api" / "requirements-optional.txt"
+DEFAULT_SELF_HOSTED = DEFAULT_ROOT / "api" / "requirements-self-hosted.txt"
 DEFAULT_DEVELOPMENT = DEFAULT_ROOT / "api" / "requirements-dev.txt"
 
 SCHEMA = "jinx.python-dependency-inventory"
@@ -56,6 +59,10 @@ KNOWN_DEV_PACKAGES = frozenset(
         "wheel",
     }
 )
+DESKTOP_CORE_PACKAGES = frozenset(
+    {"fastapi", "uvicorn", "python-multipart", "requests", "httpx", "python-dotenv", "pydantic", "pillow"}
+)
+OPTIONAL_PACKAGES = frozenset({"ddgs", "mcp", "crewai", "langchain-core", "langgraph", "pywinpty"})
 
 
 class RequirementsError(ValueError):
@@ -68,6 +75,7 @@ class Requirement:
 
     name: str
     normalized_name: str
+    extras: str | None
     version: str
     marker: str | None
     hashes: tuple[str, ...]
@@ -80,6 +88,8 @@ class Requirement:
             "scope": scope,
             "hashes": list(self.hashes),
         }
+        if self.extras is not None:
+            result["extras"] = self.extras
         if self.marker is not None:
             result["marker"] = self.marker
         return result
@@ -189,14 +199,14 @@ def _parse_requirement(value: str, path: Path, line: int) -> Requirement:
     version = pin.group("version")
     if VERSION_RE.fullmatch(version) is None or "*" in version:
         raise RequirementsError(f"{path}:{line}: {name} has an invalid exact version")
-    return Requirement(name, _normalise_name(name), version, marker, hashes, line)
+    return Requirement(name, _normalise_name(name), extras, version, marker, hashes, line)
 
 
 def parse_requirements(path: str | Path, *, scope: str) -> ParsedRequirements:
     """Parse one self-contained requirements input and enforce exact pins."""
 
     source = Path(path)
-    if scope not in {"production", "development"}:
+    if scope not in {"production", "optional", "development"}:
         raise ValueError(f"unsupported requirement scope: {scope}")
     require_hashes = False
     requirements: list[Requirement] = []
@@ -228,11 +238,65 @@ def parse_requirements(path: str | Path, *, scope: str) -> ParsedRequirements:
     return ParsedRequirements(source, scope, require_hashes, tuple(requirements))
 
 
+def parse_aggregate_requirements(
+    path: str | Path,
+    *,
+    included_paths: tuple[str | Path, ...],
+) -> ParsedRequirements:
+    """Parse a self-hosted input made exclusively from exact local includes."""
+
+    source = Path(path)
+    expected = tuple(Path(item).resolve() for item in included_paths)
+    includes: list[Path] = []
+    for line, logical in _logical_lines(source):
+        if logical.startswith(("-r ", "--requirement ")):
+            try:
+                tokens = shlex.split(logical, comments=False, posix=True)
+            except ValueError as exc:
+                raise RequirementsError(f"{source}:{line}: malformed requirement include: {exc}") from exc
+            if len(tokens) != 2:
+                raise RequirementsError(f"{source}:{line}: aggregate includes must name one requirements file")
+            target = (source.parent / tokens[1]).resolve()
+            if target not in expected:
+                raise RequirementsError(f"{source}:{line}: unexpected aggregate include {tokens[1]!r}")
+            includes.append(target)
+            continue
+        raise RequirementsError(f"{source}:{line}: self-hosted aggregate may contain only -r includes")
+    if tuple(includes) != expected:
+        raise RequirementsError(f"{source}: must include each required requirements input exactly once")
+
+    requirements: list[Requirement] = []
+    for target, scope in zip(expected, ("production", "optional"), strict=True):
+        requirements.extend(parse_requirements(target, scope=scope).requirements)
+    return ParsedRequirements(source, "self-hosted", False, tuple(requirements))
+
+
+def _sibling_or_default(path: str | Path, default: Path) -> Path | None:
+    source = Path(path)
+    sibling = source.parent / default.name
+    if sibling.exists():
+        return sibling
+    if source.resolve() == DEFAULT_PRODUCTION.resolve():
+        return default
+    return None
+
+
+def _input_dict(parsed: ParsedRequirements) -> dict[str, object]:
+    return {
+        "path": parsed.path.as_posix(),
+        "scope": parsed.scope,
+        "require_hashes": parsed.require_hashes,
+        "packages": [item.as_dict(parsed.scope) for item in parsed.requirements],
+    }
+
+
 def inspect_requirements(
     production_path: str | Path = DEFAULT_PRODUCTION,
     development_path: str | Path = DEFAULT_DEVELOPMENT,
+    optional_path: str | Path | None = None,
+    self_hosted_path: str | Path | None = None,
 ) -> dict[str, object]:
-    """Validate both inputs and return a deterministic scope inventory."""
+    """Validate dependency inputs and return a deterministic scope inventory."""
 
     production = parse_requirements(production_path, scope="production")
     development = parse_requirements(development_path, scope="development")
@@ -251,29 +315,75 @@ def inspect_requirements(
             or "win32" not in item.marker
         ):
             raise RequirementsError("api/requirements.txt: pywinpty must retain its Windows-only environment marker")
+    if any(item.normalized_name == "uvicorn" and item.extras for item in production.requirements):
+        raise RequirementsError("api/requirements.txt: uvicorn must use the plain package without extras")
+    if production_names != DESKTOP_CORE_PACKAGES:
+        missing = sorted(DESKTOP_CORE_PACKAGES - production_names)
+        extra = sorted(production_names - DESKTOP_CORE_PACKAGES)
+        details = []
+        if missing:
+            details.append(f"missing {', '.join(missing)}")
+        if extra:
+            details.append(f"unexpected {', '.join(extra)}")
+        raise RequirementsError(f"desktop core package set is invalid ({'; '.join(details)})")
+
+    optional_source = Path(optional_path) if optional_path is not None else _sibling_or_default(production_path, DEFAULT_OPTIONAL)
+    self_hosted_source = (
+        Path(self_hosted_path)
+        if self_hosted_path is not None
+        else _sibling_or_default(production_path, DEFAULT_SELF_HOSTED)
+    )
+    optional = None
+    self_hosted = None
+    if optional_source is not None:
+        optional = parse_requirements(optional_source, scope="optional")
+        optional_names = {item.normalized_name for item in optional.requirements}
+        if optional_names != OPTIONAL_PACKAGES:
+            missing = sorted(OPTIONAL_PACKAGES - optional_names)
+            extra = sorted(optional_names - OPTIONAL_PACKAGES)
+            details = []
+            if missing:
+                details.append(f"missing {', '.join(missing)}")
+            if extra:
+                details.append(f"unexpected {', '.join(extra)}")
+            raise RequirementsError(f"optional package set is invalid ({'; '.join(details)})")
+        overlap = sorted((production_names | development_names) & optional_names)
+        if overlap:
+            raise RequirementsError(f"optional dependency overlap: {', '.join(overlap)}")
+        for item in optional.requirements:
+            if item.normalized_name == "pywinpty" and (
+                not item.marker
+                or "sys_platform" not in item.marker
+                or "win32" not in item.marker
+            ):
+                raise RequirementsError("requirements-optional.txt: pywinpty must retain its Windows-only environment marker")
+        if self_hosted_source is None:
+            raise RequirementsError("self-hosted aggregate requirements input is missing")
+        self_hosted = parse_aggregate_requirements(
+            self_hosted_source,
+            included_paths=(production.path, optional.path),
+        )
+        expected = production.requirements + optional.requirements
+        actual_keys = [(item.normalized_name, item.version, item.marker, item.extras) for item in self_hosted.requirements]
+        expected_keys = [(item.normalized_name, item.version, item.marker, item.extras) for item in expected]
+        if actual_keys != expected_keys:
+            raise RequirementsError("self-hosted aggregate does not exactly match core plus optional requirements")
+
+    inputs = [_input_dict(production), _input_dict(development)]
+    if optional is not None:
+        inputs.extend((_input_dict(optional), _input_dict(self_hosted)))
     return {
         "schema": SCHEMA,
         "schema_version": SCHEMA_VERSION,
-        "inputs": [
-            {
-                "path": production.path.as_posix(),
-                "scope": production.scope,
-                "require_hashes": production.require_hashes,
-                "packages": [item.as_dict(production.scope) for item in production.requirements],
-            },
-            {
-                "path": development.path.as_posix(),
-                "scope": development.scope,
-                "require_hashes": development.require_hashes,
-                "packages": [item.as_dict(development.scope) for item in development.requirements],
-            },
-        ],
+        "inputs": inputs,
     }
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--production", type=Path, default=DEFAULT_PRODUCTION)
+    parser.add_argument("--optional", type=Path, default=None)
+    parser.add_argument("--self-hosted", type=Path, default=None)
     parser.add_argument("--development", type=Path, default=DEFAULT_DEVELOPMENT)
     parser.add_argument("--json", action="store_true", help="print the deterministic scope inventory as JSON")
     return parser
@@ -282,7 +392,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        inventory = inspect_requirements(args.production, args.development)
+        inventory = inspect_requirements(args.production, args.development, args.optional, args.self_hosted)
     except RequirementsError as exc:
         print(f"python dependency check failed: {exc}", file=sys.stderr)
         return 1
