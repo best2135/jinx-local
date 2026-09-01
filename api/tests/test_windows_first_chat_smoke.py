@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -8,6 +9,9 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "windows_first_chat_smoke.ps1"
 WORKFLOW = ROOT / ".github" / "workflows" / "windows-first-chat-smoke.yml"
 RELEASE_README = ROOT / "desktop-private-beta-release" / "README.md"
+VALIDATION_REQUEST = (
+    ROOT / "desktop-private-beta-release" / "first-chat-validation-request.json"
+)
 
 
 class WindowsFirstChatSmokeContractTests(unittest.TestCase):
@@ -16,6 +20,9 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
         cls.script = SCRIPT.read_text(encoding="utf-8")
         cls.workflow = WORKFLOW.read_text(encoding="utf-8")
         cls.release_readme = RELEASE_README.read_text(encoding="utf-8")
+        cls.validation_request = json.loads(
+            VALIDATION_REQUEST.read_text(encoding="utf-8")
+        )
 
     def test_script_requires_signed_runtime_and_catalog_inputs(self) -> None:
         for parameter in (
@@ -268,6 +275,26 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
             self.release_readme,
         )
         self.assertIn("first-chat-validation-request.json", self.release_readme)
+
+    def test_checked_in_request_targets_verified_candidate(self) -> None:
+        self.assertEqual(
+            self.validation_request,
+            {
+                "schema": "jinx.windows-first-chat-validation-request",
+                "schema_version": 1,
+                "event": "push",
+                "branch": "codex/desktop-client-boundary",
+                "workflow": ".github/workflows/windows-first-chat-smoke.yml",
+                "inputs": {
+                    "candidate_run_id": "33487269835",
+                    "candidate_artifact": "jinx-desktop-private-beta-release-candidate-0.1.0-33487269835",
+                    "app_version": "0.1.0",
+                    "api_version": "0.1.0",
+                    "runtime_version": "2026.08.0",
+                    "catalog_version": "2026.08.0",
+                },
+            },
+        )
 
 
 if __name__ == "__main__":

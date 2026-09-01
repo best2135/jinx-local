@@ -1,0 +1,15 @@
+{
+  "schema": "jinx.windows-first-chat-validation-request",
+  "schema_version": 1,
+  "event": "push",
+  "branch": "codex/desktop-client-boundary",
+  "workflow": ".github/workflows/windows-first-chat-smoke.yml",
+  "inputs": {
+    "candidate_run_id": "33487269835",
+    "candidate_artifact": "jinx-desktop-private-beta-release-candidate-0.1.0-33487269835",
+    "app_version": "0.1.0",
+    "api_version": "0.1.0",
+    "runtime_version": "2026.08.0",
+    "catalog_version": "2026.08.0"
+  }
+}
