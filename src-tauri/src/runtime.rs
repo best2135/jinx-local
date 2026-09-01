@@ -17,7 +17,7 @@ use std::{
 use getrandom::fill as fill_random;
 use reqwest::{blocking::Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 type DesktopAppHandle = AppHandle<tauri::Wry>;
 

@@ -1438,8 +1438,6 @@ fn detect_nvidia_driver_version() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use base64::{engine::general_purpose, Engine as _};
-
     use super::*;
 
     const DEVELOPMENT_ENVELOPE: &[u8] =
