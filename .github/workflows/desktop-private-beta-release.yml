@@ -35,7 +35,7 @@ on:
       backend_run_id:
         description: "Immutable successful backend-bundle workflow run ID"
         required: true
-        default: "33461104162"
+        default: "33466954264"
         type: string
       ollama_run_id:
         description: "Immutable successful Ollama runtime workflow run ID"
@@ -45,7 +45,7 @@ on:
       installer_run_id:
         description: "Immutable successful unsigned-installer baseline run ID"
         required: true
-        default: "33461212659"
+        default: "33466954176"
         type: string
 
 permissions:
@@ -211,7 +211,7 @@ jobs:
       - name: Download exact unsigned installer baseline artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: jinx-desktop-private-beta-unsigned-${{ inputs.installer_run_id }}
+          name: jinx-desktop-unsigned-${{ inputs.installer_run_id }}
           repository: ${{ github.repository }}
           run-id: ${{ inputs.installer_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -309,7 +309,7 @@ jobs:
           [ordered]@{
             schema = "jinx.desktop-private-beta-installer-baseline"
             run_id = "${{ inputs.installer_run_id }}"
-            artifact = "jinx-desktop-private-beta-unsigned-${{ inputs.installer_run_id }}"
+            artifact = "jinx-desktop-unsigned-${{ inputs.installer_run_id }}"
             filename = $installerName
             size_bytes = [int64]$baselineSize
             sha256 = $baselineHash
@@ -318,7 +318,7 @@ jobs:
             schema = "jinx.desktop-private-beta-source-runs"
             backend = [ordered]@{ run_id = "${{ inputs.backend_run_id }}"; artifact = "jinx-backend-bundle-${{ inputs.backend_run_id }}"; filename = $backendName; sha256 = (Get-FileHash -LiteralPath $backendDestination -Algorithm SHA256).Hash.ToLowerInvariant() }
             ollama = [ordered]@{ run_id = "${{ inputs.ollama_run_id }}"; artifact = "jinx-ollama-runtime-${{ inputs.ollama_run_id }}"; filename = $ollamaName; sha256 = $ollamaHash }
-            installer_baseline = [ordered]@{ run_id = "${{ inputs.installer_run_id }}"; artifact = "jinx-desktop-private-beta-unsigned-${{ inputs.installer_run_id }}"; filename = $installerName; sha256 = $baselineHash }
+            installer_baseline = [ordered]@{ run_id = "${{ inputs.installer_run_id }}"; artifact = "jinx-desktop-unsigned-${{ inputs.installer_run_id }}"; filename = $installerName; sha256 = $baselineHash }
           } | ConvertTo-Json -Depth 8 | Out-File -LiteralPath (Join-Path $env:JINX_ASSEMBLY_EVIDENCE "source-runs.json") -Encoding utf8
           "JINX_BACKEND_ASSET_NAME=$backendName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "JINX_BACKEND_ASSET_PATH=$backendDestination" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

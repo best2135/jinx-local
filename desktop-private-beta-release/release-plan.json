@@ -14,8 +14,8 @@
   "verified_milestones": {
     "backend": {
       "workflow": ".github/workflows/backend-bundle.yml",
-      "run_id": "33461104162",
-      "artifact": "jinx-backend-bundle-33461104162"
+      "run_id": "33466954264",
+      "artifact": "jinx-backend-bundle-33466954264"
     },
     "ollama": {
       "workflow": ".github/workflows/ollama-runtime.yml",
@@ -24,9 +24,9 @@
       "runtime_version": "0.12.0"
     },
     "installer_baseline": {
-      "workflow": ".github/workflows/desktop-private-beta.yml",
-      "run_id": "33461212659",
-      "artifact": "jinx-desktop-private-beta-unsigned-33461212659"
+      "workflow": ".github/workflows/desktop-verification.yml",
+      "run_id": "33466954176",
+      "artifact": "jinx-desktop-unsigned-33466954176"
     }
   },
   "dispatch_inputs": {
@@ -52,7 +52,7 @@
     },
     "backend_run_id": {
       "required": true,
-      "default": "33461104162"
+      "default": "33466954264"
     },
     "ollama_run_id": {
       "required": true,
@@ -60,7 +60,7 @@
     },
     "installer_run_id": {
       "required": true,
-      "default": "33461212659"
+      "default": "33466954176"
     }
   },
   "artifact_sources": {
@@ -92,8 +92,8 @@
       ]
     },
     "installer_baseline": {
-      "workflow": ".github/workflows/desktop-private-beta.yml",
-      "artifact_name": "jinx-desktop-private-beta-unsigned-{run_id}",
+      "workflow": ".github/workflows/desktop-verification.yml",
+      "artifact_name": "jinx-desktop-unsigned-{run_id}",
       "asset_name": "Jinx_{app_version}_x64-setup.exe",
       "verification": "scripts/desktop_release.py verify-installer"
     }

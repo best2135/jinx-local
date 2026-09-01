@@ -65,13 +65,17 @@ class DesktopPrivateBetaReleaseWorkflowTests(unittest.TestCase):
             "installer_run_id",
         ):
             self.assertTrue(inputs[name]["required"], name)
-        self.assertEqual(self.plan["verified_milestones"]["backend"]["run_id"], "33461104162")
+        self.assertEqual(self.plan["verified_milestones"]["backend"]["run_id"], "33466954264")
         self.assertEqual(self.plan["verified_milestones"]["ollama"]["run_id"], "33460504398")
-        self.assertEqual(self.plan["verified_milestones"]["installer_baseline"]["run_id"], "33461212659")
+        self.assertEqual(self.plan["verified_milestones"]["installer_baseline"]["run_id"], "33466954176")
+        self.assertIn('default: "33466954264"', self.source)
+        self.assertIn('default: "33460504398"', self.source)
+        self.assertIn('default: "33466954176"', self.source)
         for expression in (
             "name: jinx-backend-bundle-${{ inputs.backend_run_id }}",
             "name: jinx-ollama-runtime-${{ inputs.ollama_run_id }}",
-            "name: jinx-desktop-private-beta-unsigned-${{ inputs.installer_run_id }}",
+            "name: jinx-desktop-unsigned-${{ inputs.installer_run_id }}",
+            'artifact = "jinx-desktop-unsigned-${{ inputs.installer_run_id }}"',
             "run-id: ${{ inputs.backend_run_id }}",
             "run-id: ${{ inputs.ollama_run_id }}",
             "run-id: ${{ inputs.installer_run_id }}",
@@ -79,6 +83,17 @@ class DesktopPrivateBetaReleaseWorkflowTests(unittest.TestCase):
             self.assertIn(expression, self.source)
         self.assertIn("backend-bundle/private-beta/lock.json", self.source)
         self.assertIn("ollama-runtime/private-beta/lock.json", self.source)
+
+        installer = self.plan["verified_milestones"]["installer_baseline"]
+        self.assertEqual(installer["workflow"], ".github/workflows/desktop-verification.yml")
+        self.assertEqual(installer["artifact"], "jinx-desktop-unsigned-33466954176")
+        installer_source = self.plan["artifact_sources"]["installer_baseline"]
+        self.assertEqual(installer_source["workflow"], installer["workflow"])
+        self.assertEqual(installer_source["artifact_name"], "jinx-desktop-unsigned-{run_id}")
+        self.assertEqual(
+            installer["artifact"],
+            installer_source["artifact_name"].replace("{run_id}", installer["run_id"]),
+        )
 
     def test_exact_bytes_sidecars_and_asset_allowlist_are_gated(self) -> None:
         for text in (
