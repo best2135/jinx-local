@@ -89,6 +89,7 @@ class DesktopPrivateBetaReleaseWorkflowTests(unittest.TestCase):
             '$source = "workflow_dispatch inputs"',
             "$env:GITHUB_OUTPUT",
             "$env:GITHUB_ENV",
+            'Set-Item -Path "Env:$name" -Value $environmentValue',
         ):
             self.assertIn(marker, self.source)
         resolver_start = self.source.index("id: resolve_inputs")
