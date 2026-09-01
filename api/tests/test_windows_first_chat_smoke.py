@@ -63,6 +63,10 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
             "sourceRuns.backend",
             "sourceRuns.ollama",
             "verified_milestones",
+            "$expectedOllamaVersion",
+            "runtimePayload.components.ollama.version",
+            "ollamaArtifact.version",
+            "signed runtime Ollama version does not match the verified milestone",
             "Get-FileHash",
             'Get-Command python -CommandType Application',
             "JINX_MODEL_CATALOG_ALLOW_DEVELOPMENT = \"0\"",
@@ -72,6 +76,10 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
         # verifier is deliberately called without its opt-in flag.
         self.assertNotIn('"--development"', self.script)
         self.assertNotIn('"--development"', self.workflow)
+        self.assertNotIn(
+            "$runtimeVersion -cne [string]$releasePlan.verified_milestones.ollama.runtime_version",
+            self.script,
+        )
         for legacy_parameter in (
             "BackendBundlePath",
             "BackendBundleSha256",
@@ -295,7 +303,7 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
                     "candidate_run_id": "33487269835",
                     "candidate_artifact": "jinx-desktop-private-beta-release-candidate-0.1.0-33487269835",
                     "hosted_runner": "windows-2025",
-                    "validation_revision": "3",
+                    "validation_revision": "4",
                     "app_version": "0.1.0",
                     "api_version": "0.1.0",
                     "runtime_version": "2026.08.0",

@@ -658,8 +658,7 @@ try {
     $backendRunId = Assert-RecordRunId $backendSource "sourceRuns.backend"
     $ollamaRunId = Assert-RecordRunId $ollamaSource "sourceRuns.ollama"
     if ($backendRunId -cne [string]$releasePlan.verified_milestones.backend.run_id -or
-        $ollamaRunId -cne [string]$releasePlan.verified_milestones.ollama.run_id -or
-        $runtimeVersion -cne [string]$releasePlan.verified_milestones.ollama.runtime_version) {
+        $ollamaRunId -cne [string]$releasePlan.verified_milestones.ollama.run_id) {
         throw "source-runs workflow IDs do not match the release plan verified milestones"
     }
     if ([string](Get-RequiredRecordValue $backendSource "artifact" "sourceRuns.backend") -cne
@@ -758,6 +757,11 @@ try {
     }
     $backendArtifact = Get-ManifestArtifact $runtimeManifest "backend-bundle" "backend"
     $ollamaArtifact = Get-ManifestArtifact $runtimeManifest "ollama-standalone" "ollama"
+    $expectedOllamaVersion = [string]$releasePlan.verified_milestones.ollama.runtime_version
+    if ([string]$runtimePayload.components.ollama.version -cne $expectedOllamaVersion -or
+        [string]$ollamaArtifact.version -cne $expectedOllamaVersion) {
+        throw "signed runtime Ollama version does not match the verified milestone"
+    }
     if ([string]$backendArtifact.download_name -cne $backendAssetName -or
         [string]$ollamaArtifact.download_name -cne $ollamaAssetName) {
         throw "signed runtime artifacts do not match the release candidate source-runs asset names"
