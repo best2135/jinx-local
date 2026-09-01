@@ -62,15 +62,18 @@ class OllamaRuntimeTests(unittest.TestCase):
     def test_checked_in_lock_binds_official_release_and_license_evidence(self) -> None:
         lock = load_json(LOCK_PATH)
         validate_lock(lock)
-        self.assertEqual(lock["runtime_version"], "0.12.0")
+        self.assertEqual(lock["runtime_version"], "0.33.2")
         self.assertEqual(
             lock["artifact"]["url"],
-            "https://github.com/ollama/ollama/releases/download/v0.12.0/ollama-windows-amd64.zip",
+            "https://github.com/ollama/ollama/releases/download/v0.33.2/ollama-windows-amd64.zip",
         )
-        self.assertEqual(lock["artifact"]["sha256"], "f659905353456bb62c21f67a5a4efe670c381ea073435c5422d5f21da2e31108")
-        self.assertEqual(lock["artifact"]["size_bytes"], 1_914_287_790)
-        self.assertEqual(lock["source"]["revision"], "9f3a37fd36bf1c46cc86a47bc5372535f8ee3547")
+        self.assertEqual(lock["artifact"]["sha256"], "2439cbea65310b1aadf7d8fc41d7faf5d033f920d42e00a476c58bf9bff6950e")
+        self.assertEqual(lock["artifact"]["size_bytes"], 1_460_134_793)
+        self.assertEqual(lock["source"]["revision"], "f96e7aa0513b9973a0ccc71be414c2ecb9d65b1a")
+        self.assertEqual(lock["source"]["checksum_sha256"], "dd6bd75add32357ccc62585bfe04c899dd10d28b23dec8d99330a8bc1272ed25")
+        self.assertEqual(lock["source"]["checksum_size_bytes"], 1_472)
         self.assertEqual(lock["license"]["spdx_id"], "MIT")
+        self.assertEqual(lock["license"]["sha256"], "5934ed2ce0d15154bcdb9c85203210abac0da4314af34081e36df4599f90b226")
         self.assertEqual(lock["license"]["notice_status"], "not-present-in-archive")
 
     def test_lock_rejects_dynamic_or_mismatched_official_urls(self) -> None:
@@ -107,7 +110,7 @@ class OllamaRuntimeTests(unittest.TestCase):
 
     def test_stage_is_atomic_and_keeps_exact_bytes_with_evidence(self) -> None:
         lock, archive, checksum, license_file = self.fixture_inputs()
-        destination = self.root / "staged" / "ollama-0.12.0-windows-x86_64"
+        destination = self.root / "staged" / "ollama-0.33.2-windows-x86_64"
         evidence = stage_runtime(lock, archive, checksum, license_file, destination)
         self.assertEqual(evidence["verification"]["status"], "verified")
         self.assertEqual((destination / "ollama-windows-amd64.zip").read_bytes(), archive.read_bytes())

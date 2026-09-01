@@ -51,7 +51,7 @@ OLLAMA_REPOSITORY = "https://github.com/ollama/ollama"
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SOURCE_REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
-SAFE_MEMBER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+SAFE_MEMBER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+/-]*$")
 MAX_INTEGER = (1 << 63) - 1
 LICENSE_TEXT_MARKERS = (
     b"MIT License",
