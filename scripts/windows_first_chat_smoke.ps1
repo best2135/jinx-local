@@ -309,7 +309,7 @@ function Expand-VerifiedArchive {
         throw "$Description extraction directory already exists"
     }
     Assert-ZipMembersSafe $Archive $Description
-    New-Item -ItemType Directory -LiteralPath $Destination -Force | Out-Null
+    [IO.Directory]::CreateDirectory($Destination) | Out-Null
     try {
         Expand-Archive -LiteralPath $Archive.FullName -DestinationPath $Destination -Force
     } catch {
@@ -545,7 +545,7 @@ function Write-Evidence {
     try {
         $parent = Split-Path -Parent $EvidencePath
         if (-not [string]::IsNullOrWhiteSpace($parent)) {
-            New-Item -ItemType Directory -LiteralPath $parent -Force | Out-Null
+            [IO.Directory]::CreateDirectory($parent) | Out-Null
         }
         $json = $script:Evidence | ConvertTo-Json -Depth 20
         [IO.File]::WriteAllText($EvidencePath, (Protect-Text $json), [Text.Encoding]::UTF8)
@@ -587,7 +587,7 @@ try {
             throw "working root must be new or empty so the smoke remains isolated"
         }
     } else {
-        New-Item -ItemType Directory -LiteralPath $workingPath -Force | Out-Null
+        [IO.Directory]::CreateDirectory($workingPath) | Out-Null
         $existing = Assert-Directory $workingPath "working root"
     }
     $script:SmokeRoot = $existing.FullName
@@ -597,7 +597,7 @@ try {
     $comfyModelsRoot = Join-Path $modelRoot "comfyui"
     $logRoot = Join-Path $script:SmokeRoot "logs"
     foreach ($directory in @($dataRoot, $libraryRoot, $modelRoot, $comfyModelsRoot, $logRoot)) {
-        New-Item -ItemType Directory -LiteralPath $directory -Force | Out-Null
+        [IO.Directory]::CreateDirectory($directory) | Out-Null
         $null = Assert-Directory $directory "smoke-owned directory"
     }
     if ([string]::IsNullOrWhiteSpace($EvidencePath)) {

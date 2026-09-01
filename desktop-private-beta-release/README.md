@@ -82,8 +82,8 @@ to only `desktop-private-beta-release/first-chat-validation-request.json`.
 
 The checked-in push request is strict: it binds the expected event, branch, and
 workflow, and its exact inputs include `candidate_run_id`,
-`candidate_artifact`, `hosted_runner`, `app_version`, `api_version`,
-`runtime_version`, and `catalog_version`. The hosted runner is fixed to
+`candidate_artifact`, `hosted_runner`, `validation_revision`, `app_version`,
+`api_version`, `runtime_version`, and `catalog_version`. The hosted runner is fixed to
 `windows-2025`, whose Windows build satisfies the candidate's Windows 11-era
 minimum. The request does not carry operator key paths. The candidate artifact name must be
 `jinx-desktop-private-beta-release-candidate-<app-version>-<candidate-run-id>`;

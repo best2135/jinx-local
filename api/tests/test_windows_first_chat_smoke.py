@@ -164,6 +164,9 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
         self.assertIn("$startInfo.Environment.Clear()", self.script)
         self.assertIn("$Handle.Process.Kill($true)", self.script)
         self.assertNotIn("Start-Process", self.script)
+        self.assertNotRegex(self.script, r"New-Item[^\r\n]*-LiteralPath")
+        self.assertIn("[IO.Directory]::CreateDirectory($workingPath)", self.script)
+        self.assertIn("[IO.Directory]::CreateDirectory($directory)", self.script)
 
     def test_workflow_selects_runner_and_environment_per_event(self) -> None:
         self.assertRegex(self.workflow, r"(?m)^on:\s*$")
@@ -244,6 +247,7 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
             'candidate_artifact -cne $expectedArtifact',
             'candidate_run_id -notmatch "^[1-9][0-9]*$"',
             'hosted_runner -cne "windows-2025"',
+            'validation_revision -notmatch "^[1-9][0-9]*$"',
             'candidate_artifact }}',
             'run-id: ${{ steps.resolve_inputs.outputs.candidate_run_id }}',
             'github-token: ${{ github.token }}',
@@ -291,6 +295,7 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
                     "candidate_run_id": "33487269835",
                     "candidate_artifact": "jinx-desktop-private-beta-release-candidate-0.1.0-33487269835",
                     "hosted_runner": "windows-2025",
+                    "validation_revision": "3",
                     "app_version": "0.1.0",
                     "api_version": "0.1.0",
                     "runtime_version": "2026.08.0",

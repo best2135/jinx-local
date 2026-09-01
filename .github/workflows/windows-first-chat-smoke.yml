@@ -116,7 +116,7 @@ jobs:
           )
           $pushInputKeys = @(
             "api_version", "app_version", "catalog_version", "candidate_artifact",
-            "candidate_run_id", "hosted_runner", "runtime_version"
+            "candidate_run_id", "hosted_runner", "runtime_version", "validation_revision"
           )
           if ($event -eq "push") {
             if ($env:GITHUB_REF -cne "refs/heads/codex/desktop-client-boundary") {
@@ -166,6 +166,9 @@ jobs:
             }
             if ($values.hosted_runner -cne "windows-2025") {
               throw "hosted_runner must select the supported Windows 11-era hosted image"
+            }
+            if ($values.validation_revision -notmatch "^[1-9][0-9]*$") {
+              throw "validation_revision must be a positive decimal request revision"
             }
             if ([string]::IsNullOrWhiteSpace($env:PUSH_RUNTIME_MANIFEST_PUBLIC_KEY) -or
                 [string]::IsNullOrWhiteSpace($env:PUSH_MODEL_CATALOG_PUBLIC_KEY)) {
