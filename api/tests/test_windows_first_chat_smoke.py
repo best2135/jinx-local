@@ -158,7 +158,7 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
         self.assertIn("$Handle.Process.Kill($true)", self.script)
         self.assertNotIn("Start-Process", self.script)
 
-    def test_workflow_is_manual_release_gated_and_self_hosted(self) -> None:
+    def test_workflow_selects_runner_and_environment_per_event(self) -> None:
         self.assertRegex(self.workflow, r"(?m)^on:\s*$")
         self.assertRegex(self.workflow, r"(?m)^  push:\s*$")
         self.assertRegex(self.workflow, r"(?m)^    branches:\s*$")
@@ -173,15 +173,25 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
             ["desktop-private-beta-release/first-chat-validation-request.json"],
         )
         self.assertRegex(self.workflow, r"(?m)^  workflow_dispatch:\s*$")
-        self.assertIn("runs-on: [self-hosted, windows, x64, nvidia]", self.workflow)
-        self.assertIn("environment: desktop-private-beta", self.workflow)
+        self.assertIn(
+            "runs-on: ${{ github.event_name == 'push' && 'windows-2022' || fromJSON('[\"self-hosted\", \"windows\", \"x64\", \"nvidia\"]') }}",
+            self.workflow,
+        )
+        self.assertIn(
+            "name: ${{ github.event_name == 'push' && 'desktop-private-beta-release' || 'desktop-private-beta' }}",
+            self.workflow,
+        )
+        self.assertIn("self-hosted", self.workflow)
+        self.assertIn("windows-2022", self.workflow)
+        self.assertIn("desktop-private-beta-release", self.workflow)
+        self.assertIn("desktop-private-beta", self.workflow)
         self.assertIn("shell: pwsh", self.workflow)
         self.assertIn("timeout-minutes: 120", self.workflow)
         self.assertIn("if: always()", self.workflow)
         self.assertNotRegex(self.workflow, r"(?m)^\s+(pull_request|schedule):")
-        self.assertNotIn("windows-2022", self.workflow)
         self.assertNotIn("ubuntu-latest", self.workflow)
-        self.assertNotIn("${{ secrets.", self.workflow)
+        self.assertIn("secrets.JINX_RUNTIME_MANIFEST_PUBLIC_KEY", self.workflow)
+        self.assertIn("secrets.JINX_MODEL_CATALOG_PUBLIC_KEY", self.workflow)
         self.assertIn("actions: read", self.workflow)
         self.assertNotRegex(self.workflow, r"New-Item[^\r\n]*-LiteralPath")
         self.assertEqual(len(re.findall(r"required:\s+true", self.workflow)), 3)
@@ -209,6 +219,8 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
             self.assertNotIn(legacy_parameter, self.workflow)
         self.assertIn('-StarterModelKey "qwen3.5:9b"', self.workflow)
         self.assertIn("actions/upload-artifact@", self.workflow)
+        self.assertIn("path: ${{ runner.temp }}/jinx-first-chat-*/work/**", self.workflow)
+        self.assertIn("Remove push-only candidate and trust material", self.workflow)
 
     def test_push_request_strictly_binds_candidate_and_versions(self) -> None:
         for marker in (
@@ -226,6 +238,13 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
             'candidate_artifact }}',
             'run-id: ${{ steps.resolve_inputs.outputs.candidate_run_id }}',
             'github-token: ${{ github.token }}',
+            '$pushInputKeys = @(',
+            'PUSH_RUNTIME_MANIFEST_PUBLIC_KEY',
+            'PUSH_MODEL_CATALOG_PUBLIC_KEY',
+            '$trustRoot = Join-Path $candidateRoot "trust"',
+            '[IO.File]::WriteAllText($runtimePublicKeyPath, $env:PUSH_RUNTIME_MANIFEST_PUBLIC_KEY)',
+            '[IO.File]::WriteAllText($catalogPublicKeyPath, $env:PUSH_MODEL_CATALOG_PUBLIC_KEY)',
+            'missing the production public-key secrets',
             "Verify branch candidate versions before first-chat smoke",
             "candidate signed metadata does not match the checked-in validation request versions",
             "-ClientVersion $env:FIRST_CHAT_APP_VERSION",
@@ -236,12 +255,16 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
             "$env:GITHUB_ENV",
         ):
             self.assertIn(marker, self.workflow)
+        self.assertNotIn(
+            '"runtime_manifest_public_key_path", "catalog_public_key_path"',
+            self.workflow[self.workflow.index('if ($event -eq "push")'):self.workflow.index('} elseif ($event -eq "workflow_dispatch")')],
+        )
         resolver_start = self.workflow.index("id: resolve_inputs")
         for match in re.finditer(r"\$\{\{\s*inputs\.[A-Za-z0-9_]+\s*\}\}", self.workflow):
             self.assertGreater(match.start(), resolver_start)
             self.assertLess(match.start(), self.workflow.index("\n        run:", resolver_start))
         self.assertIn(
-            "The checked-in request is strict:",
+            "The checked-in push request is strict:",
             self.release_readme,
         )
         self.assertIn("first-chat-validation-request.json", self.release_readme)

@@ -35,11 +35,13 @@ concurrency:
 
 jobs:
   first-chat:
-    name: Real Ollama first chat with restart/resume (self-hosted NVIDIA)
-    # The environment is protected so production signed outputs and the
-    # runner's staged paths are supplied by an operator/release gate.
-    environment: desktop-private-beta
-    runs-on: [self-hosted, windows, x64, nvidia]
+    name: Real Ollama first chat with restart/resume
+    # Branch validation runs on a disposable hosted Windows worker so it can
+    # fetch the exact candidate artifact. Manual dispatch remains the
+    # operator-gated, production-shaped self-hosted NVIDIA path.
+    environment:
+      name: ${{ github.event_name == 'push' && 'desktop-private-beta-release' || 'desktop-private-beta' }}
+    runs-on: ${{ github.event_name == 'push' && 'windows-2022' || fromJSON('["self-hosted", "windows", "x64", "nvidia"]') }}
     timeout-minutes: 120
     env:
       PYTHONUTF8: "1"
@@ -63,6 +65,8 @@ jobs:
           DISPATCH_RELEASE_CANDIDATE_ROOT: ${{ inputs.release_candidate_root }}
           DISPATCH_RUNTIME_MANIFEST_PUBLIC_KEY_PATH: ${{ inputs.runtime_manifest_public_key_path }}
           DISPATCH_CATALOG_PUBLIC_KEY_PATH: ${{ inputs.catalog_public_key_path }}
+          PUSH_RUNTIME_MANIFEST_PUBLIC_KEY: ${{ secrets.JINX_RUNTIME_MANIFEST_PUBLIC_KEY }}
+          PUSH_MODEL_CATALOG_PUBLIC_KEY: ${{ secrets.JINX_MODEL_CATALOG_PUBLIC_KEY }}
         run: |
           $ErrorActionPreference = "Stop"
           $event = $env:GITHUB_EVENT_NAME
@@ -105,10 +109,14 @@ jobs:
             $Value
           }
 
-          $expectedInputKeys = @(
+          $dispatchInputKeys = @(
             "api_version", "app_version", "catalog_version", "candidate_artifact",
             "candidate_run_id", "catalog_public_key_path", "runtime_manifest_public_key_path",
             "runtime_version"
+          )
+          $pushInputKeys = @(
+            "api_version", "app_version", "catalog_version", "candidate_artifact",
+            "candidate_run_id", "runtime_version"
           )
           if ($event -eq "push") {
             if ($env:GITHUB_REF -cne "refs/heads/codex/desktop-client-boundary") {
@@ -138,9 +146,9 @@ jobs:
               throw "push event does not match the checked-in first-chat validation request"
             }
             $requestInputs = Assert-RequestObject $request.inputs "push validation request inputs"
-            Assert-ExactKeys $requestInputs $expectedInputKeys "push validation request inputs"
+            Assert-ExactKeys $requestInputs $pushInputKeys "push validation request inputs"
             $values = [ordered]@{}
-            foreach ($name in $expectedInputKeys) {
+            foreach ($name in $pushInputKeys) {
               $values[$name] = Get-RequestText $requestInputs $name "push validation request inputs"
             }
             if ($values.candidate_run_id -notmatch "^[1-9][0-9]*$") {
@@ -156,15 +164,22 @@ jobs:
             if ($values.candidate_artifact -cne $expectedArtifact) {
               throw "candidate_artifact must bind the selected app_version and candidate_run_id"
             }
-            foreach ($name in @("runtime_manifest_public_key_path", "catalog_public_key_path")) {
-              if (-not [IO.Path]::IsPathRooted($values[$name])) {
-                throw "$name must be an absolute path on the protected self-hosted runner"
-              }
+            if ([string]::IsNullOrWhiteSpace($env:PUSH_RUNTIME_MANIFEST_PUBLIC_KEY) -or
+                [string]::IsNullOrWhiteSpace($env:PUSH_MODEL_CATALOG_PUBLIC_KEY)) {
+              throw "push validation environment is missing the production public-key secrets"
             }
             $candidateRoot = Join-Path $env:RUNNER_TEMP ("jinx-first-chat-candidate-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT)
             if (Test-Path -LiteralPath $candidateRoot) {
               throw "candidate root already exists; refusing to reuse a prior download: $candidateRoot"
             }
+            $trustRoot = Join-Path $candidateRoot "trust"
+            New-Item -ItemType Directory -Path $trustRoot -Force | Out-Null
+            $runtimePublicKeyPath = Join-Path $trustRoot "runtime-manifest-public-key.pub"
+            $catalogPublicKeyPath = Join-Path $trustRoot "model-catalog-public-key.pub"
+            [IO.File]::WriteAllText($runtimePublicKeyPath, $env:PUSH_RUNTIME_MANIFEST_PUBLIC_KEY)
+            [IO.File]::WriteAllText($catalogPublicKeyPath, $env:PUSH_MODEL_CATALOG_PUBLIC_KEY)
+            $values["runtime_manifest_public_key_path"] = [IO.Path]::GetFullPath($runtimePublicKeyPath)
+            $values["catalog_public_key_path"] = [IO.Path]::GetFullPath($catalogPublicKeyPath)
             $source = "checked-in validation request"
           } elseif ($event -eq "workflow_dispatch") {
             $values = [ordered]@{
@@ -176,6 +191,10 @@ jobs:
               catalog_version = ""
               runtime_manifest_public_key_path = Get-DispatchText $env:DISPATCH_RUNTIME_MANIFEST_PUBLIC_KEY_PATH "runtime_manifest_public_key_path"
               catalog_public_key_path = Get-DispatchText $env:DISPATCH_CATALOG_PUBLIC_KEY_PATH "catalog_public_key_path"
+            }
+            $actualDispatchKeys = @($values.Keys | Sort-Object)
+            if (($actualDispatchKeys -join ",") -cne (($dispatchInputKeys | Sort-Object) -join ",")) {
+              throw "workflow_dispatch input contract is unsupported"
             }
             $candidateRoot = Get-DispatchText $env:DISPATCH_RELEASE_CANDIDATE_ROOT "release_candidate_root"
             $source = "workflow_dispatch inputs"
@@ -278,4 +297,20 @@ jobs:
           name: jinx-windows-first-chat-${{ github.run_id }}
           if-no-files-found: warn
           retention-days: 14
-          path: ${{ runner.temp }}/jinx-first-chat-*/**
+          # Push-only production public keys live below the candidate root;
+          # upload only the smoke work tree so they can never enter evidence.
+          path: ${{ runner.temp }}/jinx-first-chat-*/work/**
+
+      - name: Remove push-only candidate and trust material
+        if: always() && github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $candidateRoot = Join-Path $env:RUNNER_TEMP ("jinx-first-chat-candidate-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT)
+          if (Test-Path -LiteralPath $candidateRoot -PathType Container) {
+            try {
+              Remove-Item -LiteralPath $candidateRoot -Recurse -Force -ErrorAction Stop
+            } catch {
+              throw "push validation temporary candidate and trust material could not be removed"
+            }
+          }

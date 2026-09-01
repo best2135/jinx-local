@@ -69,18 +69,21 @@ release, pushes a tag, publishes assets, or changes repository state.
 
 The Windows first-chat smoke remains protected and operator-gated when started
 through `workflow_dispatch`; its existing inputs are the staged candidate root
-and the two trusted public-key paths. Before the workflow is available from the
-default branch, a push to `codex/desktop-client-boundary` can run the same
-expensive self-hosted NVIDIA check after a candidate exists. That push trigger
-is path-filtered to only
-`desktop-private-beta-release/first-chat-validation-request.json`, which is
-deliberately absent until a candidate run has uploaded its artifact.
+and the two trusted public-key paths, and it retains the self-hosted
+`[self-hosted, windows, x64, nvidia]` runner with the `desktop-private-beta`
+environment. Before the workflow is available from the default branch, a push
+to `codex/desktop-client-boundary` can run the same full smoke on
+`windows-2022` under the protected `desktop-private-beta-release` environment
+after a candidate exists. The push resolver reads the production runtime and
+catalog public-key secrets from that environment, writes temporary PEM files
+under the exact per-run candidate root without logging their contents, and
+removes that root after evidence upload. The push trigger remains path-filtered
+to only `desktop-private-beta-release/first-chat-validation-request.json`.
 
-The checked-in request is strict: it binds the expected event, branch, and
+The checked-in push request is strict: it binds the expected event, branch, and
 workflow, and its exact inputs include `candidate_run_id`,
-`candidate_artifact`, `app_version`, `api_version`, `runtime_version`,
-`catalog_version`, and absolute protected-runner paths for both public keys.
-The candidate artifact name must be
+`candidate_artifact`, `app_version`, `api_version`, `runtime_version`, and
+`catalog_version`. It does not carry operator key paths. The candidate artifact name must be
 `jinx-desktop-private-beta-release-candidate-<app-version>-<candidate-run-id>`;
 the workflow downloads that exact name from that exact run with read-only
 artifact permission, checks all requested versions in the signed metadata, and
