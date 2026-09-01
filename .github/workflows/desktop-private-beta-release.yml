@@ -198,7 +198,7 @@ jobs:
           if (Test-Path -LiteralPath $assembly) {
             throw "assembly root already exists; refusing to reuse a prior candidate tree: $assembly"
           }
-          New-Item -ItemType Directory -Force -LiteralPath $assembly | Out-Null
+          New-Item -ItemType Directory -Force -Path $assembly | Out-Null
           $semver = '^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$'
           foreach ($pair in @(
             @($env:JINX_DESKTOP_VERSION, "app_version"),
@@ -434,7 +434,7 @@ jobs:
           $auditCatalogEvidence = Join-Path $env:JINX_ASSEMBLY_EVIDENCE "catalog-audited.json"
           $starterModel = "qwen3.5:9b"
           foreach ($directory in @($auditRoot, $runtimeRoot, $modelRoot, $temporaryRoot, $logRoot)) {
-            New-Item -ItemType Directory -Force -LiteralPath $directory | Out-Null
+            New-Item -ItemType Directory -Force -Path $directory | Out-Null
           }
           if (@(Get-ChildItem -LiteralPath $modelRoot -Force -ErrorAction Stop).Count -ne 0) {
             throw "isolated Ollama model store must start empty"

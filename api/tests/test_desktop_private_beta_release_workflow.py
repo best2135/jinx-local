@@ -106,6 +106,7 @@ class DesktopPrivateBetaReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("$env:RUNNER_TEMP", self.source)
         self.assertIn("$env:GITHUB_RUN_ID", self.source)
         self.assertIn('"JINX_ASSEMBLY_ROOT=$assembly" | Out-File -FilePath $env:GITHUB_ENV', self.source)
+        self.assertNotRegex(self.source, r"New-Item[^\r\n]*-LiteralPath")
 
     def test_dispatch_inputs_and_verified_source_runs_are_explicit(self) -> None:
         inputs = self.plan["dispatch_inputs"]
