@@ -74,7 +74,7 @@ class DesktopPrivateBetaReleaseWorkflowTests(unittest.TestCase):
                     "runtime_version": "2026.08.0",
                     "catalog_version": "2026.08.0",
                     "backend_run_id": "33466954264",
-                    "ollama_run_id": "33460504398",
+                    "ollama_run_id": "33486918418",
                     "installer_run_id": "33466954176",
                 },
             },
@@ -123,10 +123,15 @@ class DesktopPrivateBetaReleaseWorkflowTests(unittest.TestCase):
         ):
             self.assertTrue(inputs[name]["required"], name)
         self.assertEqual(self.plan["verified_milestones"]["backend"]["run_id"], "33466954264")
-        self.assertEqual(self.plan["verified_milestones"]["ollama"]["run_id"], "33460504398")
+        self.assertEqual(self.plan["verified_milestones"]["ollama"]["run_id"], "33486918418")
+        self.assertEqual(
+            self.plan["verified_milestones"]["ollama"]["artifact"],
+            "jinx-ollama-runtime-33486918418",
+        )
+        self.assertEqual(self.plan["verified_milestones"]["ollama"]["runtime_version"], "0.33.2")
         self.assertEqual(self.plan["verified_milestones"]["installer_baseline"]["run_id"], "33466954176")
         self.assertIn('default: "33466954264"', self.source)
-        self.assertIn('default: "33460504398"', self.source)
+        self.assertIn('default: "33486918418"', self.source)
         self.assertIn('default: "33466954176"', self.source)
         for expression in (
             "name: jinx-backend-bundle-${{ steps.resolve_inputs.outputs.backend_run_id }}",

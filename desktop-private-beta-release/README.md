@@ -25,7 +25,7 @@ The default dispatch inputs are bound to these successful, immutable runs:
 | Source | Run | Artifact |
 | --- | ---: | --- |
 | Windows backend bundle | `33466954264` | `jinx-backend-bundle-33466954264` |
-| Ollama `0.12.0` runtime | `33460504398` | `jinx-ollama-runtime-33460504398` |
+| Ollama `0.33.2` runtime | `33486918418` | `jinx-ollama-runtime-33486918418` |
 | Unsigned Tauri installer baseline | `33466954176` | `jinx-desktop-unsigned-33466954176` |
 
 The run IDs are workflow inputs so a later verified source can be selected;

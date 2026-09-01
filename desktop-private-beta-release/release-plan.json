@@ -19,9 +19,9 @@
     },
     "ollama": {
       "workflow": ".github/workflows/ollama-runtime.yml",
-      "run_id": "33460504398",
-      "artifact": "jinx-ollama-runtime-33460504398",
-      "runtime_version": "0.12.0"
+      "run_id": "33486918418",
+      "artifact": "jinx-ollama-runtime-33486918418",
+      "runtime_version": "0.33.2"
     },
     "installer_baseline": {
       "workflow": ".github/workflows/desktop-verification.yml",
@@ -56,7 +56,7 @@
     },
     "ollama_run_id": {
       "required": true,
-      "default": "33460504398"
+      "default": "33486918418"
     },
     "installer_run_id": {
       "required": true,

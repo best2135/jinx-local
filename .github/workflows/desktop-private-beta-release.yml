@@ -47,7 +47,7 @@ on:
       ollama_run_id:
         description: "Immutable successful Ollama runtime workflow run ID"
         required: true
-        default: "33460504398"
+        default: "33486918418"
         type: string
       installer_run_id:
         description: "Immutable successful unsigned-installer baseline run ID"
