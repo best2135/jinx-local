@@ -596,7 +596,8 @@ try {
     $modelRoot = Join-Path $script:SmokeRoot "models"
     $comfyModelsRoot = Join-Path $modelRoot "comfyui"
     $logRoot = Join-Path $script:SmokeRoot "logs"
-    foreach ($directory in @($dataRoot, $libraryRoot, $modelRoot, $comfyModelsRoot, $logRoot)) {
+    $temporaryRoot = Join-Path $script:SmokeRoot "temp"
+    foreach ($directory in @($dataRoot, $libraryRoot, $modelRoot, $comfyModelsRoot, $logRoot, $temporaryRoot)) {
         [IO.Directory]::CreateDirectory($directory) | Out-Null
         $null = Assert-Directory $directory "smoke-owned directory"
     }
@@ -853,7 +854,13 @@ try {
     $ollamaEnvironment = @{
         OLLAMA_HOST = "127.0.0.1:$ollamaPort"
         OLLAMA_MODELS = $modelRoot
-        PATH = (($ollamaRoot.FullName), ($ollamaExecutable.Directory.FullName)) -join ";"
+        HOME = $script:SmokeRoot
+        USERPROFILE = $script:SmokeRoot
+        TEMP = $temporaryRoot
+        TMP = $temporaryRoot
+        PATH = (($ollamaRoot.FullName), ($env:SystemRoot + "\System32")) -join ";"
+        SystemRoot = $env:SystemRoot
+        windir = $env:windir
     }
     $ollamaHandle = Start-IsolatedProcess $ollamaExecutable @("serve") $ollamaRoot $ollamaEnvironment `
         (Join-Path $logRoot "ollama-1.stdout.log") (Join-Path $logRoot "ollama-1.stderr.log") "managed Ollama"
@@ -885,12 +892,19 @@ try {
         JINX_MODEL_CATALOG_ALLOW_DEVELOPMENT = "0"
         PYTHONUNBUFFERED = "1"
         PYTHONNOUSERSITE = "1"
+        HOME = $script:SmokeRoot
+        USERPROFILE = $script:SmokeRoot
+        TEMP = $temporaryRoot
+        TMP = $temporaryRoot
+        SystemRoot = $env:SystemRoot
+        windir = $env:windir
         PATH = @(
             $backendRoot.FullName,
             $backendPython.Directory.FullName,
             (Join-Path $backendRoot.FullName "python"),
             (Join-Path $backendRoot.FullName "python\DLLs"),
-            $backendWorkingDirectory.FullName
+            $backendWorkingDirectory.FullName,
+            ($env:SystemRoot + "\System32")
         ) -join ";"
     }
     $apiArguments = @(

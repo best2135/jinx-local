@@ -305,7 +305,9 @@ jobs:
           retention-days: 14
           # Push-only production public keys live below the candidate root;
           # upload only the smoke work tree so they can never enter evidence.
-          path: ${{ runner.temp }}/jinx-first-chat-*/work/**
+          path: |
+            ${{ runner.temp }}/jinx-first-chat-*/work/first-chat-evidence.json
+            ${{ runner.temp }}/jinx-first-chat-*/work/logs/*.log
 
       - name: Remove push-only candidate and trust material
         if: always() && github.event_name == 'push'

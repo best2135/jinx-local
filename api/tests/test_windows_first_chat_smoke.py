@@ -155,6 +155,9 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
             "OLLAMA_MODELS",
             "JINX_DATA_DIR",
             "JINX_LIBRARY_PATH",
+            "USERPROFILE",
+            "SystemRoot",
+            "$temporaryRoot",
             "Assert-EvidencePath",
             "inside the isolated working root",
             "Stop-IsolatedProcess",
@@ -240,7 +243,15 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
             self.assertNotIn(legacy_parameter, self.workflow)
         self.assertIn('-StarterModelKey "qwen3.5:9b"', self.workflow)
         self.assertIn("actions/upload-artifact@", self.workflow)
-        self.assertIn("path: ${{ runner.temp }}/jinx-first-chat-*/work/**", self.workflow)
+        self.assertIn(
+            "${{ runner.temp }}/jinx-first-chat-*/work/first-chat-evidence.json",
+            self.workflow,
+        )
+        self.assertIn(
+            "${{ runner.temp }}/jinx-first-chat-*/work/logs/*.log",
+            self.workflow,
+        )
+        self.assertNotIn("${{ runner.temp }}/jinx-first-chat-*/work/**", self.workflow)
         self.assertIn("Remove push-only candidate and trust material", self.workflow)
 
     def test_push_request_strictly_binds_candidate_and_versions(self) -> None:
@@ -305,7 +316,7 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
                     "candidate_run_id": "33487269835",
                     "candidate_artifact": "jinx-desktop-private-beta-release-candidate-0.1.0-33487269835",
                     "hosted_runner": "windows-2025",
-                    "validation_revision": "5",
+                    "validation_revision": "6",
                     "app_version": "0.1.0",
                     "api_version": "0.1.0",
                     "runtime_version": "2026.08.0",
