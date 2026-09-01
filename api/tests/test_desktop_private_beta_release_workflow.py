@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "desktop-private-beta-release.yml"
 PLAN = ROOT / "desktop-private-beta-release" / "release-plan.json"
 CATALOG = ROOT / "desktop-private-beta-release" / "catalog.json"
+VALIDATION_REQUEST = ROOT / "desktop-private-beta-release" / "validation-request.json"
 FIRST_CHAT_WORKFLOW = ROOT / ".github" / "workflows" / "windows-first-chat-smoke.yml"
 FIRST_CHAT_SCRIPT = ROOT / "scripts" / "windows_first_chat_smoke.ps1"
 
@@ -21,13 +22,29 @@ class DesktopPrivateBetaReleaseWorkflowTests(unittest.TestCase):
         cls.source = WORKFLOW.read_text(encoding="utf-8")
         cls.plan = json.loads(PLAN.read_text(encoding="utf-8"))
         cls.catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
+        cls.validation_request = json.loads(VALIDATION_REQUEST.read_text(encoding="utf-8"))
         cls.first_chat_workflow = FIRST_CHAT_WORKFLOW.read_text(encoding="utf-8")
         cls.first_chat_script = FIRST_CHAT_SCRIPT.read_text(encoding="utf-8")
 
     def test_manual_windows_environment_and_nonpublishing_boundary(self) -> None:
         self.assertRegex(self.source, r"(?m)^on:\s*$")
+        self.assertRegex(self.source, r"(?m)^  push:\s*$")
+        self.assertRegex(self.source, r"(?m)^    branches:\s*$")
+        self.assertIn("- codex/desktop-client-boundary", self.source)
+        self.assertRegex(self.source, r"(?m)^    paths:\s*$")
+        push_start = self.source.index("\n  push:\n")
+        dispatch_start = self.source.index("\n  workflow_dispatch:\n", push_start)
+        push_trigger = self.source[push_start:dispatch_start]
+        paths_start = push_trigger.index("\n    paths:\n")
+        self.assertEqual(
+            re.findall(r"(?m)^      - (.+)$", push_trigger[paths_start:]),
+            [
+                ".github/workflows/desktop-private-beta-release.yml",
+                "desktop-private-beta-release/validation-request.json",
+            ],
+        )
         self.assertRegex(self.source, r"(?m)^  workflow_dispatch:\s*$")
-        self.assertNotRegex(self.source, r"(?m)^  (pull_request|push|schedule):")
+        self.assertNotRegex(self.source, r"(?m)^  (pull_request|schedule):")
         self.assertIn("runs-on: windows-2022", self.source)
         self.assertIn("name: desktop-private-beta-release", self.source)
         self.assertIn("contents: read", self.source)
@@ -40,6 +57,44 @@ class DesktopPrivateBetaReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("create-release", self.source)
         self.assertNotIn("gh release", self.source)
         self.assertNotRegex(self.source, r"(?m)^\s*git\s+(push|tag)\b")
+
+    def test_branch_validation_request_is_concrete_and_event_bound(self) -> None:
+        self.assertEqual(
+            self.validation_request,
+            {
+                "schema": "jinx.desktop-private-beta-release-validation-request",
+                "schema_version": 1,
+                "event": "push",
+                "branch": "codex/desktop-client-boundary",
+                "workflow": ".github/workflows/desktop-private-beta-release.yml",
+                "inputs": {
+                    "release_tag": "desktop-beta-v0.1.0",
+                    "app_version": "0.1.0",
+                    "api_version": "0.1.0",
+                    "runtime_version": "2026.08.0",
+                    "catalog_version": "2026.08.0",
+                    "backend_run_id": "33466954264",
+                    "ollama_run_id": "33460504398",
+                    "installer_run_id": "33466954176",
+                },
+            },
+        )
+        for marker in (
+            "id: resolve_inputs",
+            '$event -eq "push"',
+            'validation-request.json',
+            '$env:GITHUB_REF -cne "refs/heads/codex/desktop-client-boundary"',
+            'push event does not match the checked-in validation request',
+            '$source = "checked-in validation request"',
+            '$source = "workflow_dispatch inputs"',
+            "$env:GITHUB_OUTPUT",
+            "$env:GITHUB_ENV",
+        ):
+            self.assertIn(marker, self.source)
+        resolver_start = self.source.index("id: resolve_inputs")
+        for match in re.finditer(r"\$\{\{\s*inputs\.[A-Za-z0-9_]+\s*\}\}", self.source):
+            self.assertGreater(match.start(), resolver_start)
+            self.assertLess(match.start(), self.source.index("\n        run:", resolver_start))
 
     def test_assembly_root_uses_step_environment_not_runner_job_context(self) -> None:
         jobs_start = self.source.index("jobs:")
@@ -72,13 +127,13 @@ class DesktopPrivateBetaReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('default: "33460504398"', self.source)
         self.assertIn('default: "33466954176"', self.source)
         for expression in (
-            "name: jinx-backend-bundle-${{ inputs.backend_run_id }}",
-            "name: jinx-ollama-runtime-${{ inputs.ollama_run_id }}",
-            "name: jinx-desktop-unsigned-${{ inputs.installer_run_id }}",
-            'artifact = "jinx-desktop-unsigned-${{ inputs.installer_run_id }}"',
-            "run-id: ${{ inputs.backend_run_id }}",
-            "run-id: ${{ inputs.ollama_run_id }}",
-            "run-id: ${{ inputs.installer_run_id }}",
+            "name: jinx-backend-bundle-${{ steps.resolve_inputs.outputs.backend_run_id }}",
+            "name: jinx-ollama-runtime-${{ steps.resolve_inputs.outputs.ollama_run_id }}",
+            "name: jinx-desktop-unsigned-${{ steps.resolve_inputs.outputs.installer_run_id }}",
+            'artifact = "jinx-desktop-unsigned-$($env:JINX_INSTALLER_RUN_ID)"',
+            "run-id: ${{ steps.resolve_inputs.outputs.backend_run_id }}",
+            "run-id: ${{ steps.resolve_inputs.outputs.ollama_run_id }}",
+            "run-id: ${{ steps.resolve_inputs.outputs.installer_run_id }}",
         ):
             self.assertIn(expression, self.source)
         self.assertIn("backend-bundle/private-beta/lock.json", self.source)

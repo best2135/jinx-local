@@ -2,7 +2,7 @@
 
 This directory is the bounded plan and metadata for assembling a shareable
 Windows 11 NVIDIA private-beta candidate. The workflow is intentionally
-manual and preparatory: it downloads immutable successful workflow artifacts,
+manual or branch-validation-only and preparatory: it downloads immutable successful workflow artifacts,
 validates their bytes and sidecars, creates fresh signed runtime/catalog
 envelopes with protected keys, rebuilds the current-user NSIS installer with
 production trust pins, and uploads a release-candidate artifact. Before any
@@ -51,6 +51,18 @@ removed before that step exits. Their values are never written to the
 candidate or emitted to logs. Public keys and key IDs are checked by the
 bootstrap preflight and are embedded into the Tauri shell through the same
 production build environment used by the signed desktop gate.
+
+Before this workflow is available from the repository's default branch, a
+push to `codex/desktop-client-boundary` that changes only this workflow or
+`validation-request.json` runs the same expensive validation path automatically.
+That branch-only path reads the concrete values from
+`validation-request.json`; it never reads `workflow_dispatch` inputs. The
+request records its expected event, branch, and workflow path, and the first
+step rejects any missing, extra, or mismatched field. Manual dispatch remains
+the operator-controlled path and uses only its supplied inputs.
+
+Both paths only upload a release-candidate artifact. Neither path creates a
+release, pushes a tag, publishes assets, or changes repository state.
 
 ## Persistent asset URLs
 

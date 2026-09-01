@@ -3,8 +3,15 @@ name: Jinx desktop private-beta release assembly (unsigned candidate)
 # This workflow assembles a draft-ready, unsigned private-beta bundle. It
 # never creates a GitHub Release, pushes a tag, or signs a Windows binary. The
 # persistent URLs written into the candidate become valid only after a human
-# uploads these exact files to the future release tag supplied at dispatch.
+# uploads these exact files to the future release tag supplied by dispatch or
+# the checked-in branch validation request.
 on:
+  push:
+    branches:
+      - codex/desktop-client-boundary
+    paths:
+      - .github/workflows/desktop-private-beta-release.yml
+      - desktop-private-beta-release/validation-request.json
   workflow_dispatch:
     inputs:
       release_tag:
@@ -53,7 +60,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: jinx-desktop-private-beta-release-${{ inputs.release_tag }}
+  group: jinx-desktop-private-beta-release-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -66,14 +73,6 @@ jobs:
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
-      JINX_DESKTOP_VERSION: ${{ inputs.app_version }}
-      JINX_DESKTOP_API_VERSION: ${{ inputs.api_version }}
-      JINX_RUNTIME_VERSION: ${{ inputs.runtime_version }}
-      JINX_CATALOG_VERSION: ${{ inputs.catalog_version }}
-      JINX_RELEASE_TAG: ${{ inputs.release_tag }}
-      JINX_BACKEND_RUN_ID: ${{ inputs.backend_run_id }}
-      JINX_OLLAMA_RUN_ID: ${{ inputs.ollama_run_id }}
-      JINX_INSTALLER_RUN_ID: ${{ inputs.installer_run_id }}
 
     steps:
       - name: Check out source
@@ -107,10 +106,91 @@ jobs:
       - name: Install JavaScript dependencies
         run: npm ci
 
-      - name: Validate dispatch contract and derive persistent release URLs
+      - name: Resolve validation request or dispatch inputs and derive persistent release URLs
+        id: resolve_inputs
         shell: pwsh
+        env:
+          DISPATCH_RELEASE_TAG: ${{ inputs.release_tag }}
+          DISPATCH_APP_VERSION: ${{ inputs.app_version }}
+          DISPATCH_API_VERSION: ${{ inputs.api_version }}
+          DISPATCH_RUNTIME_VERSION: ${{ inputs.runtime_version }}
+          DISPATCH_CATALOG_VERSION: ${{ inputs.catalog_version }}
+          DISPATCH_BACKEND_RUN_ID: ${{ inputs.backend_run_id }}
+          DISPATCH_OLLAMA_RUN_ID: ${{ inputs.ollama_run_id }}
+          DISPATCH_INSTALLER_RUN_ID: ${{ inputs.installer_run_id }}
         run: |
           $ErrorActionPreference = "Stop"
+          $event = $env:GITHUB_EVENT_NAME
+          $requestPath = Join-Path $env:GITHUB_WORKSPACE "desktop-private-beta-release\validation-request.json"
+          if ($event -eq "push") {
+            if ($env:GITHUB_REF -cne "refs/heads/codex/desktop-client-boundary") {
+              throw "push validation is restricted to refs/heads/codex/desktop-client-boundary"
+            }
+            if (-not (Test-Path -LiteralPath $requestPath -PathType Leaf)) {
+              throw "push validation request is missing: $requestPath"
+            }
+            $request = Get-Content -Raw -LiteralPath $requestPath | ConvertFrom-Json
+            $expectedRequestKeys = @("branch", "event", "inputs", "schema", "schema_version", "workflow")
+            $actualRequestKeys = @($request.PSObject.Properties.Name | Sort-Object)
+            if (($actualRequestKeys -join ",") -cne (($expectedRequestKeys | Sort-Object) -join ",")) {
+              throw "push validation request has an unexpected schema"
+            }
+            if ([string]$request.schema -cne "jinx.desktop-private-beta-release-validation-request" -or
+                [int]$request.schema_version -ne 1 -or
+                [string]$request.event -cne "push" -or
+                [string]$request.branch -cne "codex/desktop-client-boundary" -or
+                [string]$request.workflow -cne ".github/workflows/desktop-private-beta-release.yml") {
+              throw "push event does not match the checked-in validation request"
+            }
+            $expectedInputKeys = @("api_version", "app_version", "backend_run_id", "catalog_version", "installer_run_id", "ollama_run_id", "release_tag", "runtime_version")
+            $actualInputKeys = @($request.inputs.PSObject.Properties.Name | Sort-Object)
+            if (($actualInputKeys -join ",") -cne (($expectedInputKeys | Sort-Object) -join ",")) {
+              throw "push validation request inputs have an unexpected schema"
+            }
+            $values = [ordered]@{
+              release_tag = [string]$request.inputs.release_tag
+              app_version = [string]$request.inputs.app_version
+              api_version = [string]$request.inputs.api_version
+              runtime_version = [string]$request.inputs.runtime_version
+              catalog_version = [string]$request.inputs.catalog_version
+              backend_run_id = [string]$request.inputs.backend_run_id
+              ollama_run_id = [string]$request.inputs.ollama_run_id
+              installer_run_id = [string]$request.inputs.installer_run_id
+            }
+            $source = "checked-in validation request"
+          } elseif ($event -eq "workflow_dispatch") {
+            $values = [ordered]@{
+              release_tag = $env:DISPATCH_RELEASE_TAG
+              app_version = $env:DISPATCH_APP_VERSION
+              api_version = $env:DISPATCH_API_VERSION
+              runtime_version = $env:DISPATCH_RUNTIME_VERSION
+              catalog_version = $env:DISPATCH_CATALOG_VERSION
+              backend_run_id = $env:DISPATCH_BACKEND_RUN_ID
+              ollama_run_id = $env:DISPATCH_OLLAMA_RUN_ID
+              installer_run_id = $env:DISPATCH_INSTALLER_RUN_ID
+            }
+            $source = "workflow_dispatch inputs"
+          } else {
+            throw "unsupported workflow event: $event"
+          }
+          foreach ($name in $values.Keys) {
+            $value = [string]$values[$name]
+            "$name=$value" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
+          $environmentValues = [ordered]@{
+            JINX_RELEASE_TAG = $values["release_tag"]
+            JINX_DESKTOP_VERSION = $values["app_version"]
+            JINX_DESKTOP_API_VERSION = $values["api_version"]
+            JINX_RUNTIME_VERSION = $values["runtime_version"]
+            JINX_CATALOG_VERSION = $values["catalog_version"]
+            JINX_BACKEND_RUN_ID = $values["backend_run_id"]
+            JINX_OLLAMA_RUN_ID = $values["ollama_run_id"]
+            JINX_INSTALLER_RUN_ID = $values["installer_run_id"]
+          }
+          foreach ($name in $environmentValues.Keys) {
+            "$name=$([string]$environmentValues[$name])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+          "JINX_VALIDATION_INPUT_SOURCE=$source" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           if ([string]::IsNullOrWhiteSpace($env:RUNNER_TEMP) -or [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_ID)) {
             throw "runner temporary directory and workflow run ID are required"
           }
@@ -193,27 +273,27 @@ jobs:
       - name: Download exact backend publisher artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: jinx-backend-bundle-${{ inputs.backend_run_id }}
+          name: jinx-backend-bundle-${{ steps.resolve_inputs.outputs.backend_run_id }}
           repository: ${{ github.repository }}
-          run-id: ${{ inputs.backend_run_id }}
+          run-id: ${{ steps.resolve_inputs.outputs.backend_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}\jinx-desktop-private-beta-${{ github.run_id }}\backend-source
 
       - name: Download exact Ollama publisher artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: jinx-ollama-runtime-${{ inputs.ollama_run_id }}
+          name: jinx-ollama-runtime-${{ steps.resolve_inputs.outputs.ollama_run_id }}
           repository: ${{ github.repository }}
-          run-id: ${{ inputs.ollama_run_id }}
+          run-id: ${{ steps.resolve_inputs.outputs.ollama_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}\jinx-desktop-private-beta-${{ github.run_id }}\ollama-source
 
       - name: Download exact unsigned installer baseline artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: jinx-desktop-unsigned-${{ inputs.installer_run_id }}
+          name: jinx-desktop-unsigned-${{ steps.resolve_inputs.outputs.installer_run_id }}
           repository: ${{ github.repository }}
-          run-id: ${{ inputs.installer_run_id }}
+          run-id: ${{ steps.resolve_inputs.outputs.installer_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}\jinx-desktop-private-beta-${{ github.run_id }}\installer-baseline
 
@@ -308,17 +388,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "unsigned installer baseline verification failed" }
           [ordered]@{
             schema = "jinx.desktop-private-beta-installer-baseline"
-            run_id = "${{ inputs.installer_run_id }}"
-            artifact = "jinx-desktop-unsigned-${{ inputs.installer_run_id }}"
+            run_id = $env:JINX_INSTALLER_RUN_ID
+            artifact = "jinx-desktop-unsigned-$($env:JINX_INSTALLER_RUN_ID)"
             filename = $installerName
             size_bytes = [int64]$baselineSize
             sha256 = $baselineHash
           } | ConvertTo-Json -Depth 8 | Out-File -LiteralPath $baselineEvidence -Encoding utf8
           [ordered]@{
             schema = "jinx.desktop-private-beta-source-runs"
-            backend = [ordered]@{ run_id = "${{ inputs.backend_run_id }}"; artifact = "jinx-backend-bundle-${{ inputs.backend_run_id }}"; filename = $backendName; sha256 = (Get-FileHash -LiteralPath $backendDestination -Algorithm SHA256).Hash.ToLowerInvariant() }
-            ollama = [ordered]@{ run_id = "${{ inputs.ollama_run_id }}"; artifact = "jinx-ollama-runtime-${{ inputs.ollama_run_id }}"; filename = $ollamaName; sha256 = $ollamaHash }
-            installer_baseline = [ordered]@{ run_id = "${{ inputs.installer_run_id }}"; artifact = "jinx-desktop-unsigned-${{ inputs.installer_run_id }}"; filename = $installerName; sha256 = $baselineHash }
+            backend = [ordered]@{ run_id = $env:JINX_BACKEND_RUN_ID; artifact = "jinx-backend-bundle-$($env:JINX_BACKEND_RUN_ID)"; filename = $backendName; sha256 = (Get-FileHash -LiteralPath $backendDestination -Algorithm SHA256).Hash.ToLowerInvariant() }
+            ollama = [ordered]@{ run_id = $env:JINX_OLLAMA_RUN_ID; artifact = "jinx-ollama-runtime-$($env:JINX_OLLAMA_RUN_ID)"; filename = $ollamaName; sha256 = $ollamaHash }
+            installer_baseline = [ordered]@{ run_id = $env:JINX_INSTALLER_RUN_ID; artifact = "jinx-desktop-unsigned-$($env:JINX_INSTALLER_RUN_ID)"; filename = $installerName; sha256 = $baselineHash }
           } | ConvertTo-Json -Depth 8 | Out-File -LiteralPath (Join-Path $env:JINX_ASSEMBLY_EVIDENCE "source-runs.json") -Encoding utf8
           "JINX_BACKEND_ASSET_NAME=$backendName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "JINX_BACKEND_ASSET_PATH=$backendDestination" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -968,7 +1048,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: jinx-desktop-private-beta-release-candidate-${{ inputs.app_version }}-${{ github.run_id }}
+          name: jinx-desktop-private-beta-release-candidate-${{ steps.resolve_inputs.outputs.app_version }}-${{ github.run_id }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 30

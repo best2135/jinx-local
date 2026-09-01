@@ -1,0 +1,17 @@
+{
+  "schema": "jinx.desktop-private-beta-release-validation-request",
+  "schema_version": 1,
+  "event": "push",
+  "branch": "codex/desktop-client-boundary",
+  "workflow": ".github/workflows/desktop-private-beta-release.yml",
+  "inputs": {
+    "release_tag": "desktop-beta-v0.1.0",
+    "app_version": "0.1.0",
+    "api_version": "0.1.0",
+    "runtime_version": "2026.08.0",
+    "catalog_version": "2026.08.0",
+    "backend_run_id": "33466954264",
+    "ollama_run_id": "33460504398",
+    "installer_run_id": "33466954176"
+  }
+}
