@@ -1,9 +1,15 @@
 name: Windows first-chat restart and resume smoke
 
-# This is intentionally an operator-triggered beta verification.  It pulls
-# the multi-gigabyte starter model into a runner-local durable directory and
-# must never run for ordinary pushes or pull requests.
+# This is intentionally an operator-triggered beta verification. It pulls the
+# multi-gigabyte starter model into a runner-local durable directory. Before a
+# candidate is available from the default branch, the checked-in validation
+# request provides one exact branch-only push path.
 on:
+  push:
+    branches:
+      - codex/desktop-client-boundary
+    paths:
+      - desktop-private-beta-release/first-chat-validation-request.json
   workflow_dispatch:
     inputs:
       release_candidate_root:
@@ -21,6 +27,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: jinx-windows-first-chat-${{ github.ref }}
@@ -37,9 +44,6 @@ jobs:
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
-      RELEASE_CANDIDATE_ROOT: ${{ inputs.release_candidate_root }}
-      RUNTIME_MANIFEST_PUBLIC_KEY_PATH: ${{ inputs.runtime_manifest_public_key_path }}
-      CATALOG_PUBLIC_KEY_PATH: ${{ inputs.catalog_public_key_path }}
 
     steps:
       - name: Check out smoke contract
@@ -52,18 +56,213 @@ jobs:
         with:
           python-version: "3.12.8"
 
+      - name: Resolve checked-in validation request or dispatch inputs
+        id: resolve_inputs
+        shell: pwsh
+        env:
+          DISPATCH_RELEASE_CANDIDATE_ROOT: ${{ inputs.release_candidate_root }}
+          DISPATCH_RUNTIME_MANIFEST_PUBLIC_KEY_PATH: ${{ inputs.runtime_manifest_public_key_path }}
+          DISPATCH_CATALOG_PUBLIC_KEY_PATH: ${{ inputs.catalog_public_key_path }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $event = $env:GITHUB_EVENT_NAME
+
+          function Assert-RequestObject {
+            param([AllowNull()][object]$Object, [string]$Description)
+            if ($null -eq $Object -or $null -eq $Object.PSObject.Properties) {
+              throw "$Description must be a JSON object"
+            }
+            $Object
+          }
+
+          function Assert-ExactKeys {
+            param([object]$Object, [string[]]$Expected, [string]$Description)
+            $actual = @($Object.PSObject.Properties.Name | Sort-Object)
+            $expectedSorted = @($Expected | Sort-Object)
+            if (($actual -join ",") -cne ($expectedSorted -join ",")) {
+              throw "$Description has an unexpected schema"
+            }
+          }
+
+          function Get-RequestText {
+            param([object]$Object, [string]$Name, [string]$Description)
+            $property = $Object.PSObject.Properties[$Name]
+            if ($null -eq $property -or $property.Value -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$property.Value)) {
+              throw "$Description.$Name must be a non-empty JSON string"
+            }
+            $value = [string]$property.Value
+            if ($value -match "[\r\n]") {
+              throw "$Description.$Name must not contain line breaks"
+            }
+            $value
+          }
+
+          function Get-DispatchText {
+            param([string]$Value, [string]$Name)
+            if ([string]::IsNullOrWhiteSpace($Value) -or $Value -match "[\r\n]") {
+              throw "workflow_dispatch input $Name is missing or contains line breaks"
+            }
+            $Value
+          }
+
+          $expectedInputKeys = @(
+            "api_version", "app_version", "catalog_version", "candidate_artifact",
+            "candidate_run_id", "catalog_public_key_path", "runtime_manifest_public_key_path",
+            "runtime_version"
+          )
+          if ($event -eq "push") {
+            if ($env:GITHUB_REF -cne "refs/heads/codex/desktop-client-boundary") {
+              throw "push validation is restricted to refs/heads/codex/desktop-client-boundary"
+            }
+            if ([string]::IsNullOrWhiteSpace($env:RUNNER_TEMP) -or
+                [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_ID) -or
+                [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_ATTEMPT)) {
+              throw "runner temporary directory and workflow run identity are required"
+            }
+            $requestPath = Join-Path $env:GITHUB_WORKSPACE "desktop-private-beta-release\first-chat-validation-request.json"
+            if (-not (Test-Path -LiteralPath $requestPath -PathType Leaf)) {
+              throw "push validation request is missing: $requestPath"
+            }
+            try {
+              $request = Get-Content -Raw -LiteralPath $requestPath | ConvertFrom-Json
+            } catch {
+              throw "push validation request is not valid JSON"
+            }
+            Assert-RequestObject $request "push validation request" | Out-Null
+            Assert-ExactKeys $request @("branch", "event", "inputs", "schema", "schema_version", "workflow") "push validation request"
+            if ((Get-RequestText $request "schema" "push validation request") -cne "jinx.windows-first-chat-validation-request" -or
+                [int]$request.schema_version -ne 1 -or
+                (Get-RequestText $request "event" "push validation request") -cne "push" -or
+                (Get-RequestText $request "branch" "push validation request") -cne "codex/desktop-client-boundary" -or
+                (Get-RequestText $request "workflow" "push validation request") -cne ".github/workflows/windows-first-chat-smoke.yml") {
+              throw "push event does not match the checked-in first-chat validation request"
+            }
+            $requestInputs = Assert-RequestObject $request.inputs "push validation request inputs"
+            Assert-ExactKeys $requestInputs $expectedInputKeys "push validation request inputs"
+            $values = [ordered]@{}
+            foreach ($name in $expectedInputKeys) {
+              $values[$name] = Get-RequestText $requestInputs $name "push validation request inputs"
+            }
+            if ($values.candidate_run_id -notmatch "^[1-9][0-9]*$") {
+              throw "candidate_run_id must be a positive decimal workflow run ID"
+            }
+            $semver = '^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$'
+            foreach ($name in @("app_version", "api_version", "runtime_version", "catalog_version")) {
+              if ($values[$name] -notmatch $semver) {
+                throw "$name must be a concrete semantic version"
+              }
+            }
+            $expectedArtifact = "jinx-desktop-private-beta-release-candidate-$($values.app_version)-$($values.candidate_run_id)"
+            if ($values.candidate_artifact -cne $expectedArtifact) {
+              throw "candidate_artifact must bind the selected app_version and candidate_run_id"
+            }
+            foreach ($name in @("runtime_manifest_public_key_path", "catalog_public_key_path")) {
+              if (-not [IO.Path]::IsPathRooted($values[$name])) {
+                throw "$name must be an absolute path on the protected self-hosted runner"
+              }
+            }
+            $candidateRoot = Join-Path $env:RUNNER_TEMP ("jinx-first-chat-candidate-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT)
+            if (Test-Path -LiteralPath $candidateRoot) {
+              throw "candidate root already exists; refusing to reuse a prior download: $candidateRoot"
+            }
+            $source = "checked-in validation request"
+          } elseif ($event -eq "workflow_dispatch") {
+            $values = [ordered]@{
+              candidate_run_id = ""
+              candidate_artifact = ""
+              app_version = ""
+              api_version = ""
+              runtime_version = ""
+              catalog_version = ""
+              runtime_manifest_public_key_path = Get-DispatchText $env:DISPATCH_RUNTIME_MANIFEST_PUBLIC_KEY_PATH "runtime_manifest_public_key_path"
+              catalog_public_key_path = Get-DispatchText $env:DISPATCH_CATALOG_PUBLIC_KEY_PATH "catalog_public_key_path"
+            }
+            $candidateRoot = Get-DispatchText $env:DISPATCH_RELEASE_CANDIDATE_ROOT "release_candidate_root"
+            $source = "workflow_dispatch inputs"
+          } else {
+            throw "unsupported workflow event: $event"
+          }
+
+          $outputs = [ordered]@{
+            candidate_run_id = $values.candidate_run_id
+            candidate_artifact = $values.candidate_artifact
+            app_version = $values.app_version
+            api_version = $values.api_version
+            runtime_version = $values.runtime_version
+            catalog_version = $values.catalog_version
+          }
+          foreach ($name in $outputs.Keys) {
+            "$name=$([string]$outputs[$name])" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
+          $environmentValues = [ordered]@{
+            RELEASE_CANDIDATE_ROOT = $candidateRoot
+            RUNTIME_MANIFEST_PUBLIC_KEY_PATH = $values.runtime_manifest_public_key_path
+            CATALOG_PUBLIC_KEY_PATH = $values.catalog_public_key_path
+            FIRST_CHAT_CANDIDATE_RUN_ID = $values.candidate_run_id
+            FIRST_CHAT_CANDIDATE_ARTIFACT = $values.candidate_artifact
+            FIRST_CHAT_APP_VERSION = $values.app_version
+            FIRST_CHAT_API_VERSION = $values.api_version
+            FIRST_CHAT_RUNTIME_VERSION = $values.runtime_version
+            FIRST_CHAT_CATALOG_VERSION = $values.catalog_version
+            FIRST_CHAT_INPUT_SOURCE = $source
+          }
+          foreach ($name in $environmentValues.Keys) {
+            "$name=$([string]$environmentValues[$name])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
+      - name: Download exact release candidate artifact for branch validation
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ steps.resolve_inputs.outputs.candidate_artifact }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.resolve_inputs.outputs.candidate_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}\jinx-first-chat-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Verify branch candidate versions before first-chat smoke
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $candidateRoot = Get-Item -LiteralPath $env:RELEASE_CANDIDATE_ROOT -Force -ErrorAction Stop
+          if (-not $candidateRoot.PSIsContainer) { throw "downloaded release candidate root is not a directory" }
+          $runtimePath = Join-Path $candidateRoot.FullName ("assets\jinx-runtime-manifest-{0}-beta.json" -f $env:FIRST_CHAT_APP_VERSION)
+          $catalogPath = Join-Path $candidateRoot.FullName ("assets\jinx-model-catalog-{0}-beta.json" -f $env:FIRST_CHAT_CATALOG_VERSION)
+          $signedInputsPath = Join-Path $candidateRoot.FullName "evidence\signed-inputs.json"
+          foreach ($path in @($runtimePath, $catalogPath, $signedInputsPath)) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "candidate is missing required metadata: $path" }
+          }
+          try {
+            $runtime = Get-Content -Raw -LiteralPath $runtimePath | ConvertFrom-Json
+            $catalog = Get-Content -Raw -LiteralPath $catalogPath | ConvertFrom-Json
+            $signedInputs = Get-Content -Raw -LiteralPath $signedInputsPath | ConvertFrom-Json
+          } catch {
+            throw "candidate metadata is not valid JSON"
+          }
+          if ([string]$runtime.payload.release.app_version -cne $env:FIRST_CHAT_APP_VERSION -or
+              [string]$runtime.payload.compatibility.api_version -cne $env:FIRST_CHAT_API_VERSION -or
+              [string]$runtime.payload.release.runtime_version -cne $env:FIRST_CHAT_RUNTIME_VERSION -or
+              [string]$catalog.payload.catalog_version -cne $env:FIRST_CHAT_CATALOG_VERSION -or
+              [string]$signedInputs.runtime.version -cne $env:FIRST_CHAT_RUNTIME_VERSION -or
+              [string]$signedInputs.catalog.version -cne $env:FIRST_CHAT_CATALOG_VERSION) {
+            throw "candidate signed metadata does not match the checked-in validation request versions"
+          }
+
       - name: Verify signed inputs and run first-chat smoke
         shell: pwsh
         run: |
           $runRoot = Join-Path $env:RUNNER_TEMP ("jinx-first-chat-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT)
           $workRoot = Join-Path $runRoot "work"
           $evidence = Join-Path $workRoot "first-chat-evidence.json"
-          New-Item -ItemType Directory -LiteralPath $runRoot -Force | Out-Null
+          New-Item -ItemType Directory -Path $runRoot -Force | Out-Null
           & "$env:GITHUB_WORKSPACE\scripts\windows_first_chat_smoke.ps1" `
             -ReleaseCandidateRoot $env:RELEASE_CANDIDATE_ROOT `
             -RuntimeManifestPublicKeyPath $env:RUNTIME_MANIFEST_PUBLIC_KEY_PATH `
             -CatalogPublicKeyPath $env:CATALOG_PUBLIC_KEY_PATH `
             -StarterModelKey "qwen3.5:9b" `
+            -ClientVersion $env:FIRST_CHAT_APP_VERSION `
+            -ApiVersion $env:FIRST_CHAT_API_VERSION `
             -WorkingRoot $workRoot `
             -EvidencePath $evidence `
             -TimeoutSeconds 5400 `

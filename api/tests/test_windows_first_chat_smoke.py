@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "windows_first_chat_smoke.ps1"
 WORKFLOW = ROOT / ".github" / "workflows" / "windows-first-chat-smoke.yml"
+RELEASE_README = ROOT / "desktop-private-beta-release" / "README.md"
 
 
 class WindowsFirstChatSmokeContractTests(unittest.TestCase):
@@ -14,6 +15,7 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.script = SCRIPT.read_text(encoding="utf-8")
         cls.workflow = WORKFLOW.read_text(encoding="utf-8")
+        cls.release_readme = RELEASE_README.read_text(encoding="utf-8")
 
     def test_script_requires_signed_runtime_and_catalog_inputs(self) -> None:
         for parameter in (
@@ -158,16 +160,30 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
 
     def test_workflow_is_manual_release_gated_and_self_hosted(self) -> None:
         self.assertRegex(self.workflow, r"(?m)^on:\s*$")
+        self.assertRegex(self.workflow, r"(?m)^  push:\s*$")
+        self.assertRegex(self.workflow, r"(?m)^    branches:\s*$")
+        self.assertIn("- codex/desktop-client-boundary", self.workflow)
+        self.assertRegex(self.workflow, r"(?m)^    paths:\s*$")
+        push_start = self.workflow.index("\n  push:\n")
+        dispatch_start = self.workflow.index("\n  workflow_dispatch:\n", push_start)
+        push_trigger = self.workflow[push_start:dispatch_start]
+        paths_start = push_trigger.index("\n    paths:\n")
+        self.assertEqual(
+            re.findall(r"(?m)^      - (.+)$", push_trigger[paths_start:]),
+            ["desktop-private-beta-release/first-chat-validation-request.json"],
+        )
         self.assertRegex(self.workflow, r"(?m)^  workflow_dispatch:\s*$")
         self.assertIn("runs-on: [self-hosted, windows, x64, nvidia]", self.workflow)
         self.assertIn("environment: desktop-private-beta", self.workflow)
         self.assertIn("shell: pwsh", self.workflow)
         self.assertIn("timeout-minutes: 120", self.workflow)
         self.assertIn("if: always()", self.workflow)
-        self.assertNotRegex(self.workflow, r"(?m)^\s+(push|pull_request|schedule):")
+        self.assertNotRegex(self.workflow, r"(?m)^\s+(pull_request|schedule):")
         self.assertNotIn("windows-2022", self.workflow)
         self.assertNotIn("ubuntu-latest", self.workflow)
         self.assertNotIn("${{ secrets.", self.workflow)
+        self.assertIn("actions: read", self.workflow)
+        self.assertNotRegex(self.workflow, r"New-Item[^\r\n]*-LiteralPath")
         self.assertEqual(len(re.findall(r"required:\s+true", self.workflow)), 3)
         for parameter in (
             "RELEASE_CANDIDATE_ROOT",
@@ -193,6 +209,42 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
             self.assertNotIn(legacy_parameter, self.workflow)
         self.assertIn('-StarterModelKey "qwen3.5:9b"', self.workflow)
         self.assertIn("actions/upload-artifact@", self.workflow)
+
+    def test_push_request_strictly_binds_candidate_and_versions(self) -> None:
+        for marker in (
+            "id: resolve_inputs",
+            '$event -eq "push"',
+            'first-chat-validation-request.json',
+            '$env:GITHUB_REF -cne "refs/heads/codex/desktop-client-boundary"',
+            'push event does not match the checked-in first-chat validation request',
+            '"candidate_artifact"',
+            '"candidate_run_id"',
+            '"runtime_manifest_public_key_path"',
+            '"catalog_public_key_path"',
+            'candidate_artifact -cne $expectedArtifact',
+            'candidate_run_id -notmatch "^[1-9][0-9]*$"',
+            'candidate_artifact }}',
+            'run-id: ${{ steps.resolve_inputs.outputs.candidate_run_id }}',
+            'github-token: ${{ github.token }}',
+            "Verify branch candidate versions before first-chat smoke",
+            "candidate signed metadata does not match the checked-in validation request versions",
+            "-ClientVersion $env:FIRST_CHAT_APP_VERSION",
+            "-ApiVersion $env:FIRST_CHAT_API_VERSION",
+            '$source = "checked-in validation request"',
+            '$source = "workflow_dispatch inputs"',
+            "$env:GITHUB_OUTPUT",
+            "$env:GITHUB_ENV",
+        ):
+            self.assertIn(marker, self.workflow)
+        resolver_start = self.workflow.index("id: resolve_inputs")
+        for match in re.finditer(r"\$\{\{\s*inputs\.[A-Za-z0-9_]+\s*\}\}", self.workflow):
+            self.assertGreater(match.start(), resolver_start)
+            self.assertLess(match.start(), self.workflow.index("\n        run:", resolver_start))
+        self.assertIn(
+            "The checked-in request is strict:",
+            self.release_readme,
+        )
+        self.assertIn("first-chat-validation-request.json", self.release_readme)
 
 
 if __name__ == "__main__":

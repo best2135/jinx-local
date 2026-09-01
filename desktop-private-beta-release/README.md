@@ -64,6 +64,28 @@ the operator-controlled path and uses only its supplied inputs.
 Both paths only upload a release-candidate artifact. Neither path creates a
 release, pushes a tag, publishes assets, or changes repository state.
 
+## First-chat validation handoff
+
+The Windows first-chat smoke remains protected and operator-gated when started
+through `workflow_dispatch`; its existing inputs are the staged candidate root
+and the two trusted public-key paths. Before the workflow is available from the
+default branch, a push to `codex/desktop-client-boundary` can run the same
+expensive self-hosted NVIDIA check after a candidate exists. That push trigger
+is path-filtered to only
+`desktop-private-beta-release/first-chat-validation-request.json`, which is
+deliberately absent until a candidate run has uploaded its artifact.
+
+The checked-in request is strict: it binds the expected event, branch, and
+workflow, and its exact inputs include `candidate_run_id`,
+`candidate_artifact`, `app_version`, `api_version`, `runtime_version`,
+`catalog_version`, and absolute protected-runner paths for both public keys.
+The candidate artifact name must be
+`jinx-desktop-private-beta-release-candidate-<app-version>-<candidate-run-id>`;
+the workflow downloads that exact name from that exact run with read-only
+artifact permission, checks all requested versions in the signed metadata, and
+then invokes the existing first-chat smoke. The request path never creates a
+release, publishes an asset, or changes repository state.
+
 ## Persistent asset URLs
 
 The candidate's `asset-index.json` derives every URL from the repository and
