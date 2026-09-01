@@ -69,6 +69,8 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
             "signed runtime Ollama version does not match the verified milestone",
             "Get-FileHash",
             'Get-Command python -CommandType Application',
+            'Select-Object -First 1',
+            'publisher Python executable could not be resolved',
             "JINX_MODEL_CATALOG_ALLOW_DEVELOPMENT = \"0\"",
         ):
             self.assertIn(marker, self.script)
@@ -303,7 +305,7 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
                     "candidate_run_id": "33487269835",
                     "candidate_artifact": "jinx-desktop-private-beta-release-candidate-0.1.0-33487269835",
                     "hosted_runner": "windows-2025",
-                    "validation_revision": "4",
+                    "validation_revision": "5",
                     "app_version": "0.1.0",
                     "api_version": "0.1.0",
                     "runtime_version": "2026.08.0",

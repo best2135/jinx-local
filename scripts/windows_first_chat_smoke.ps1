@@ -696,7 +696,13 @@ try {
         backend_sha256 = $backendSha256
         ollama_sha256 = $ollamaSha256
     }
-    $script:PublisherPython = (Get-Command python -CommandType Application -ErrorAction Stop).Path
+    $publisherPythonCommand = Get-Command python -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1
+    $script:PublisherPython = $publisherPythonCommand.Path
+    if ([string]::IsNullOrWhiteSpace($script:PublisherPython) -or
+        -not (Test-Path -LiteralPath $script:PublisherPython -PathType Leaf)) {
+        throw "publisher Python executable could not be resolved"
+    }
 
     # Parse only to discover capability arguments and artifact bindings. The
     # publisher verifier below remains the authorization decision.
