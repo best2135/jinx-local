@@ -38,10 +38,7 @@ class DesktopPrivateBetaReleaseWorkflowTests(unittest.TestCase):
         paths_start = push_trigger.index("\n    paths:\n")
         self.assertEqual(
             re.findall(r"(?m)^      - (.+)$", push_trigger[paths_start:]),
-            [
-                ".github/workflows/desktop-private-beta-release.yml",
-                "desktop-private-beta-release/validation-request.json",
-            ],
+            ["desktop-private-beta-release/validation-request.json"],
         )
         self.assertRegex(self.source, r"(?m)^  workflow_dispatch:\s*$")
         self.assertNotRegex(self.source, r"(?m)^  (pull_request|schedule):")
@@ -211,11 +208,19 @@ class DesktopPrivateBetaReleaseWorkflowTests(unittest.TestCase):
         audit_step = self.source.index("name: Audit the exact Ollama runtime and live beta starter model")
         signing_step = self.source.index("name: Generate and sign production beta runtime and catalog envelopes")
         self.assertLess(audit_step, signing_step)
+        source_cleanup = self.source.index("Remove-Item -LiteralPath $ollamaRoot -Recurse -Force")
+        audit_cleanup = self.source.index("foreach ($directory in @($modelRoot, $runtimeRoot, $temporaryRoot, $logRoot))")
+        self.assertLess(source_cleanup, audit_step)
+        self.assertLess(audit_cleanup, signing_step)
         for marker in (
             "Start-IsolatedOllamaProcess",
             "Write-IsolatedOllamaFailureExcerpt",
             "Get-Content -LiteralPath $path -Tail 80",
             'Write-Host ("ollama-log: {0}" -f $safeLine)',
+            "Move-Item -LiteralPath $sourcePath -Destination $destinationPath",
+            "Remove-Item -LiteralPath $ollamaRoot -Recurse -Force",
+            "$minimumFreeBytes = [int64]$spaceEntries[0].provider_identity.size_bytes + 2GB",
+            "insufficient free disk for the exact starter model and bounded audit overhead",
             "OLLAMA_MODELS = $modelRoot",
             "model store must start empty",
             "runtime directory must start empty",

@@ -53,8 +53,9 @@ bootstrap preflight and are embedded into the Tauri shell through the same
 production build environment used by the signed desktop gate.
 
 Before this workflow is available from the repository's default branch, a
-push to `codex/desktop-client-boundary` that changes only this workflow or
+push to `codex/desktop-client-boundary` that changes
 `validation-request.json` runs the same expensive validation path automatically.
+Workflow-only maintenance does not rerun the multi-gigabyte assembly.
 That branch-only path reads the concrete values from
 `validation-request.json`; it never reads `workflow_dispatch` inputs. The
 request records its expected event, branch, and workflow path, and the first

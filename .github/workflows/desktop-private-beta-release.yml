@@ -10,7 +10,6 @@ on:
     branches:
       - codex/desktop-client-boundary
     paths:
-      - .github/workflows/desktop-private-beta-release.yml
       - desktop-private-beta-release/validation-request.json
   workflow_dispatch:
     inputs:
@@ -377,8 +376,16 @@ jobs:
             @("runtime.json", "$ollamaBase-runtime.json"),
             @("audit.json", "$ollamaBase-audit.json")
           )) {
-            Copy-Item -LiteralPath (Join-Path $ollamaStage $mapping[0]) -Destination (Join-Path $env:JINX_ASSEMBLY_ASSETS $mapping[1])
+            $sourcePath = Join-Path $ollamaStage $mapping[0]
+            $destinationPath = Join-Path $env:JINX_ASSEMBLY_ASSETS $mapping[1]
+            if ([string]$mapping[0] -ceq $ollamaName) {
+              Move-Item -LiteralPath $sourcePath -Destination $destinationPath
+            } else {
+              Copy-Item -LiteralPath $sourcePath -Destination $destinationPath
+            }
           }
+          Remove-Item -LiteralPath $ollamaRoot -Recurse -Force
+          Remove-Item -LiteralPath $ollamaStage -Recurse -Force
 
           $installerName = "Jinx_$($env:JINX_DESKTOP_VERSION)_x64-setup.exe"
           $baselineInstallers = @(Get-ChildItem -LiteralPath $baselineRoot -Recurse -File | Where-Object { $_.Name -ceq $installerName })
@@ -462,6 +469,16 @@ jobs:
           $ollamaExecutables = @(Get-ChildItem -LiteralPath $runtimeRoot -Recurse -File -Force | Where-Object { $_.Name -ceq "ollama.exe" })
           if ($ollamaExecutables.Count -ne 1) { throw "exact Ollama runtime must contain one ollama.exe" }
           $ollamaExecutable = $ollamaExecutables[0]
+          $spaceCatalog = Get-Content -Raw -LiteralPath $env:JINX_CATALOG_SOURCE_PATH | ConvertFrom-Json
+          $spaceEntries = @($spaceCatalog.entries | Where-Object { [string]$_.key -ceq $starterModel })
+          if ($spaceEntries.Count -ne 1 -or [int64]$spaceEntries[0].provider_identity.size_bytes -le 0) {
+            throw "starter catalog must provide one positive exact model size before download"
+          }
+          $minimumFreeBytes = [int64]$spaceEntries[0].provider_identity.size_bytes + 2GB
+          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($auditRoot))
+          if ([int64]$drive.AvailableFreeSpace -lt $minimumFreeBytes) {
+            throw "insufficient free disk for the exact starter model and bounded audit overhead"
+          }
 
           function Start-IsolatedOllamaProcess {
             param(
@@ -654,6 +671,11 @@ jobs:
           } finally {
             Stop-IsolatedOllamaProcess $pull
             Stop-IsolatedOllamaProcess $serve
+          }
+          foreach ($directory in @($modelRoot, $runtimeRoot, $temporaryRoot, $logRoot)) {
+            if (Test-Path -LiteralPath $directory) {
+              Remove-Item -LiteralPath $directory -Recurse -Force
+            }
           }
 
       - name: Generate and sign production beta runtime and catalog envelopes
