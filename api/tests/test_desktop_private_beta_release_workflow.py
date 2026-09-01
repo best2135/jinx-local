@@ -208,6 +208,9 @@ class DesktopPrivateBetaReleaseWorkflowTests(unittest.TestCase):
         self.assertLess(audit_step, signing_step)
         for marker in (
             "Start-IsolatedOllamaProcess",
+            "Write-IsolatedOllamaFailureExcerpt",
+            "Get-Content -LiteralPath $path -Tail 80",
+            'Write-Host ("ollama-log: {0}" -f $safeLine)',
             "OLLAMA_MODELS = $modelRoot",
             "model store must start empty",
             "runtime directory must start empty",

@@ -504,6 +504,18 @@ jobs:
             try { [IO.File]::WriteAllText($Handle.StdoutPath, [string]$Handle.StdoutTask.GetAwaiter().GetResult(), [Text.Encoding]::UTF8) } catch { }
             try { [IO.File]::WriteAllText($Handle.StderrPath, [string]$Handle.StderrTask.GetAwaiter().GetResult(), [Text.Encoding]::UTF8) } catch { }
           }
+          function Write-IsolatedOllamaFailureExcerpt {
+            param([object]$Handle)
+            foreach ($path in @($Handle.StdoutPath, $Handle.StderrPath)) {
+              if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+              Write-Host ("Ollama failure log: {0}" -f [IO.Path]::GetFileName($path))
+              foreach ($line in @(Get-Content -LiteralPath $path -Tail 80 -ErrorAction SilentlyContinue)) {
+                $safeLine = ([string]$line -replace '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]', '')
+                if ($safeLine.Length -gt 1000) { $safeLine = $safeLine.Substring(0, 1000) }
+                Write-Host ("ollama-log: {0}" -f $safeLine)
+              }
+            }
+          }
           function Stop-IsolatedOllamaProcess {
             param([object]$Handle)
             if ($null -eq $Handle) { return }
@@ -559,7 +571,10 @@ jobs:
             }
             $pullExitCode = $pull.Process.ExitCode
             Save-IsolatedOllamaLogs $pull
-            if ($pullExitCode -ne 0) { throw "isolated Ollama starter pull failed; refusing to sign an unaudited catalog" }
+            if ($pullExitCode -ne 0) {
+              Write-IsolatedOllamaFailureExcerpt $pull
+              throw "isolated Ollama starter pull failed; refusing to sign an unaudited catalog"
+            }
             $pull.Process.Dispose()
             $pull = $null
 
