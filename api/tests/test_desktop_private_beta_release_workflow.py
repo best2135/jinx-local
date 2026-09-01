@@ -41,6 +41,17 @@ class DesktopPrivateBetaReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("gh release", self.source)
         self.assertNotRegex(self.source, r"(?m)^\s*git\s+(push|tag)\b")
 
+    def test_assembly_root_uses_step_environment_not_runner_job_context(self) -> None:
+        jobs_start = self.source.index("jobs:")
+        job_env_start = self.source.index("\n    env:\n", jobs_start)
+        job_env_end = self.source.index("\n\n    steps:", job_env_start)
+        job_env = self.source[job_env_start:job_env_end]
+        self.assertNotRegex(job_env, r"\$\{\{\s*runner\.")
+        self.assertNotIn("runner.temp", job_env)
+        self.assertIn("$env:RUNNER_TEMP", self.source)
+        self.assertIn("$env:GITHUB_RUN_ID", self.source)
+        self.assertIn('"JINX_ASSEMBLY_ROOT=$assembly" | Out-File -FilePath $env:GITHUB_ENV', self.source)
+
     def test_dispatch_inputs_and_verified_source_runs_are_explicit(self) -> None:
         inputs = self.plan["dispatch_inputs"]
         for name in (

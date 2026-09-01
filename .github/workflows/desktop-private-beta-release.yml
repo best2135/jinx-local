@@ -74,7 +74,6 @@ jobs:
       JINX_BACKEND_RUN_ID: ${{ inputs.backend_run_id }}
       JINX_OLLAMA_RUN_ID: ${{ inputs.ollama_run_id }}
       JINX_INSTALLER_RUN_ID: ${{ inputs.installer_run_id }}
-      JINX_ASSEMBLY_ROOT: ${{ runner.temp }}\jinx-desktop-private-beta-${{ github.run_id }}
 
     steps:
       - name: Check out source
@@ -112,6 +111,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:RUNNER_TEMP) -or [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_ID)) {
+            throw "runner temporary directory and workflow run ID are required"
+          }
+          $assembly = Join-Path $env:RUNNER_TEMP ("jinx-desktop-private-beta-{0}" -f $env:GITHUB_RUN_ID)
+          if (Test-Path -LiteralPath $assembly) {
+            throw "assembly root already exists; refusing to reuse a prior candidate tree: $assembly"
+          }
+          New-Item -ItemType Directory -Force -LiteralPath $assembly | Out-Null
           $semver = '^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$'
           foreach ($pair in @(
             @($env:JINX_DESKTOP_VERSION, "app_version"),
@@ -167,7 +174,7 @@ jobs:
             throw "release plan live Ollama audit contract is unsupported"
           }
           $assetBase = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:JINX_RELEASE_TAG"
-          $candidate = Join-Path $env:JINX_ASSEMBLY_ROOT "release-candidate"
+          $candidate = Join-Path $assembly "release-candidate"
           $assets = Join-Path $candidate "assets"
           $evidence = Join-Path $candidate "evidence"
           $metadata = Join-Path $candidate "metadata"
@@ -175,6 +182,7 @@ jobs:
           Copy-Item -LiteralPath $planPath -Destination (Join-Path $metadata "release-plan.json")
           Copy-Item -LiteralPath $catalogPath -Destination (Join-Path $metadata "catalog-source.json")
           "JINX_RELEASE_ASSET_BASE_URL=$assetBase" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_ASSEMBLY_ROOT=$assembly" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "JINX_ASSEMBLY_CANDIDATE=$candidate" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "JINX_ASSEMBLY_ASSETS=$assets" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "JINX_ASSEMBLY_EVIDENCE=$evidence" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
