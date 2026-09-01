@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import copy
 import datetime as dt
 import hashlib
 import re
@@ -689,6 +690,135 @@ def _write_json(path: str | Path, value: object) -> None:
     destination.write_bytes(canonical_json(value) + b"\n")
 
 
+def _write_json_exclusive(path: str | Path, value: object) -> None:
+    """Write generated signed-input data without replacing an existing file."""
+
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with destination.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(canonical_json(value).decode("utf-8"))
+            stream.write("\n")
+    except FileExistsError as exc:
+        raise CatalogError(f"refusing to overwrite existing generated catalog: {destination}") from exc
+
+
+def _audit_identity(audit: object, entry_key: str) -> dict[str, object]:
+    """Check the audit record before copying provider-owned identity into a catalog."""
+
+    record = _expect_object(audit, "ollama audit")
+    if record.get("schema") != "jinx.ollama-model-catalog-audit" or record.get("schema_version") != 1:
+        raise CatalogError("ollama audit schema is unsupported")
+    if record.get("model") != entry_key:
+        raise CatalogError("ollama audit model does not match the catalog entry key")
+    identity = _expect_object(record.get("provider_identity"), "ollama audit.provider_identity")
+    if identity.get("provider") != "ollama" or identity.get("model") != entry_key:
+        raise CatalogError("ollama audit provider identity does not match the catalog entry")
+    local = _expect_object(record.get("local"), "ollama audit.local")
+    registry = _expect_object(record.get("registry"), "ollama audit.registry")
+    verification = _expect_object(record.get("verification"), "ollama audit.verification")
+    if verification.get("local_manifest_matches_registry") is not True:
+        raise CatalogError("ollama audit did not verify the local manifest against the registry")
+    if verification.get("local_size_matches_config_and_layers") is not True:
+        raise CatalogError("ollama audit did not verify the local size against registry layers")
+    if (
+        local.get("manifest_sha256") != identity.get("manifest_sha256")
+        or registry.get("manifest_sha256") != identity.get("manifest_sha256")
+        or local.get("size_bytes") != identity.get("size_bytes")
+        or registry.get("size_bytes") != identity.get("size_bytes")
+        or registry.get("layers") != identity.get("layers")
+    ):
+        raise CatalogError("ollama audit contains inconsistent provider identity fields")
+    config = _expect_object(registry.get("config"), "ollama audit.registry.config")
+    config_size = _expect_nonnegative_int(config.get("size_bytes"), "ollama audit.registry.config.size_bytes")
+    layers = _expect_list(registry.get("layers"), "ollama audit.registry.layers")
+    layer_total = config_size
+    for index, raw_layer in enumerate(layers):
+        layer = _expect_object(raw_layer, f"ollama audit.registry.layers[{index}]")
+        layer_total += _expect_nonnegative_int(
+            layer.get("size_bytes"), f"ollama audit.registry.layers[{index}].size_bytes"
+        )
+    if len(layers) != len(identity["layers"]) or layer_total != identity["size_bytes"]:
+        raise CatalogError("ollama audit registry config/layer sizes do not match the provider identity")
+    # Re-run the existing strict provider-identity schema checks before the
+    # identity is copied into a catalog entry.
+    _validate_provider_identity(identity, "ollama audit.provider_identity", allow_example=False)
+    return copy.deepcopy(identity)
+
+
+def _run_ollama_audit(
+    model: str,
+    *,
+    ollama_url: str,
+    registry_url: str,
+    timeout: float,
+) -> object:
+    """Load the optional audit helper only for the publisher subcommand.
+
+    ``model_catalog.py`` is also copied into the backend bundle as a
+    standalone verifier.  Keeping this import lazy preserves that existing
+    bundle contract; ordinary catalog validation never depends on the audit
+    helper being packaged beside it.
+    """
+
+    try:
+        from scripts.ollama_catalog_audit import OllamaCatalogAuditError, audit_ollama_model
+    except ModuleNotFoundError:
+        try:
+            from ollama_catalog_audit import OllamaCatalogAuditError, audit_ollama_model  # type: ignore[no-redef]
+        except ModuleNotFoundError as exc:
+            raise CatalogError("Ollama catalog audit helper is not available") from exc
+    try:
+        return audit_ollama_model(
+            model,
+            ollama_url=ollama_url,
+            registry_url=registry_url,
+            timeout=timeout,
+        )
+    except OllamaCatalogAuditError as exc:
+        raise CatalogError(str(exc)) from exc
+
+
+def hydrate_ollama_catalog(payload: Mapping[str, object], entry_key: str, audit: object) -> dict[str, object]:
+    """Apply a successful local Ollama audit to one catalog template.
+
+    The input remains unchanged.  A template can therefore stay checked in as
+    a fail-closed source of truth while CI writes a one-time generated payload
+    that is the only artifact eligible for signing.
+    """
+
+    template = validate_catalog(payload)
+    if not isinstance(entry_key, str) or not entry_key:
+        raise CatalogError("ollama catalog entry key is required")
+    hydrated = copy.deepcopy(template)
+    entries = hydrated["entries"]
+    entry = next((candidate for candidate in entries if candidate["key"] == entry_key), None)
+    if entry is None:
+        raise CatalogError(f"catalog has no entry for {entry_key!r}")
+    if entry["kind"] != "chat" or entry["source"] is None or entry["source"]["provider"] != "ollama":
+        raise CatalogError("ollama audit can hydrate only an Ollama chat entry")
+    if entry["acquisition"]["mode"] != "direct":
+        raise CatalogError("Ollama chat catalog entries must use direct provider acquisition")
+    identity = _audit_identity(audit, entry_key)
+    expected_revision = entry["source"]["revision"]
+    if expected_revision is not None and expected_revision != identity["manifest_sha256"]:
+        raise CatalogError("local Ollama manifest does not match the catalog source revision")
+    entry["provider_identity"] = identity
+    entry["source"]["revision"] = identity["manifest_sha256"]
+    entry["storage"]["download_size_bytes"] = identity["size_bytes"]
+    entry["storage"]["install_size_bytes"] = identity["size_bytes"]
+    entry["status"] = "downloadable"
+    entry["blocked_reasons"] = []
+    entry["provenance"]["status"] = "audited"
+    entry["provenance"]["notes"] = (
+        "Official Ollama/Qwen metadata and Apache-2.0 license were audited. "
+        "A local Ollama pull audit captured the exact /api/tags digest and size "
+        "and matching registry config/layer identities; Ollama owns the provider "
+        "store and Jinx never mirrors model weights."
+    )
+    return validate_catalog(hydrated)
+
+
 def _report_json(report: CatalogReport) -> dict[str, object]:
     return {
         "catalog_id": report.catalog_id,
@@ -729,6 +859,18 @@ def build_parser() -> argparse.ArgumentParser:
     verify_parser.add_argument("--key-id", required=True)
     verify_parser.add_argument("--client-version")
     verify_parser.add_argument("--development", action="store_true", help="allow example-only placeholders")
+
+    audit_parser = subparsers.add_parser(
+        "audit-ollama",
+        help="audit an already-pulled Ollama model and generate a catalog payload ready for signing",
+    )
+    audit_parser.add_argument("catalog", type=Path, help="fail-closed catalog template")
+    audit_parser.add_argument("--entry-key", required=True, help="Ollama chat entry to hydrate")
+    audit_parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    audit_parser.add_argument("--registry-url", default="https://registry.ollama.ai")
+    audit_parser.add_argument("--timeout", type=float, default=30.0)
+    audit_parser.add_argument("--output", required=True, type=Path, help="new catalog payload for signing")
+    audit_parser.add_argument("--audit-output", type=Path, help="optional new machine-readable audit evidence file")
     return parser
 
 
@@ -770,6 +912,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             print(f"verified catalog envelope: {args.envelope}")
             _print_report(verified.report)
+            return 0
+        if args.command == "audit-ollama":
+            output_paths = [args.output]
+            if args.audit_output is not None:
+                output_paths.append(args.audit_output)
+            resolved_paths = [path.resolve() for path in output_paths]
+            if len(set(resolved_paths)) != len(resolved_paths):
+                raise CatalogError("generated catalog and audit evidence must use different paths")
+            if any(path.exists() for path in output_paths):
+                raise CatalogError("refusing to overwrite an existing generated catalog or audit evidence file")
+            audit = _run_ollama_audit(
+                args.entry_key,
+                ollama_url=args.ollama_url,
+                registry_url=args.registry_url,
+                timeout=args.timeout,
+            )
+            hydrated = hydrate_ollama_catalog(load_json(args.catalog), args.entry_key, audit)
+            _write_json_exclusive(args.output, hydrated)
+            if args.audit_output is not None:
+                _write_json_exclusive(args.audit_output, audit)
+            print(f"generated Ollama catalog payload: {args.output}")
+            if args.audit_output is not None:
+                print(f"wrote Ollama catalog audit: {args.audit_output}")
+            print("catalog payload is ready for an external signing step")
             return 0
     except SigningUnavailable as exc:
         print(f"error: {exc}", file=sys.stderr)

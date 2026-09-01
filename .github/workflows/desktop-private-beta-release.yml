@@ -1,0 +1,967 @@
+name: Jinx desktop private-beta release assembly (unsigned candidate)
+
+# This workflow assembles a draft-ready, unsigned private-beta bundle. It
+# never creates a GitHub Release, pushes a tag, or signs a Windows binary. The
+# persistent URLs written into the candidate become valid only after a human
+# uploads these exact files to the future release tag supplied at dispatch.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Future GitHub release tag used to derive persistent asset URLs"
+        required: true
+        default: "desktop-beta-v0.1.0"
+        type: string
+      app_version:
+        description: "Tauri application version to build"
+        required: true
+        default: "0.1.0"
+        type: string
+      api_version:
+        description: "FastAPI desktop handshake version bound into the manifest"
+        required: true
+        default: "0.1.0"
+        type: string
+      runtime_version:
+        description: "Signed beta runtime-manifest version"
+        required: true
+        default: "2026.08.0"
+        type: string
+      catalog_version:
+        description: "Signed beta model-catalog version"
+        required: true
+        default: "2026.08.0"
+        type: string
+      backend_run_id:
+        description: "Immutable successful backend-bundle workflow run ID"
+        required: true
+        default: "33461104162"
+        type: string
+      ollama_run_id:
+        description: "Immutable successful Ollama runtime workflow run ID"
+        required: true
+        default: "33460504398"
+        type: string
+      installer_run_id:
+        description: "Immutable successful unsigned-installer baseline run ID"
+        required: true
+        default: "33461212659"
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: jinx-desktop-private-beta-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  assemble:
+    name: Assemble Windows 11 private-beta release candidate
+    runs-on: windows-2022
+    timeout-minutes: 120
+    environment:
+      name: desktop-private-beta-release
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+      JINX_DESKTOP_VERSION: ${{ inputs.app_version }}
+      JINX_DESKTOP_API_VERSION: ${{ inputs.api_version }}
+      JINX_RUNTIME_VERSION: ${{ inputs.runtime_version }}
+      JINX_CATALOG_VERSION: ${{ inputs.catalog_version }}
+      JINX_RELEASE_TAG: ${{ inputs.release_tag }}
+      JINX_BACKEND_RUN_ID: ${{ inputs.backend_run_id }}
+      JINX_OLLAMA_RUN_ID: ${{ inputs.ollama_run_id }}
+      JINX_INSTALLER_RUN_ID: ${{ inputs.installer_run_id }}
+      JINX_ASSEMBLY_ROOT: ${{ runner.temp }}\jinx-desktop-private-beta-${{ github.run_id }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.12.0"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12.8"
+          cache: pip
+          cache-dependency-path: |
+            api/requirements.txt
+            api/requirements-dev.txt
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # pinned commit
+        with:
+          toolchain: "1.98.0"
+          target: x86_64-pc-windows-msvc
+          components: rustfmt
+
+      - name: Install JavaScript dependencies
+        run: npm ci
+
+      - name: Validate dispatch contract and derive persistent release URLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $semver = '^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$'
+          foreach ($pair in @(
+            @($env:JINX_DESKTOP_VERSION, "app_version"),
+            @($env:JINX_DESKTOP_API_VERSION, "api_version"),
+            @($env:JINX_RUNTIME_VERSION, "runtime_version"),
+            @($env:JINX_CATALOG_VERSION, "catalog_version")
+          )) {
+            if ([string]::IsNullOrWhiteSpace([string]$pair[0]) -or [string]$pair[0] -notmatch $semver) {
+              throw "$($pair[1]) must be a concrete semantic version"
+            }
+          }
+          if ($env:JINX_DESKTOP_VERSION -notmatch '^0\.1\.') {
+            throw "the checked-in beta compatibility range only accepts 0.1.x app versions"
+          }
+          if ($env:JINX_RELEASE_TAG -notmatch '^desktop-beta-v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
+            throw "release_tag must match desktop-beta-v<semver>"
+          }
+          if ($env:JINX_RELEASE_TAG -notmatch ('^desktop-beta-v' + [regex]::Escape($env:JINX_DESKTOP_VERSION) + '(?:$|-)')) {
+            throw "release_tag must identify the selected app_version"
+          }
+          foreach ($pair in @(
+            @($env:JINX_BACKEND_RUN_ID, "backend_run_id"),
+            @($env:JINX_OLLAMA_RUN_ID, "ollama_run_id"),
+            @($env:JINX_INSTALLER_RUN_ID, "installer_run_id")
+          )) {
+            if ([string]$pair[0] -notmatch '^[1-9][0-9]{4,}$') {
+              throw "$($pair[1]) must be an immutable numeric workflow run ID"
+            }
+          }
+          $planPath = Join-Path $env:GITHUB_WORKSPACE "desktop-private-beta-release\release-plan.json"
+          $catalogPath = Join-Path $env:GITHUB_WORKSPACE "desktop-private-beta-release\catalog.json"
+          foreach ($path in @($planPath, $catalogPath)) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "required release input is missing: $path" }
+            if ([IO.Path]::GetFullPath($path) -match '[\\/]development([\\/]|$)|[\\/]fixture([\\/]|$)') {
+              throw "release input cannot be a development fixture: $path"
+            }
+          }
+          $plan = Get-Content -Raw -LiteralPath $planPath | ConvertFrom-Json
+          if ($plan.schema -cne "jinx.desktop-private-beta-release-plan" -or [int]$plan.schema_version -ne 1 -or $plan.channel -cne "beta") {
+            throw "release plan schema/channel is unsupported"
+          }
+          if ([string]$plan.publication.workflow_may_create_release -ne "False" -or [string]$plan.publication.workflow_may_push -ne "False") {
+            throw "release plan publication guard must remain false"
+          }
+          if ([string]$plan.catalog.starter_model_key -cne "qwen3.5:9b" -or
+              [string]$plan.catalog.audit.command -cne "python scripts/model_catalog.py audit-ollama" -or
+              [string]$plan.catalog.audit.runtime_archive -cne "ollama-windows-amd64.zip" -or
+              [string]$plan.catalog.audit.registry_url -cne "https://registry.ollama.ai" -or
+              [bool]$plan.catalog.audit.requires_fresh_isolated_model_store -ne $true -or
+              [bool]$plan.catalog.audit.pull_required -ne $true -or
+              [string]$plan.catalog.audit.audit_evidence -cne "evidence/ollama-catalog-audit.json" -or
+              [string]$plan.catalog.audit.audited_catalog -cne "evidence/catalog-audited.json") {
+            throw "release plan live Ollama audit contract is unsupported"
+          }
+          $assetBase = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:JINX_RELEASE_TAG"
+          $candidate = Join-Path $env:JINX_ASSEMBLY_ROOT "release-candidate"
+          $assets = Join-Path $candidate "assets"
+          $evidence = Join-Path $candidate "evidence"
+          $metadata = Join-Path $candidate "metadata"
+          New-Item -ItemType Directory -Force -Path $assets, $evidence, $metadata | Out-Null
+          Copy-Item -LiteralPath $planPath -Destination (Join-Path $metadata "release-plan.json")
+          Copy-Item -LiteralPath $catalogPath -Destination (Join-Path $metadata "catalog-source.json")
+          "JINX_RELEASE_ASSET_BASE_URL=$assetBase" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_ASSEMBLY_CANDIDATE=$candidate" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_ASSEMBLY_ASSETS=$assets" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_ASSEMBLY_EVIDENCE=$evidence" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_ASSEMBLY_METADATA=$metadata" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_RELEASE_PLAN_PATH=$planPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_CATALOG_SOURCE_PATH=$catalogPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Download exact backend publisher artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: jinx-backend-bundle-${{ inputs.backend_run_id }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.backend_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}\jinx-desktop-private-beta-${{ github.run_id }}\backend-source
+
+      - name: Download exact Ollama publisher artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: jinx-ollama-runtime-${{ inputs.ollama_run_id }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.ollama_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}\jinx-desktop-private-beta-${{ github.run_id }}\ollama-source
+
+      - name: Download exact unsigned installer baseline artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: jinx-desktop-private-beta-unsigned-${{ inputs.installer_run_id }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.installer_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}\jinx-desktop-private-beta-${{ github.run_id }}\installer-baseline
+
+      - name: Verify and stage exact publisher bytes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $assembly = $env:JINX_ASSEMBLY_ROOT
+          $backendRoot = Join-Path $assembly "backend-source"
+          $ollamaRoot = Join-Path $assembly "ollama-source"
+          $baselineRoot = Join-Path $assembly "installer-baseline"
+          $backendLock = Get-Content -Raw -LiteralPath "backend-bundle/private-beta/lock.json" | ConvertFrom-Json
+          $ollamaLock = Get-Content -Raw -LiteralPath "ollama-runtime/private-beta/lock.json" | ConvertFrom-Json
+          python scripts/ollama_runtime.py validate ollama-runtime/private-beta/lock.json
+          if ($LASTEXITCODE -ne 0) { throw "Ollama runtime lock verification failed" }
+
+          $backendName = "jinx-backend-$($backendLock.bundle_version)-windows-x86_64.zip"
+          $backendZips = @(Get-ChildItem -LiteralPath $backendRoot -Recurse -File | Where-Object { $_.Extension -ieq ".zip" })
+          if ($backendZips.Count -ne 1 -or $backendZips[0].Name -cne $backendName) {
+            throw "backend publisher artifact must contain exactly $backendName"
+          }
+          $backendArchive = $backendZips[0]
+          python scripts/backend_bundle.py verify $backendArchive.FullName
+          if ($LASTEXITCODE -ne 0) { throw "backend bundle does not match its audited layout" }
+          $backendMetadataDirs = @(Get-ChildItem -LiteralPath $backendRoot -Recurse -Directory | Where-Object { $_.Name -ceq "$backendName.metadata" })
+          if ($backendMetadataDirs.Count -ne 1) { throw "backend publisher artifact must contain one $backendName.metadata directory" }
+          $backendMetadata = $backendMetadataDirs[0]
+          $backendSidecars = @("bundle.json", "inventory.json", "provenance.json", "sbom.cyclonedx.json", "THIRD-PARTY-NOTICES.txt")
+          foreach ($name in $backendSidecars) {
+            $matches = @(Get-ChildItem -LiteralPath $backendMetadata.FullName -Recurse -File | Where-Object { $_.Name -ceq $name })
+            if ($matches.Count -ne 1) { throw "backend metadata is missing exactly one $name" }
+          }
+          $backendRecord = Get-Content -Raw -LiteralPath (Join-Path $backendMetadata.FullName "bundle.json") | ConvertFrom-Json
+          $backendInventory = Get-Content -Raw -LiteralPath (Join-Path $backendMetadata.FullName "inventory.json") | ConvertFrom-Json
+          if ([string]$backendRecord.bundle_version -cne [string]$backendLock.bundle_version -or [string]$backendInventory.bundle_version -cne [string]$backendLock.bundle_version) {
+            throw "backend sidecar version does not match the locked bundle"
+          }
+          $backendBase = [IO.Path]::GetFileNameWithoutExtension($backendName)
+          $backendDestination = Join-Path $env:JINX_ASSEMBLY_ASSETS $backendName
+          Copy-Item -LiteralPath $backendArchive.FullName -Destination $backendDestination
+          $backendSidecarAssets = [ordered]@{}
+          foreach ($name in $backendSidecars) {
+            $source = Join-Path $backendMetadata.FullName $name
+            $destinationName = "$backendBase-$name"
+            $destination = Join-Path $env:JINX_ASSEMBLY_ASSETS $destinationName
+            Copy-Item -LiteralPath $source -Destination $destination
+            $backendSidecarAssets[$name] = $destinationName
+          }
+
+          $ollamaName = "ollama-windows-amd64.zip"
+          $ollamaZips = @(Get-ChildItem -LiteralPath $ollamaRoot -Recurse -File | Where-Object { $_.Extension -ieq ".zip" })
+          if ($ollamaZips.Count -ne 1 -or $ollamaZips[0].Name -cne $ollamaName) {
+            throw "Ollama publisher artifact must contain exactly $ollamaName"
+          }
+          $ollamaArchive = $ollamaZips[0]
+          $ollamaSourceFiles = [ordered]@{}
+          foreach ($name in @("sha256sum.txt", "LICENSE.txt", "runtime.json", "audit.json")) {
+            $matches = @(Get-ChildItem -LiteralPath $ollamaRoot -Recurse -File | Where-Object { $_.Name -ceq $name })
+            if ($matches.Count -ne 1) { throw "Ollama publisher artifact is missing exactly one $name" }
+            $ollamaSourceFiles[$name] = $matches[0].FullName
+          }
+          $ollamaStage = Join-Path $assembly "ollama-staged"
+          python scripts/ollama_runtime.py stage ollama-runtime/private-beta/lock.json `
+            --archive $ollamaArchive.FullName `
+            --checksum $ollamaSourceFiles["sha256sum.txt"] `
+            --license $ollamaSourceFiles["LICENSE.txt"] `
+            --output-dir $ollamaStage
+          if ($LASTEXITCODE -ne 0) { throw "Ollama archive/staging verification failed" }
+          foreach ($name in @("ollama-windows-amd64.zip", "sha256sum.txt", "LICENSE.txt", "runtime.json", "audit.json")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $ollamaStage $name) -PathType Leaf)) { throw "staged Ollama runtime is missing $name" }
+          }
+          $ollamaHash = (Get-FileHash -LiteralPath (Join-Path $ollamaStage $ollamaName) -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($ollamaHash -cne [string]$ollamaLock.artifact.sha256) { throw "Ollama archive SHA-256 differs from the lock" }
+          $ollamaBase = [IO.Path]::GetFileNameWithoutExtension($ollamaName)
+          foreach ($mapping in @(
+            @($ollamaName, $ollamaName),
+            @("sha256sum.txt", "$ollamaBase-sha256sum.txt"),
+            @("LICENSE.txt", "$ollamaBase-LICENSE.txt"),
+            @("runtime.json", "$ollamaBase-runtime.json"),
+            @("audit.json", "$ollamaBase-audit.json")
+          )) {
+            Copy-Item -LiteralPath (Join-Path $ollamaStage $mapping[0]) -Destination (Join-Path $env:JINX_ASSEMBLY_ASSETS $mapping[1])
+          }
+
+          $installerName = "Jinx_$($env:JINX_DESKTOP_VERSION)_x64-setup.exe"
+          $baselineInstallers = @(Get-ChildItem -LiteralPath $baselineRoot -Recurse -File | Where-Object { $_.Name -ceq $installerName })
+          if ($baselineInstallers.Count -ne 1) { throw "installer baseline must contain exactly $installerName" }
+          $baselineEvidence = Join-Path $env:JINX_ASSEMBLY_EVIDENCE "installer-baseline.json"
+          $baselineSize = (Get-Item -LiteralPath $baselineInstallers[0].FullName).Length
+          $baselineHash = (Get-FileHash -LiteralPath $baselineInstallers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          python scripts/desktop_release.py verify-installer --installer $baselineInstallers[0].FullName --version $env:JINX_DESKTOP_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "unsigned installer baseline verification failed" }
+          [ordered]@{
+            schema = "jinx.desktop-private-beta-installer-baseline"
+            run_id = "${{ inputs.installer_run_id }}"
+            artifact = "jinx-desktop-private-beta-unsigned-${{ inputs.installer_run_id }}"
+            filename = $installerName
+            size_bytes = [int64]$baselineSize
+            sha256 = $baselineHash
+          } | ConvertTo-Json -Depth 8 | Out-File -LiteralPath $baselineEvidence -Encoding utf8
+          [ordered]@{
+            schema = "jinx.desktop-private-beta-source-runs"
+            backend = [ordered]@{ run_id = "${{ inputs.backend_run_id }}"; artifact = "jinx-backend-bundle-${{ inputs.backend_run_id }}"; filename = $backendName; sha256 = (Get-FileHash -LiteralPath $backendDestination -Algorithm SHA256).Hash.ToLowerInvariant() }
+            ollama = [ordered]@{ run_id = "${{ inputs.ollama_run_id }}"; artifact = "jinx-ollama-runtime-${{ inputs.ollama_run_id }}"; filename = $ollamaName; sha256 = $ollamaHash }
+            installer_baseline = [ordered]@{ run_id = "${{ inputs.installer_run_id }}"; artifact = "jinx-desktop-private-beta-unsigned-${{ inputs.installer_run_id }}"; filename = $installerName; sha256 = $baselineHash }
+          } | ConvertTo-Json -Depth 8 | Out-File -LiteralPath (Join-Path $env:JINX_ASSEMBLY_EVIDENCE "source-runs.json") -Encoding utf8
+          "JINX_BACKEND_ASSET_NAME=$backendName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_BACKEND_ASSET_PATH=$backendDestination" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_BACKEND_VERSION=$($backendLock.bundle_version)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_BACKEND_SHA256=$((Get-FileHash -LiteralPath $backendDestination -Algorithm SHA256).Hash.ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_BACKEND_SIZE_BYTES=$((Get-Item -LiteralPath $backendDestination).Length)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_BACKEND_SIDECAR_BUNDLE=$($backendSidecarAssets['bundle.json'])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_BACKEND_SIDECAR_INVENTORY=$($backendSidecarAssets['inventory.json'])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_BACKEND_SIDECAR_PROVENANCE=$($backendSidecarAssets['provenance.json'])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_BACKEND_SIDECAR_SBOM=$($backendSidecarAssets['sbom.cyclonedx.json'])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_BACKEND_SIDECAR_NOTICES=$($backendSidecarAssets['THIRD-PARTY-NOTICES.txt'])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_OLLAMA_ASSET_NAME=$ollamaName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_OLLAMA_ASSET_PATH=$(Join-Path $env:JINX_ASSEMBLY_ASSETS $ollamaName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_OLLAMA_VERSION=$($ollamaLock.runtime_version)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_OLLAMA_SHA256=$ollamaHash" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_OLLAMA_SIZE_BYTES=$((Get-Item -LiteralPath (Join-Path $env:JINX_ASSEMBLY_ASSETS $ollamaName)).Length)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_OLLAMA_LICENSE_ASSET=$ollamaBase-LICENSE.txt" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_OLLAMA_RUNTIME_ASSET=$ollamaBase-runtime.json" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_OLLAMA_AUDIT_ASSET=$ollamaBase-audit.json" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_OLLAMA_CHECKSUM_ASSET=$ollamaBase-sha256sum.txt" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Audit the exact Ollama runtime and live beta starter model
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $auditRoot = Join-Path $env:JINX_ASSEMBLY_ROOT "ollama-catalog-audit"
+          $runtimeRoot = Join-Path $auditRoot "runtime"
+          $modelRoot = Join-Path $auditRoot "models"
+          $temporaryRoot = Join-Path $auditRoot "temp"
+          $logRoot = Join-Path $auditRoot "logs"
+          $auditedCatalog = Join-Path $auditRoot "catalog-audited.json"
+          $auditEvidence = Join-Path $env:JINX_ASSEMBLY_EVIDENCE "ollama-catalog-audit.json"
+          $auditCatalogEvidence = Join-Path $env:JINX_ASSEMBLY_EVIDENCE "catalog-audited.json"
+          $starterModel = "qwen3.5:9b"
+          foreach ($directory in @($auditRoot, $runtimeRoot, $modelRoot, $temporaryRoot, $logRoot)) {
+            New-Item -ItemType Directory -Force -LiteralPath $directory | Out-Null
+          }
+          if (@(Get-ChildItem -LiteralPath $modelRoot -Force -ErrorAction Stop).Count -ne 0) {
+            throw "isolated Ollama model store must start empty"
+          }
+          if (@(Get-ChildItem -LiteralPath $runtimeRoot -Force -ErrorAction Stop).Count -ne 0) {
+            throw "isolated Ollama runtime directory must start empty"
+          }
+          $archive = Get-Item -LiteralPath $env:JINX_OLLAMA_ASSET_PATH -Force -ErrorAction Stop
+          if (($archive.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "the exact staged Ollama archive must not be a reparse-point"
+          }
+          if (-not $archive.PSIsContainer -and $archive.Length -gt 0) {
+            Expand-Archive -LiteralPath $archive.FullName -DestinationPath $runtimeRoot -Force
+          } else {
+            throw "the exact staged Ollama archive is not a non-empty file"
+          }
+          $extracted = @(Get-ChildItem -LiteralPath $runtimeRoot -Recurse -Force -ErrorAction Stop)
+          foreach ($item in $extracted) {
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+              throw "isolated Ollama extraction contains a reparse-point"
+            }
+          }
+          $ollamaExecutables = @(Get-ChildItem -LiteralPath $runtimeRoot -Recurse -File -Force | Where-Object { $_.Name -ceq "ollama.exe" })
+          if ($ollamaExecutables.Count -ne 1) { throw "exact Ollama runtime must contain one ollama.exe" }
+          $ollamaExecutable = $ollamaExecutables[0]
+
+          function Start-IsolatedOllamaProcess {
+            param(
+              [string[]]$Arguments,
+              [string]$StdoutPath,
+              [string]$StderrPath,
+              [string]$Description,
+              [hashtable]$Environment
+            )
+            $startInfo = [Diagnostics.ProcessStartInfo]::new()
+            $startInfo.FileName = $ollamaExecutable.FullName
+            $startInfo.WorkingDirectory = $runtimeRoot
+            $startInfo.UseShellExecute = $false
+            $startInfo.CreateNoWindow = $true
+            $startInfo.RedirectStandardOutput = $true
+            $startInfo.RedirectStandardError = $true
+            $startInfo.Environment.Clear()
+            foreach ($entry in $Environment.GetEnumerator()) {
+              if ([string]::IsNullOrWhiteSpace([string]$entry.Key) -or [string]::IsNullOrWhiteSpace([string]$entry.Value)) {
+                throw "$Description has an invalid isolated child environment"
+              }
+              $startInfo.Environment[[string]$entry.Key] = [string]$entry.Value
+            }
+            foreach ($argument in $Arguments) { $startInfo.ArgumentList.Add([string]$argument) }
+            $process = [Diagnostics.Process]::new()
+            $process.StartInfo = $startInfo
+            if (-not $process.Start()) { throw "could not start $Description" }
+            [pscustomobject]@{
+              Process = $process
+              StdoutTask = $process.StandardOutput.ReadToEndAsync()
+              StderrTask = $process.StandardError.ReadToEndAsync()
+              StdoutPath = $StdoutPath
+              StderrPath = $StderrPath
+              Description = $Description
+            }
+          }
+          function Save-IsolatedOllamaLogs {
+            param([object]$Handle)
+            if ($null -eq $Handle) { return }
+            try { [IO.File]::WriteAllText($Handle.StdoutPath, [string]$Handle.StdoutTask.GetAwaiter().GetResult(), [Text.Encoding]::UTF8) } catch { }
+            try { [IO.File]::WriteAllText($Handle.StderrPath, [string]$Handle.StderrTask.GetAwaiter().GetResult(), [Text.Encoding]::UTF8) } catch { }
+          }
+          function Stop-IsolatedOllamaProcess {
+            param([object]$Handle)
+            if ($null -eq $Handle) { return }
+            try {
+              if (-not $Handle.Process.HasExited) { $Handle.Process.Kill($true) }
+              $null = $Handle.Process.WaitForExit(10000)
+            } catch { }
+            Save-IsolatedOllamaLogs $Handle
+            $Handle.Process.Dispose()
+          }
+          function Wait-IsolatedOllama {
+            param([string]$Uri, [object]$Handle, [int]$TimeoutSeconds)
+            $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+            while ((Get-Date) -lt $deadline) {
+              if ($Handle.Process.HasExited) { throw "isolated Ollama exited before becoming ready" }
+              try { return Invoke-RestMethod -Uri $Uri -TimeoutSec 5 -ErrorAction Stop } catch { Start-Sleep -Milliseconds 500 }
+            }
+            throw "isolated Ollama did not become ready before timeout"
+          }
+
+          $portListener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+          try {
+            $portListener.Start()
+            $ollamaPort = [int]$portListener.LocalEndpoint.Port
+          } finally { $portListener.Stop() }
+          $ollamaUrl = "http://127.0.0.1:$ollamaPort"
+          $isolatedEnvironment = @{
+            OLLAMA_HOST = "127.0.0.1:$ollamaPort"
+            OLLAMA_MODELS = $modelRoot
+            HOME = $auditRoot
+            USERPROFILE = $auditRoot
+            TEMP = $temporaryRoot
+            TMP = $temporaryRoot
+            PATH = (($runtimeRoot), ($env:SystemRoot + "\System32")) -join ";"
+            SystemRoot = $env:SystemRoot
+            windir = $env:windir
+          }
+          $serve = $null
+          $pull = $null
+          try {
+            $serve = Start-IsolatedOllamaProcess @("serve") (Join-Path $logRoot "serve.stdout.log") (Join-Path $logRoot "serve.stderr.log") "isolated Ollama server" $isolatedEnvironment
+            $null = Wait-IsolatedOllama ($ollamaUrl + "/api/tags") $serve 180
+            $before = Invoke-RestMethod -Uri ($ollamaUrl + "/api/tags") -TimeoutSec 30 -ErrorAction Stop
+            $existing = @($before.models | Where-Object { ([string]$_.model -ceq $starterModel) -or ([string]$_.name -ceq $starterModel) })
+            if ($existing.Count -ne 0) { throw "fresh isolated Ollama model storage already contains $starterModel" }
+
+            $pull = Start-IsolatedOllamaProcess @("pull", $starterModel) (Join-Path $logRoot "pull.stdout.log") (Join-Path $logRoot "pull.stderr.log") "isolated Ollama starter pull" $isolatedEnvironment
+            $pullDeadline = (Get-Date).AddSeconds(5400)
+            while (-not $pull.Process.HasExited -and (Get-Date) -lt $pullDeadline) { Start-Sleep -Seconds 2 }
+            if (-not $pull.Process.HasExited) {
+              $pull.Process.Kill($true)
+              throw "isolated Ollama starter pull exceeded its timeout"
+            }
+            $pullExitCode = $pull.Process.ExitCode
+            Save-IsolatedOllamaLogs $pull
+            if ($pullExitCode -ne 0) { throw "isolated Ollama starter pull failed; refusing to sign an unaudited catalog" }
+            $pull.Process.Dispose()
+            $pull = $null
+
+            $after = Invoke-RestMethod -Uri ($ollamaUrl + "/api/tags") -TimeoutSec 30 -ErrorAction Stop
+            $tagRecords = @($after.models | Where-Object { ([string]$_.model -ceq $starterModel) -or ([string]$_.name -ceq $starterModel) })
+            if ($tagRecords.Count -ne 1) { throw "isolated Ollama did not expose exactly one pulled $starterModel record" }
+            if ([string]$tagRecords[0].digest -notmatch '^[0-9a-fA-F]{64}$' -or [int64]$tagRecords[0].size -le 0) {
+              throw "isolated Ollama starter record has no exact digest and positive size"
+            }
+
+            python scripts/model_catalog.py audit-ollama $env:JINX_CATALOG_SOURCE_PATH `
+              --entry-key $starterModel `
+              --ollama-url $ollamaUrl `
+              --registry-url https://registry.ollama.ai `
+              --timeout 60 `
+              --output $auditedCatalog `
+              --audit-output $auditEvidence
+            if ($LASTEXITCODE -ne 0) { throw "live Ollama catalog audit failed; refusing to sign an unaudited catalog" }
+            $audited = Get-Content -Raw -LiteralPath $auditedCatalog | ConvertFrom-Json
+            $audit = Get-Content -Raw -LiteralPath $auditEvidence | ConvertFrom-Json
+            $sourceCatalog = Get-Content -Raw -LiteralPath $env:JINX_CATALOG_SOURCE_PATH | ConvertFrom-Json
+            $plan = Get-Content -Raw -LiteralPath $env:JINX_RELEASE_PLAN_PATH | ConvertFrom-Json
+            if ([string]$plan.catalog.starter_model_key -cne $starterModel) { throw "release plan starter model does not match the designated beta model" }
+            $sourceEntries = @($sourceCatalog.entries | Where-Object { [string]$_.key -ceq $starterModel })
+            if ($sourceEntries.Count -ne 1) { throw "source catalog must contain exactly one $starterModel entry" }
+            $expectedIdentity = $sourceEntries[0].provider_identity
+            if ([string]$sourceEntries[0].source.revision -cne [string]$expectedIdentity.manifest_sha256) {
+              throw "source catalog starter revision is not bound to its expected provider identity"
+            }
+            $entries = @($audited.entries | Where-Object { [string]$_.key -ceq $starterModel })
+            if ($entries.Count -ne 1) { throw "audited catalog must contain exactly one $starterModel entry" }
+            $entry = $entries[0]
+            $identity = $entry.provider_identity
+            $auditIdentity = $audit.provider_identity
+            if ([string]$entry.kind -cne "chat" -or [string]$entry.status -cne "downloadable" -or [string]$entry.provenance.status -cne "audited") {
+              throw "audited starter catalog entry is not downloadable audited chat metadata"
+            }
+            if ([string]$identity.provider -cne "ollama" -or [string]$identity.model -cne $starterModel -or
+                [string]$entry.source.revision -cne [string]$identity.manifest_sha256 -or
+                [string]$identity.manifest_sha256 -notmatch '^[0-9a-f]{64}$' -or
+                [int64]$identity.size_bytes -le 0 -or
+                [string]$auditIdentity.provider -cne "ollama" -or [string]$auditIdentity.model -cne $starterModel -or
+                [string]$auditIdentity.manifest_sha256 -cne [string]$identity.manifest_sha256 -or
+                [int64]$auditIdentity.size_bytes -ne [int64]$identity.size_bytes -or
+                [string]$identity.manifest_sha256 -cne [string]$expectedIdentity.manifest_sha256 -or
+                [int64]$identity.size_bytes -ne [int64]$expectedIdentity.size_bytes -or
+                [string]$tagRecords[0].digest -cne [string]$identity.manifest_sha256 -or
+                [int64]$tagRecords[0].size -ne [int64]$identity.size_bytes) {
+              throw "live Ollama identity does not match the exact checked-in qwen3.5:9b identity"
+            }
+            if ([int64]$entry.storage.download_size_bytes -ne [int64]$identity.size_bytes -or
+                [int64]$entry.storage.install_size_bytes -ne [int64]$identity.size_bytes) {
+              throw "audited starter catalog storage sizes do not match the provider identity"
+            }
+            $catalogLayers = @($identity.layers)
+            $auditLayers = @($auditIdentity.layers)
+            $expectedLayers = @($expectedIdentity.layers)
+            if ($catalogLayers.Count -eq 0 -or $catalogLayers.Count -ne $auditLayers.Count -or $catalogLayers.Count -ne $expectedLayers.Count) {
+              throw "audited catalog layer set is not the exact checked-in qwen3.5:9b layer set"
+            }
+            for ($index = 0; $index -lt $catalogLayers.Count; $index++) {
+              if ([string]$catalogLayers[$index].id -cne [string]$auditLayers[$index].id -or
+                  [string]$catalogLayers[$index].sha256 -cne [string]$auditLayers[$index].sha256 -or
+                  [int64]$catalogLayers[$index].size_bytes -ne [int64]$auditLayers[$index].size_bytes -or
+                  [string]$catalogLayers[$index].id -cne [string]$expectedLayers[$index].id -or
+                  [string]$catalogLayers[$index].sha256 -cne [string]$expectedLayers[$index].sha256 -or
+                  [int64]$catalogLayers[$index].size_bytes -ne [int64]$expectedLayers[$index].size_bytes) {
+                throw "audited catalog layer identity differs from the exact checked-in qwen3.5:9b layers"
+              }
+            }
+            python scripts/model_catalog.py validate $auditedCatalog
+            if ($LASTEXITCODE -ne 0) { throw "audited catalog payload failed production validation" }
+            Copy-Item -LiteralPath $auditedCatalog -Destination $auditCatalogEvidence
+            "JINX_CATALOG_AUDITED_PATH=$auditedCatalog" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "JINX_OLLAMA_CATALOG_AUDIT_PATH=$auditEvidence" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "JINX_OLLAMA_AUDIT_MODEL=$starterModel" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } finally {
+            Stop-IsolatedOllamaProcess $pull
+            Stop-IsolatedOllamaProcess $serve
+          }
+
+      - name: Generate and sign production beta runtime and catalog envelopes
+        shell: pwsh
+        env:
+          JINX_UPDATE_PUBLIC_KEY: ${{ secrets.JINX_UPDATE_PUBLIC_KEY }}
+          JINX_UPDATE_KEY_ID: ${{ secrets.JINX_UPDATE_KEY_ID }}
+          JINX_RUNTIME_MANIFEST_PRIVATE_KEY: ${{ secrets.JINX_RUNTIME_MANIFEST_PRIVATE_KEY }}
+          JINX_RUNTIME_MANIFEST_PUBLIC_KEY: ${{ secrets.JINX_RUNTIME_MANIFEST_PUBLIC_KEY }}
+          JINX_RUNTIME_MANIFEST_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_KEY_ID }}
+          JINX_MODEL_CATALOG_PRIVATE_KEY: ${{ secrets.JINX_MODEL_CATALOG_PRIVATE_KEY }}
+          JINX_MODEL_CATALOG_PUBLIC_KEY: ${{ secrets.JINX_MODEL_CATALOG_PUBLIC_KEY }}
+          JINX_MODEL_CATALOG_KEY_ID: ${{ secrets.JINX_MODEL_CATALOG_KEY_ID }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $requiredSecrets = @(
+            "JINX_UPDATE_PUBLIC_KEY", "JINX_UPDATE_KEY_ID",
+            "JINX_RUNTIME_MANIFEST_PRIVATE_KEY", "JINX_RUNTIME_MANIFEST_PUBLIC_KEY", "JINX_RUNTIME_MANIFEST_KEY_ID",
+            "JINX_MODEL_CATALOG_PRIVATE_KEY", "JINX_MODEL_CATALOG_PUBLIC_KEY", "JINX_MODEL_CATALOG_KEY_ID"
+          )
+          foreach ($name in $requiredSecrets) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) { throw "protected signing input is missing: $name" }
+          }
+          foreach ($name in @("JINX_UPDATE_KEY_ID", "JINX_RUNTIME_MANIFEST_KEY_ID", "JINX_MODEL_CATALOG_KEY_ID")) {
+            if ([Environment]::GetEnvironmentVariable($name) -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$' -or [Environment]::GetEnvironmentVariable($name) -match '(?i)development|placeholder|example') {
+              throw "protected signing key ID is malformed: $name"
+            }
+          }
+          $signingRoot = Join-Path $env:JINX_ASSEMBLY_ROOT "signing"
+          $runtimePayload = Join-Path $signingRoot "runtime-payload.json"
+          $catalogPayload = Join-Path $signingRoot "catalog-payload.json"
+          $runtimeEnvelope = Join-Path $signingRoot "jinx-runtime-manifest-$($env:JINX_DESKTOP_VERSION)-beta.json"
+          $catalogEnvelope = Join-Path $signingRoot "jinx-model-catalog-$($env:JINX_CATALOG_VERSION)-beta.json"
+          $runtimePrivate = Join-Path $signingRoot "runtime-private.pem"
+          $catalogPrivate = Join-Path $signingRoot "catalog-private.pem"
+          $runtimePublic = Join-Path $signingRoot "runtime-public.pub"
+          $catalogPublic = Join-Path $signingRoot "catalog-public.pub"
+          New-Item -ItemType Directory -Force -Path $signingRoot | Out-Null
+          if ([string]::IsNullOrWhiteSpace($env:JINX_CATALOG_AUDITED_PATH) -or [string]::IsNullOrWhiteSpace($env:JINX_OLLAMA_CATALOG_AUDIT_PATH)) {
+            throw "live Ollama catalog audit outputs are required before signing"
+          }
+          foreach ($path in @($env:JINX_CATALOG_AUDITED_PATH, $env:JINX_OLLAMA_CATALOG_AUDIT_PATH)) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "required live Ollama audit output is missing: $path" }
+          }
+          if ([IO.Path]::GetFullPath($env:JINX_CATALOG_AUDITED_PATH) -eq [IO.Path]::GetFullPath($env:JINX_CATALOG_SOURCE_PATH)) {
+            throw "audited catalog output must be distinct from the checked-in catalog source"
+          }
+          try {
+            [IO.File]::WriteAllText($runtimePrivate, $env:JINX_RUNTIME_MANIFEST_PRIVATE_KEY)
+            [IO.File]::WriteAllText($catalogPrivate, $env:JINX_MODEL_CATALOG_PRIVATE_KEY)
+            [IO.File]::WriteAllText($runtimePublic, $env:JINX_RUNTIME_MANIFEST_PUBLIC_KEY)
+            [IO.File]::WriteAllText($catalogPublic, $env:JINX_MODEL_CATALOG_PUBLIC_KEY)
+            $plan = Get-Content -Raw -LiteralPath $env:JINX_RELEASE_PLAN_PATH | ConvertFrom-Json
+            $catalog = Get-Content -Raw -LiteralPath $env:JINX_CATALOG_AUDITED_PATH | ConvertFrom-Json
+            $audit = Get-Content -Raw -LiteralPath $env:JINX_OLLAMA_CATALOG_AUDIT_PATH | ConvertFrom-Json
+            $sourceCatalog = Get-Content -Raw -LiteralPath $env:JINX_CATALOG_SOURCE_PATH | ConvertFrom-Json
+            $starterModel = [string]$plan.catalog.starter_model_key
+            if ($starterModel -cne "qwen3.5:9b" -or [string]$env:JINX_OLLAMA_AUDIT_MODEL -cne $starterModel) {
+              throw "signed catalog starter model is not the audited qwen3.5:9b identity"
+            }
+            $sourceEntries = @($sourceCatalog.entries | Where-Object { [string]$_.key -ceq $starterModel })
+            $auditedEntries = @($catalog.entries | Where-Object { [string]$_.key -ceq $starterModel })
+            if ($sourceEntries.Count -ne 1 -or $auditedEntries.Count -ne 1) {
+              throw "source and audited catalogs must contain exactly one starter model before signing"
+            }
+            $auditIdentity = $audit.provider_identity
+            $catalogIdentity = $auditedEntries[0].provider_identity
+            $expectedIdentity = $sourceEntries[0].provider_identity
+            if ([string]$audit.model -cne $starterModel -or [string]$audit.schema -cne "jinx.ollama-model-catalog-audit" -or
+                [int]$audit.schema_version -ne 1 -or
+                [string]$auditedEntries[0].kind -cne "chat" -or [string]$auditedEntries[0].status -cne "downloadable" -or
+                [string]$auditedEntries[0].provenance.status -cne "audited" -or
+                [string]$auditIdentity.provider -cne "ollama" -or [string]$auditIdentity.model -cne $starterModel -or
+                [string]$auditIdentity.manifest_sha256 -cne [string]$catalogIdentity.manifest_sha256 -or
+                [int64]$auditIdentity.size_bytes -ne [int64]$catalogIdentity.size_bytes -or
+                [string]$catalogIdentity.manifest_sha256 -cne [string]$expectedIdentity.manifest_sha256 -or
+                [int64]$catalogIdentity.size_bytes -ne [int64]$expectedIdentity.size_bytes -or
+                [string]$auditedEntries[0].source.revision -cne [string]$catalogIdentity.manifest_sha256 -or
+                [string]$audit.local.manifest_sha256 -cne [string]$auditIdentity.manifest_sha256 -or
+                [int64]$audit.local.size_bytes -ne [int64]$auditIdentity.size_bytes -or
+                [string]$audit.registry.manifest_sha256 -cne [string]$auditIdentity.manifest_sha256 -or
+                [int64]$audit.registry.size_bytes -ne [int64]$auditIdentity.size_bytes -or
+                $audit.verification.local_manifest_matches_registry -ne $true -or
+                $audit.verification.local_size_matches_config_and_layers -ne $true) {
+              throw "catalog signing input is not bound to the successful live Ollama audit"
+            }
+            $catalogLayers = @($catalogIdentity.layers)
+            $auditLayers = @($auditIdentity.layers)
+            $registryLayers = @($audit.registry.layers)
+            $expectedLayers = @($expectedIdentity.layers)
+            if ($catalogLayers.Count -eq 0 -or $catalogLayers.Count -ne $auditLayers.Count -or
+                $catalogLayers.Count -ne $registryLayers.Count -or $catalogLayers.Count -ne $expectedLayers.Count) {
+              throw "catalog signing input does not contain the exact audited qwen3.5:9b layer set"
+            }
+            for ($index = 0; $index -lt $catalogLayers.Count; $index++) {
+              if ([string]$catalogLayers[$index].id -cne [string]$auditLayers[$index].id -or
+                  [string]$catalogLayers[$index].sha256 -cne [string]$auditLayers[$index].sha256 -or
+                  [int64]$catalogLayers[$index].size_bytes -ne [int64]$auditLayers[$index].size_bytes -or
+                  [string]$catalogLayers[$index].id -cne [string]$registryLayers[$index].id -or
+                  [string]$catalogLayers[$index].sha256 -cne [string]$registryLayers[$index].sha256 -or
+                  [int64]$catalogLayers[$index].size_bytes -ne [int64]$registryLayers[$index].size_bytes -or
+                  [string]$catalogLayers[$index].id -cne [string]$expectedLayers[$index].id -or
+                  [string]$catalogLayers[$index].sha256 -cne [string]$expectedLayers[$index].sha256 -or
+                  [int64]$catalogLayers[$index].size_bytes -ne [int64]$expectedLayers[$index].size_bytes) {
+                throw "catalog signing input layer identity differs from the exact live audit"
+              }
+            }
+            $issuedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            $assetBase = $env:JINX_RELEASE_ASSET_BASE_URL
+            $backendNotice = "$assetBase/$env:JINX_BACKEND_SIDECAR_NOTICES"
+            $backendSbom = "$assetBase/$env:JINX_BACKEND_SIDECAR_SBOM"
+            $ollamaLicense = "$assetBase/$env:JINX_OLLAMA_LICENSE_ASSET"
+            $ollamaAudit = "$assetBase/$env:JINX_OLLAMA_AUDIT_ASSET"
+            $runtimeId = "jinx-desktop-$($env:JINX_DESKTOP_VERSION)-windows-x86_64"
+            $backendLock = Get-Content -Raw -LiteralPath "backend-bundle/private-beta/lock.json" | ConvertFrom-Json
+            $ollamaLock = Get-Content -Raw -LiteralPath "ollama-runtime/private-beta/lock.json" | ConvertFrom-Json
+            $backendArtifact = [ordered]@{
+              id = "backend-bundle"
+              component = "backend"
+              version = [string]$backendLock.bundle_version
+              url = "$assetBase/$env:JINX_BACKEND_ASSET_NAME"
+              download_name = $env:JINX_BACKEND_ASSET_NAME
+              size_bytes = [int64]$env:JINX_BACKEND_SIZE_BYTES
+              sha256 = $env:JINX_BACKEND_SHA256
+              license = [ordered]@{ spdx_id = "Apache-2.0"; notice_url = $backendNotice }
+              provenance = [ordered]@{
+                source_url = [string]$backendLock.api.source_url
+                source_revision = [string]$backendLock.api.source_revision
+                audit_status = "audited"
+                sbom_url = $backendSbom
+                notices_url = $backendNotice
+              }
+            }
+            $ollamaArtifact = [ordered]@{
+              id = "ollama-standalone"
+              component = "ollama"
+              version = [string]$ollamaLock.runtime_version
+              url = "$assetBase/$env:JINX_OLLAMA_ASSET_NAME"
+              download_name = $env:JINX_OLLAMA_ASSET_NAME
+              size_bytes = [int64]$env:JINX_OLLAMA_SIZE_BYTES
+              sha256 = $env:JINX_OLLAMA_SHA256
+              license = [ordered]@{ spdx_id = [string]$ollamaLock.license.spdx_id; notice_url = $ollamaLicense }
+              provenance = [ordered]@{
+                source_url = [string]$ollamaLock.source.url
+                source_revision = [string]$ollamaLock.source.revision
+                audit_status = "audited"
+                sbom_url = $ollamaAudit
+                notices_url = $ollamaLicense
+              }
+            }
+            $runtime = [ordered]@{
+              schema = "jinx.runtime-manifest"
+              schema_version = 1
+              manifest_id = $runtimeId
+              release = [ordered]@{ app_version = $env:JINX_DESKTOP_VERSION; runtime_version = $env:JINX_RUNTIME_VERSION; channel = "beta"; issued_at = $issuedAt }
+              target = [ordered]@{
+                os = [string]$plan.runtime_manifest.target.os
+                arch = [string]$plan.runtime_manifest.target.arch
+                min_windows_build = [string]$plan.runtime_manifest.target.min_windows_build
+                gpu = [ordered]@{ vendor = [string]$plan.runtime_manifest.target.gpu.vendor; min_driver = [string]$plan.runtime_manifest.target.gpu.min_driver }
+              }
+              compatibility = [ordered]@{
+                api_version = $env:JINX_DESKTOP_API_VERSION
+                manifest_version = $env:JINX_RUNTIME_VERSION
+                client_min_version = [string]$plan.runtime_manifest.compatibility.client_min_version
+                client_max_version = [string]$plan.runtime_manifest.compatibility.client_max_version
+                required_components = @("backend", "ollama", "webview2")
+                required_capabilities = @("chat")
+                capabilities = [ordered]@{
+                  chat = [ordered]@{ status = "supported"; requires = @("backend", "ollama") }
+                  image = [ordered]@{ status = "unavailable"; requires = @() }
+                  video = [ordered]@{ status = "unavailable"; requires = @() }
+                }
+              }
+              components = [ordered]@{
+                backend = [ordered]@{ version = [string]$backendLock.bundle_version; strategy = "jinx-bundle"; artifact_ids = @("backend-bundle") }
+                ollama = [ordered]@{ version = [string]$ollamaLock.runtime_version; strategy = "official-standalone"; artifact_ids = @("ollama-standalone") }
+                comfyui = [ordered]@{ version = [string]$plan.runtime_manifest.components.comfyui.version; strategy = "separate-process"; artifact_ids = @() }
+                webview2 = [ordered]@{ version = "0.0.0"; strategy = "microsoft-evergreen-bootstrapper"; artifact_ids = @() }
+              }
+              artifacts = @($backendArtifact, $ollamaArtifact)
+              bundled_models = @()
+              rollback = [ordered]@{
+                minimum_previous_manifest_version = [string]$plan.runtime_manifest.rollback.minimum_previous_manifest_version
+                database_snapshot_required = [bool]$plan.runtime_manifest.rollback.database_snapshot_required
+                retain_previous_runtime = [bool]$plan.runtime_manifest.rollback.retain_previous_runtime
+                migration_compatibility = [string]$plan.runtime_manifest.rollback.migration_compatibility
+                preserve_user_data = [bool]$plan.runtime_manifest.rollback.preserve_user_data
+              }
+            }
+            $runtime | ConvertTo-Json -Depth 30 | Out-File -LiteralPath $runtimePayload -Encoding utf8
+            python scripts/runtime_manifest.py validate $runtimePayload
+            if ($LASTEXITCODE -ne 0) { throw "generated runtime manifest failed production validation" }
+            $runtimeRaw = Get-Content -Raw -LiteralPath $runtimePayload
+            if ($runtimeRaw -match '(?i)\.invalid|example-only|placeholder|development') { throw "generated runtime manifest contains development-only content" }
+
+            $catalog.catalog_id = [string]$plan.catalog.catalog_id
+            $catalog.catalog_version = $env:JINX_CATALOG_VERSION
+            $catalog.issued_at = $issuedAt
+            $catalog | ConvertTo-Json -Depth 30 | Out-File -LiteralPath $catalogPayload -Encoding utf8
+            python scripts/model_catalog.py validate $catalogPayload
+            if ($LASTEXITCODE -ne 0) { throw "generated model catalog failed production validation" }
+            $catalogRaw = Get-Content -Raw -LiteralPath $catalogPayload
+            if ($catalogRaw -match '(?i)\.invalid|example-only|placeholder|development') { throw "generated model catalog contains development-only content" }
+
+            python scripts/runtime_manifest.py sign $runtimePayload --private-key $runtimePrivate --key-id $env:JINX_RUNTIME_MANIFEST_KEY_ID --output $runtimeEnvelope
+            if ($LASTEXITCODE -ne 0) { throw "runtime manifest signing failed" }
+            python scripts/model_catalog.py sign $catalogPayload --private-key $catalogPrivate --key-id $env:JINX_MODEL_CATALOG_KEY_ID --output $catalogEnvelope
+            if ($LASTEXITCODE -ne 0) { throw "model catalog signing failed" }
+            python scripts/runtime_manifest.py verify $runtimeEnvelope --public-key $runtimePublic --key-id $env:JINX_RUNTIME_MANIFEST_KEY_ID --windows-build 22000 --client-version $env:JINX_DESKTOP_VERSION --api-version $env:JINX_DESKTOP_API_VERSION --capability chat
+            if ($LASTEXITCODE -ne 0) { throw "signed runtime manifest verification failed" }
+            python scripts/model_catalog.py verify $catalogEnvelope --public-key $catalogPublic --key-id $env:JINX_MODEL_CATALOG_KEY_ID --client-version $env:JINX_DESKTOP_VERSION
+            if ($LASTEXITCODE -ne 0) { throw "signed model catalog verification failed" }
+
+            $runtimeEnvelopeName = Split-Path -Leaf $runtimeEnvelope
+            $catalogEnvelopeName = Split-Path -Leaf $catalogEnvelope
+            Copy-Item -LiteralPath $runtimeEnvelope -Destination (Join-Path $env:JINX_ASSEMBLY_ASSETS $runtimeEnvelopeName)
+            Copy-Item -LiteralPath $catalogEnvelope -Destination (Join-Path $env:JINX_ASSEMBLY_ASSETS $catalogEnvelopeName)
+            $runtimeSha = (Get-FileHash -LiteralPath $runtimeEnvelope -Algorithm SHA256).Hash.ToLowerInvariant()
+            $catalogSha = (Get-FileHash -LiteralPath $catalogEnvelope -Algorithm SHA256).Hash.ToLowerInvariant()
+            $runtimeUrl = "$assetBase/$runtimeEnvelopeName"
+            $catalogUrl = "$assetBase/$catalogEnvelopeName"
+            $env:JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL = $runtimeUrl
+            $env:JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256 = $runtimeSha
+            $env:JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID = $runtimeId
+            $env:JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION = $env:JINX_RUNTIME_VERSION
+            $env:JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID = $env:JINX_RUNTIME_MANIFEST_KEY_ID
+            $env:JINX_MODEL_CATALOG_BOOTSTRAP_URL = $catalogUrl
+            $env:JINX_MODEL_CATALOG_BOOTSTRAP_SHA256 = $catalogSha
+            $env:JINX_MODEL_CATALOG_BOOTSTRAP_ID = [string]$catalog.catalog_id
+            $env:JINX_MODEL_CATALOG_BOOTSTRAP_VERSION = $env:JINX_CATALOG_VERSION
+            $env:JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID = $env:JINX_MODEL_CATALOG_KEY_ID
+            foreach ($pair in @(
+              @("JINX_RUNTIME_PUBLIC_KEY_PATH", $runtimePublic),
+              @("JINX_CATALOG_PUBLIC_KEY_PATH", $catalogPublic),
+              @("JINX_RUNTIME_MANIFEST_PATH", $runtimeEnvelope),
+              @("JINX_CATALOG_ENVELOPE_PATH", $catalogEnvelope),
+              @("JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL", $runtimeUrl),
+              @("JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256", $runtimeSha),
+              @("JINX_RUNTIME_MANIFEST_BOOTSTRAP_ID", $runtimeId),
+              @("JINX_RUNTIME_MANIFEST_BOOTSTRAP_VERSION", $env:JINX_RUNTIME_VERSION),
+              @("JINX_RUNTIME_MANIFEST_BOOTSTRAP_KEY_ID", $env:JINX_RUNTIME_MANIFEST_KEY_ID),
+              @("JINX_MODEL_CATALOG_BOOTSTRAP_URL", $catalogUrl),
+              @("JINX_MODEL_CATALOG_BOOTSTRAP_SHA256", $catalogSha),
+              @("JINX_MODEL_CATALOG_BOOTSTRAP_ID", [string]$catalog.catalog_id),
+              @("JINX_MODEL_CATALOG_BOOTSTRAP_VERSION", $env:JINX_CATALOG_VERSION),
+              @("JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID", $env:JINX_MODEL_CATALOG_KEY_ID)
+            )) {
+              "$($pair[0])=$($pair[1])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+            Copy-Item -LiteralPath $runtimePayload -Destination (Join-Path $env:JINX_ASSEMBLY_EVIDENCE "runtime-payload.json")
+            Copy-Item -LiteralPath $catalogPayload -Destination (Join-Path $env:JINX_ASSEMBLY_EVIDENCE "catalog-payload.json")
+            [ordered]@{
+              schema = "jinx.desktop-private-beta-signed-inputs"
+              runtime = [ordered]@{ filename = $runtimeEnvelopeName; url = $runtimeUrl; sha256 = $runtimeSha; manifest_id = $runtimeId; version = $env:JINX_RUNTIME_VERSION; key_id = $env:JINX_RUNTIME_MANIFEST_KEY_ID }
+              catalog = [ordered]@{ filename = $catalogEnvelopeName; url = $catalogUrl; sha256 = $catalogSha; catalog_id = [string]$catalog.catalog_id; version = $env:JINX_CATALOG_VERSION; key_id = $env:JINX_MODEL_CATALOG_KEY_ID }
+              update_key_id = $env:JINX_UPDATE_KEY_ID
+            } | ConvertTo-Json -Depth 12 | Out-File -LiteralPath (Join-Path $env:JINX_ASSEMBLY_EVIDENCE "signed-inputs.json") -Encoding utf8
+          } finally {
+            foreach ($path in @($runtimePrivate, $catalogPrivate)) {
+              if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+            }
+          }
+
+      - name: Verify production bootstrap pins before rebuilding the shell
+        shell: pwsh
+        env:
+          JINX_UPDATE_PUBLIC_KEY: ${{ secrets.JINX_UPDATE_PUBLIC_KEY }}
+          JINX_UPDATE_KEY_ID: ${{ secrets.JINX_UPDATE_KEY_ID }}
+          JINX_RUNTIME_MANIFEST_PUBLIC_KEY: ${{ secrets.JINX_RUNTIME_MANIFEST_PUBLIC_KEY }}
+          JINX_RUNTIME_MANIFEST_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_KEY_ID }}
+          JINX_MODEL_CATALOG_PUBLIC_KEY: ${{ secrets.JINX_MODEL_CATALOG_PUBLIC_KEY }}
+          JINX_MODEL_CATALOG_KEY_ID: ${{ secrets.JINX_MODEL_CATALOG_KEY_ID }}
+        run: |
+          $preflight = Join-Path $env:JINX_ASSEMBLY_EVIDENCE "bootstrap-preflight.json"
+          $output = & python scripts/desktop_bootstrap_preflight.py --runtime-envelope $env:JINX_RUNTIME_MANIFEST_PATH --catalog-envelope $env:JINX_CATALOG_ENVELOPE_PATH 2>&1
+          $exitCode = $LASTEXITCODE
+          $output | Out-File -LiteralPath $preflight -Encoding utf8
+          if ($exitCode -ne 0) { throw "production bootstrap preflight rejected generated envelope pins" }
+          "JINX_DESKTOP_BOOTSTRAP_PREFLIGHT=$preflight" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify deterministic desktop packaging contract
+        shell: pwsh
+        run: |
+          $preflight = Join-Path $env:JINX_ASSEMBLY_EVIDENCE "desktop-preflight.json"
+          $output = & python scripts/desktop_release.py preflight `
+            --config src-tauri\tauri.conf.json `
+            --package-json package.json `
+            --lockfile package-lock.json `
+            --runtime-manifest $env:JINX_RUNTIME_MANIFEST_PATH `
+            --version $env:JINX_DESKTOP_VERSION 2>&1
+          $exitCode = $LASTEXITCODE
+          $output | Out-File -LiteralPath $preflight -Encoding utf8
+          if ($exitCode -ne 0) { throw "desktop packaging preflight failed" }
+          "JINX_DESKTOP_PREFLIGHT=$preflight" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build the unsigned current-user NSIS installer with production trust pins
+        shell: pwsh
+        env:
+          JINX_DESKTOP_TRUST_MODE: production
+          JINX_UPDATE_PUBLIC_KEY: ${{ secrets.JINX_UPDATE_PUBLIC_KEY }}
+          JINX_UPDATE_KEY_ID: ${{ secrets.JINX_UPDATE_KEY_ID }}
+          JINX_RUNTIME_MANIFEST_PUBLIC_KEY: ${{ secrets.JINX_RUNTIME_MANIFEST_PUBLIC_KEY }}
+          JINX_RUNTIME_MANIFEST_KEY_ID: ${{ secrets.JINX_RUNTIME_MANIFEST_KEY_ID }}
+          JINX_MODEL_CATALOG_PUBLIC_KEY: ${{ secrets.JINX_MODEL_CATALOG_PUBLIC_KEY }}
+          JINX_MODEL_CATALOG_KEY_ID: ${{ secrets.JINX_MODEL_CATALOG_KEY_ID }}
+        run: npm run desktop:build
+
+      - name: Verify rebuilt unsigned installer and package policy
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:GITHUB_WORKSPACE "src-tauri\target\release\bundle"
+          python scripts/desktop_release.py verify-package --bundle-root $bundle --version $env:JINX_DESKTOP_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "unsigned NSIS package verification failed" }
+          $installers = @(Get-ChildItem -LiteralPath $bundle -Recurse -File | Where-Object { $_.Name -ceq "Jinx_$($env:JINX_DESKTOP_VERSION)_x64-setup.exe" })
+          if ($installers.Count -ne 1) { throw "rebuilt Tauri package must contain exactly one expected installer" }
+          $application = Join-Path $env:GITHUB_WORKSPACE "src-tauri\target\release\jinx-desktop.exe"
+          if (-not (Test-Path -LiteralPath $application -PathType Leaf)) { throw "rebuilt Tauri package is missing jinx-desktop.exe" }
+          & "$env:GITHUB_WORKSPACE\scripts\desktop_smoke.ps1" `
+            -Mode package `
+            -InstallerPath $installers[0].FullName `
+            -ApplicationPath $application `
+            -ExpectedVersion $env:JINX_DESKTOP_VERSION `
+            -TauriConfigPath "$env:GITHUB_WORKSPACE\src-tauri\tauri.conf.json" `
+            -PackageRoot $bundle
+          if ($LASTEXITCODE -ne 0) { throw "unsigned installer package policy verification failed" }
+          Copy-Item -LiteralPath $installers[0].FullName -Destination (Join-Path $env:JINX_ASSEMBLY_ASSETS $installers[0].Name)
+          $installerHash = (Get-FileHash -LiteralPath $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $installerSize = (Get-Item -LiteralPath $installers[0].FullName).Length
+          [ordered]@{
+            schema = "jinx.desktop-private-beta-installer"
+            filename = $installers[0].Name
+            size_bytes = [int64]$installerSize
+            sha256 = $installerHash
+            authenticode = "intentionally-not-applied"
+            package_policy = "verified"
+          } | ConvertTo-Json -Depth 8 | Out-File -LiteralPath (Join-Path $env:JINX_ASSEMBLY_EVIDENCE "installer.json") -Encoding utf8
+
+      - name: Assemble exact draft-ready asset index and fail closed on names/hashes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $assets = @(Get-ChildItem -LiteralPath $env:JINX_ASSEMBLY_ASSETS -File)
+          $backendBase = [IO.Path]::GetFileNameWithoutExtension($env:JINX_BACKEND_ASSET_NAME)
+          $expected = @(
+            "Jinx_$($env:JINX_DESKTOP_VERSION)_x64-setup.exe",
+            $env:JINX_BACKEND_ASSET_NAME,
+            "$backendBase-bundle.json",
+            "$backendBase-inventory.json",
+            "$backendBase-provenance.json",
+            "$backendBase-sbom.cyclonedx.json",
+            "$backendBase-THIRD-PARTY-NOTICES.txt",
+            $env:JINX_OLLAMA_ASSET_NAME,
+            $env:JINX_OLLAMA_CHECKSUM_ASSET,
+            $env:JINX_OLLAMA_LICENSE_ASSET,
+            $env:JINX_OLLAMA_RUNTIME_ASSET,
+            $env:JINX_OLLAMA_AUDIT_ASSET,
+            "jinx-runtime-manifest-$($env:JINX_DESKTOP_VERSION)-beta.json",
+            "jinx-model-catalog-$($env:JINX_CATALOG_VERSION)-beta.json"
+          )
+          $actual = @($assets | ForEach-Object { $_.Name } | Sort-Object)
+          $expectedSorted = @($expected | Sort-Object)
+          if ($actual.Count -ne $expectedSorted.Count -or (Compare-Object -ReferenceObject $expectedSorted -DifferenceObject $actual)) {
+            throw "release candidate asset names differ from the exact allow-list"
+          }
+          $entries = @()
+          foreach ($asset in ($assets | Sort-Object Name)) {
+            $hash = (Get-FileHash -LiteralPath $asset.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $entries += [ordered]@{
+              name = $asset.Name
+              url = "$env:JINX_RELEASE_ASSET_BASE_URL/$($asset.Name)"
+              size_bytes = [int64]$asset.Length
+              sha256 = $hash
+            }
+          }
+          $index = [ordered]@{
+            schema = "jinx.desktop-private-beta-release-candidate"
+            schema_version = 1
+            channel = "beta"
+            release_tag = $env:JINX_RELEASE_TAG
+            persistent_asset_base_url = $env:JINX_RELEASE_ASSET_BASE_URL
+            assets = $entries
+            workflow_may_create_release = $false
+            workflow_may_push = $false
+            human_upload_required = $true
+          }
+          $indexPath = Join-Path $env:JINX_ASSEMBLY_CANDIDATE "asset-index.json"
+          $index | ConvertTo-Json -Depth 12 | Out-File -LiteralPath $indexPath -Encoding utf8
+          $indexRaw = Get-Content -Raw -LiteralPath $indexPath
+          if ($indexRaw -match '(?i)\.invalid|example-only|placeholder|development') { throw "asset index contains development-only content" }
+          python -m json.tool $indexPath $indexPath.pretty.json
+          if ($LASTEXITCODE -ne 0) { throw "asset index is not valid JSON" }
+          Copy-Item -LiteralPath $env:JINX_RELEASE_PLAN_PATH -Destination (Join-Path $env:JINX_ASSEMBLY_CANDIDATE "release-plan.json")
+          [ordered]@{
+            schema = "jinx.desktop-private-beta-release-candidate-verification"
+            exact_asset_count = $assets.Count
+            runtime_manifest = "jinx-runtime-manifest-$($env:JINX_DESKTOP_VERSION)-beta.json"
+            model_catalog = "jinx-model-catalog-$($env:JINX_CATALOG_VERSION)-beta.json"
+            installer = "Jinx_$($env:JINX_DESKTOP_VERSION)_x64-setup.exe"
+            trust_mode = "production"
+            installer_signing = "omitted-by-design"
+            comfyui = "deferred; chat capability only"
+            ollama_catalog_audit = "evidence/ollama-catalog-audit.json"
+            audited_catalog = "evidence/catalog-audited.json"
+            starter_model = "qwen3.5:9b"
+          } | ConvertTo-Json -Depth 8 | Out-File -LiteralPath (Join-Path $env:JINX_ASSEMBLY_EVIDENCE "candidate-verification.json") -Encoding utf8
+
+      - name: Upload draft-ready private-beta release candidate
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jinx-desktop-private-beta-release-candidate-${{ inputs.app_version }}-${{ github.run_id }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+          path: ${{ runner.temp }}\jinx-desktop-private-beta-${{ github.run_id }}\release-candidate\**

@@ -76,6 +76,28 @@ python scripts/model_catalog.py verify catalog-envelope.json \
   --client-version 0.1.0
 ```
 
+Provider-owned Ollama chat entries are hydrated only from a model that is
+already pulled into the controlled Ollama service. The audit compares the
+local `/api/tags` digest and size with the exact official registry manifest,
+checks bounded `/api/show` chat capabilities, and records every registry
+layer. It never walks Ollama's private store or pulls weights. For the
+private-beta release source:
+
+```bash
+ollama pull qwen3.5:9b
+python scripts/model_catalog.py audit-ollama \
+  desktop-private-beta-release/catalog.json \
+  --entry-key qwen3.5:9b \
+  --output /secure/qwen3.5-9b.catalog.json \
+  --audit-output /secure/qwen3.5-9b.ollama-audit.json
+```
+
+The command refuses to write a catalog until the local digest, provider size,
+and all registry layers are captured and consistent. The generated catalog is
+the only payload eligible for the normal external `sign` step; a checked-in
+release source already carries the exact audited provider identity and remains
+the single beta catalog input for signing.
+
 Use `--development` only for the fixture under `model-catalog/development`;
 real releases reject `example-only` provenance and `.invalid` URLs. The report
 command emits deterministic JSON with each effective status and blocked reason.

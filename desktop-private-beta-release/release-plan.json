@@ -1,0 +1,218 @@
+{
+  "schema": "jinx.desktop-private-beta-release-plan",
+  "schema_version": 1,
+  "channel": "beta",
+  "target": {
+    "os": "windows",
+    "arch": "x86_64",
+    "min_windows_build": "22000",
+    "gpu": {
+      "vendor": "nvidia",
+      "min_driver": "550.54.14"
+    }
+  },
+  "verified_milestones": {
+    "backend": {
+      "workflow": ".github/workflows/backend-bundle.yml",
+      "run_id": "33461104162",
+      "artifact": "jinx-backend-bundle-33461104162"
+    },
+    "ollama": {
+      "workflow": ".github/workflows/ollama-runtime.yml",
+      "run_id": "33460504398",
+      "artifact": "jinx-ollama-runtime-33460504398",
+      "runtime_version": "0.12.0"
+    },
+    "installer_baseline": {
+      "workflow": ".github/workflows/desktop-private-beta.yml",
+      "run_id": "33461212659",
+      "artifact": "jinx-desktop-private-beta-unsigned-33461212659"
+    }
+  },
+  "dispatch_inputs": {
+    "release_tag": {
+      "required": true,
+      "pattern": "^desktop-beta-v[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?$"
+    },
+    "app_version": {
+      "required": true,
+      "source": "src-tauri/tauri.conf.json"
+    },
+    "api_version": {
+      "required": true,
+      "source": "FastAPI desktop handshake contract"
+    },
+    "runtime_version": {
+      "required": true,
+      "source": "runtime manifest compatibility set"
+    },
+    "catalog_version": {
+      "required": true,
+      "source": "signed model catalog payload"
+    },
+    "backend_run_id": {
+      "required": true,
+      "default": "33461104162"
+    },
+    "ollama_run_id": {
+      "required": true,
+      "default": "33460504398"
+    },
+    "installer_run_id": {
+      "required": true,
+      "default": "33461212659"
+    }
+  },
+  "artifact_sources": {
+    "backend": {
+      "workflow": ".github/workflows/backend-bundle.yml",
+      "artifact_name": "jinx-backend-bundle-{run_id}",
+      "lock": "backend-bundle/private-beta/lock.json",
+      "artifact_id": "backend-bundle",
+      "asset_name": "jinx-backend-{bundle_version}-windows-x86_64.zip",
+      "required_sidecars": [
+        "bundle.json",
+        "inventory.json",
+        "provenance.json",
+        "sbom.cyclonedx.json",
+        "THIRD-PARTY-NOTICES.txt"
+      ]
+    },
+    "ollama": {
+      "workflow": ".github/workflows/ollama-runtime.yml",
+      "artifact_name": "jinx-ollama-runtime-{run_id}",
+      "lock": "ollama-runtime/private-beta/lock.json",
+      "artifact_id": "ollama-standalone",
+      "asset_name": "ollama-windows-amd64.zip",
+      "required_sidecars": [
+        "runtime.json",
+        "audit.json",
+        "sha256sum.txt",
+        "LICENSE.txt"
+      ]
+    },
+    "installer_baseline": {
+      "workflow": ".github/workflows/desktop-private-beta.yml",
+      "artifact_name": "jinx-desktop-private-beta-unsigned-{run_id}",
+      "asset_name": "Jinx_{app_version}_x64-setup.exe",
+      "verification": "scripts/desktop_release.py verify-installer"
+    }
+  },
+  "runtime_manifest": {
+    "manifest_id": "jinx-desktop-{app_version}-windows-x86_64",
+    "target": {
+      "os": "windows",
+      "arch": "x86_64",
+      "min_windows_build": "22000",
+      "gpu": {
+        "vendor": "nvidia",
+        "min_driver": "550.54.14"
+      }
+    },
+    "compatibility": {
+      "client_min_version": "0.1.0",
+      "client_max_version": "0.1.99",
+      "required_components": [
+        "backend",
+        "ollama",
+        "webview2"
+      ],
+      "required_capabilities": [
+        "chat"
+      ],
+      "capabilities": {
+        "chat": {
+          "status": "supported",
+          "requires": [
+            "backend",
+            "ollama"
+          ]
+        },
+        "image": {
+          "status": "unavailable",
+          "requires": []
+        },
+        "video": {
+          "status": "unavailable",
+          "requires": []
+        }
+      }
+    },
+    "components": {
+      "backend": {
+        "strategy": "jinx-bundle"
+      },
+      "ollama": {
+        "strategy": "official-standalone"
+      },
+      "comfyui": {
+        "strategy": "separate-process",
+        "version": "0.0.1",
+        "artifact_ids": []
+      },
+      "webview2": {
+        "strategy": "microsoft-evergreen-bootstrapper",
+        "version": "0.0.0",
+        "artifact_ids": []
+      }
+    },
+    "rollback": {
+      "minimum_previous_manifest_version": "none",
+      "database_snapshot_required": true,
+      "retain_previous_runtime": true,
+      "migration_compatibility": "immediate-previous",
+      "preserve_user_data": true
+    }
+  },
+  "catalog": {
+    "payload": "desktop-private-beta-release/catalog.json",
+    "catalog_id": "jinx-model-catalog-private-beta",
+    "starter_model_key": "qwen3.5:9b",
+    "audit": {
+      "command": "python scripts/model_catalog.py audit-ollama",
+      "runtime_archive": "ollama-windows-amd64.zip",
+      "registry_url": "https://registry.ollama.ai",
+      "requires_fresh_isolated_model_store": true,
+      "pull_required": true,
+      "audit_evidence": "evidence/ollama-catalog-audit.json",
+      "audited_catalog": "evidence/catalog-audited.json"
+    }
+  },
+  "release_assets": {
+    "base_url": "https://github.com/{repository}/releases/download/{release_tag}",
+    "runtime_manifest": "jinx-runtime-manifest-{app_version}-beta.json",
+    "catalog_envelope": "jinx-model-catalog-{catalog_version}-beta.json",
+    "installer": "Jinx_{app_version}_x64-setup.exe",
+    "backend": "jinx-backend-{bundle_version}-windows-x86_64.zip",
+    "backend_sidecars": [
+      "jinx-backend-{bundle_version}-windows-x86_64-bundle.json",
+      "jinx-backend-{bundle_version}-windows-x86_64-inventory.json",
+      "jinx-backend-{bundle_version}-windows-x86_64-provenance.json",
+      "jinx-backend-{bundle_version}-windows-x86_64-sbom.cyclonedx.json",
+      "jinx-backend-{bundle_version}-windows-x86_64-THIRD-PARTY-NOTICES.txt"
+    ],
+    "ollama": "ollama-windows-amd64.zip",
+    "ollama_sidecars": [
+      "ollama-windows-amd64-sha256sum.txt",
+      "ollama-windows-amd64-LICENSE.txt",
+      "ollama-windows-amd64-runtime.json",
+      "ollama-windows-amd64-audit.json"
+    ]
+  },
+  "protected_secrets": {
+    "JINX_UPDATE_PUBLIC_KEY": "required",
+    "JINX_UPDATE_KEY_ID": "required",
+    "JINX_RUNTIME_MANIFEST_PRIVATE_KEY": "required",
+    "JINX_RUNTIME_MANIFEST_PUBLIC_KEY": "required",
+    "JINX_RUNTIME_MANIFEST_KEY_ID": "required",
+    "JINX_MODEL_CATALOG_PRIVATE_KEY": "required",
+    "JINX_MODEL_CATALOG_PUBLIC_KEY": "required",
+    "JINX_MODEL_CATALOG_KEY_ID": "required"
+  },
+  "publication": {
+    "workflow_may_create_release": false,
+    "workflow_may_push": false,
+    "candidate_output": "release-candidate/",
+    "persistent_urls_require_human_release_upload": true
+  }
+}
