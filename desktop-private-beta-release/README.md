@@ -73,7 +73,7 @@ and the two trusted public-key paths, and it retains the self-hosted
 `[self-hosted, windows, x64, nvidia]` runner with the `desktop-private-beta`
 environment. Before the workflow is available from the default branch, a push
 to `codex/desktop-client-boundary` can run the same full smoke on
-`windows-2022` under the protected `desktop-private-beta-release` environment
+`windows-2025` under the protected `desktop-private-beta-release` environment
 after a candidate exists. The push resolver reads the production runtime and
 catalog public-key secrets from that environment, writes temporary PEM files
 under the exact per-run candidate root without logging their contents, and
@@ -82,8 +82,10 @@ to only `desktop-private-beta-release/first-chat-validation-request.json`.
 
 The checked-in push request is strict: it binds the expected event, branch, and
 workflow, and its exact inputs include `candidate_run_id`,
-`candidate_artifact`, `app_version`, `api_version`, `runtime_version`, and
-`catalog_version`. It does not carry operator key paths. The candidate artifact name must be
+`candidate_artifact`, `hosted_runner`, `app_version`, `api_version`,
+`runtime_version`, and `catalog_version`. The hosted runner is fixed to
+`windows-2025`, whose Windows build satisfies the candidate's Windows 11-era
+minimum. The request does not carry operator key paths. The candidate artifact name must be
 `jinx-desktop-private-beta-release-candidate-<app-version>-<candidate-run-id>`;
 the workflow downloads that exact name from that exact run with read-only
 artifact permission, checks all requested versions in the signed metadata, and

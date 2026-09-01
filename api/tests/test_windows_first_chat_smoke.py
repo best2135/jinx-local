@@ -181,7 +181,7 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
         )
         self.assertRegex(self.workflow, r"(?m)^  workflow_dispatch:\s*$")
         self.assertIn(
-            "runs-on: ${{ github.event_name == 'push' && 'windows-2022' || fromJSON('[\"self-hosted\", \"windows\", \"x64\", \"nvidia\"]') }}",
+            "runs-on: ${{ github.event_name == 'push' && 'windows-2025' || fromJSON('[\"self-hosted\", \"windows\", \"x64\", \"nvidia\"]') }}",
             self.workflow,
         )
         self.assertIn(
@@ -189,7 +189,8 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
             self.workflow,
         )
         self.assertIn("self-hosted", self.workflow)
-        self.assertIn("windows-2022", self.workflow)
+        self.assertIn("windows-2025", self.workflow)
+        self.assertNotIn("windows-2022", self.workflow)
         self.assertIn("desktop-private-beta-release", self.workflow)
         self.assertIn("desktop-private-beta", self.workflow)
         self.assertIn("shell: pwsh", self.workflow)
@@ -242,6 +243,7 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
             '"catalog_public_key_path"',
             'candidate_artifact -cne $expectedArtifact',
             'candidate_run_id -notmatch "^[1-9][0-9]*$"',
+            'hosted_runner -cne "windows-2025"',
             'candidate_artifact }}',
             'run-id: ${{ steps.resolve_inputs.outputs.candidate_run_id }}',
             'github-token: ${{ github.token }}',
@@ -288,6 +290,7 @@ class WindowsFirstChatSmokeContractTests(unittest.TestCase):
                 "inputs": {
                     "candidate_run_id": "33487269835",
                     "candidate_artifact": "jinx-desktop-private-beta-release-candidate-0.1.0-33487269835",
+                    "hosted_runner": "windows-2025",
                     "app_version": "0.1.0",
                     "api_version": "0.1.0",
                     "runtime_version": "2026.08.0",

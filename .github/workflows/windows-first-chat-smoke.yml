@@ -41,7 +41,7 @@ jobs:
     # operator-gated, production-shaped self-hosted NVIDIA path.
     environment:
       name: ${{ github.event_name == 'push' && 'desktop-private-beta-release' || 'desktop-private-beta' }}
-    runs-on: ${{ github.event_name == 'push' && 'windows-2022' || fromJSON('["self-hosted", "windows", "x64", "nvidia"]') }}
+    runs-on: ${{ github.event_name == 'push' && 'windows-2025' || fromJSON('["self-hosted", "windows", "x64", "nvidia"]') }}
     timeout-minutes: 120
     env:
       PYTHONUTF8: "1"
@@ -116,7 +116,7 @@ jobs:
           )
           $pushInputKeys = @(
             "api_version", "app_version", "catalog_version", "candidate_artifact",
-            "candidate_run_id", "runtime_version"
+            "candidate_run_id", "hosted_runner", "runtime_version"
           )
           if ($event -eq "push") {
             if ($env:GITHUB_REF -cne "refs/heads/codex/desktop-client-boundary") {
@@ -163,6 +163,9 @@ jobs:
             $expectedArtifact = "jinx-desktop-private-beta-release-candidate-$($values.app_version)-$($values.candidate_run_id)"
             if ($values.candidate_artifact -cne $expectedArtifact) {
               throw "candidate_artifact must bind the selected app_version and candidate_run_id"
+            }
+            if ($values.hosted_runner -cne "windows-2025") {
+              throw "hosted_runner must select the supported Windows 11-era hosted image"
             }
             if ([string]::IsNullOrWhiteSpace($env:PUSH_RUNTIME_MANIFEST_PUBLIC_KEY) -or
                 [string]::IsNullOrWhiteSpace($env:PUSH_MODEL_CATALOG_PUBLIC_KEY)) {
