@@ -134,6 +134,12 @@ struct RuntimeRedaction {
 /// manifest.  The access token remains per-launch state in `RuntimeSnapshot`;
 /// component endpoints are read from the in-memory supervisor whenever the
 /// backend is spawned or retried.
+///
+/// A chat-beta manifest can deliberately launch only the backend and Ollama:
+/// its omitted ComfyUI fields leave that endpoint at the loopback-unavailable
+/// sentinel, so FastAPI and the desktop handshake report Image/Video as
+/// unavailable without making Chat depend on it. A full manifest still
+/// supplies and launches ComfyUI through the same verified-path seam.
 #[derive(Clone)]
 pub(crate) struct RuntimeLaunch {
     backend: BackendSpec,
@@ -162,6 +168,9 @@ impl RuntimeLaunch {
 
         let backend = BackendSpec::from_verified(&paths)?;
         let ollama_models_dir = managed_data_directory(&models_root.join("ollama"))?;
+        // Keep both component model roots under app data even when ComfyUI is
+        // deferred. FastAPI's model/catalog code can resolve the same durable
+        // paths when Image is enabled in a later beta.
         let comfy_models_dir = managed_data_directory(&models_root.join("comfyui"))?;
         let ollama = StagedOllama::new_with_models_dir(
             &paths.ollama_root,
@@ -173,25 +182,53 @@ impl RuntimeLaunch {
             Some(ollama_models_dir),
         )
         .map_err(|error| format!("verified Ollama runtime is invalid: {error}"))?;
-        let comfyui = StagedComfyUi::new_with_models_dir(
-            &paths.comfyui_root,
-            &paths.comfyui_python,
-            &paths.comfyui_entrypoint,
-            &paths.comfyui_working_dir,
-            paths.comfyui_version.clone(),
-            audit_status(&paths.comfyui_audit_status),
-            true,
-            Some(comfy_models_dir.clone()),
-        )
-        .map_err(|error| format!("verified ComfyUI runtime is invalid: {error}"))?;
+        let comfyui = match (
+            paths.comfyui_root.as_ref(),
+            paths.comfyui_python.as_ref(),
+            paths.comfyui_entrypoint.as_ref(),
+            paths.comfyui_working_dir.as_ref(),
+            paths.comfyui_version.as_ref(),
+            paths.comfyui_audit_status.as_ref(),
+        ) {
+            (None, None, None, None, None, None) => None,
+            (
+                Some(root),
+                Some(python),
+                Some(entrypoint),
+                Some(working_dir),
+                Some(version),
+                Some(audit),
+            ) => Some(
+                StagedComfyUi::new_with_models_dir(
+                    root,
+                    python,
+                    entrypoint,
+                    working_dir,
+                    version.clone(),
+                    audit_status(audit),
+                    true,
+                    Some(comfy_models_dir.clone()),
+                )
+                .map_err(|error| format!("verified ComfyUI runtime is invalid: {error}"))?,
+            ),
+            _ => {
+                return Err(
+                    "verified ComfyUI runtime paths are incomplete; refusing to start".to_owned(),
+                )
+            }
+        };
+        let comfyui_staged = comfyui.is_some();
         let staged = StagedRuntime::new(
             Some(ollama),
-            Some(comfyui),
+            comfyui,
             CapabilityInputs {
                 backend_available: true,
-                video_artifact_available: paths.video_artifact_available,
-                video_audited: paths.video_audited,
-                hardware_compatible: paths.hardware_compatible,
+                // Never carry image/video readiness flags across an omitted
+                // ComfyUI runtime. Full manifests retain their verified
+                // capability inputs; deferred chat manifests fail closed.
+                video_artifact_available: paths.video_artifact_available && comfyui_staged,
+                video_audited: paths.video_audited && comfyui_staged,
+                hardware_compatible: paths.hardware_compatible && comfyui_staged,
             },
         );
 
@@ -433,12 +470,7 @@ impl RuntimeSupervisor {
         let port = match self.spawn_api(&app, generation) {
             Ok(port) => port,
             Err(error) => {
-                self.retry_or_fail(
-                    app,
-                    generation,
-                    attempt,
-                    StartupFailure::Retryable(error),
-                );
+                self.retry_or_fail(app, generation, attempt, StartupFailure::Retryable(error));
                 return;
             }
         };
@@ -485,11 +517,12 @@ impl RuntimeSupervisor {
             .endpoint(ComponentName::ComfyUi)
             .map(|endpoint| endpoint.base_url)
             .unwrap_or_else(|| UNAVAILABLE_ENDPOINT.to_owned());
-        let data_root = app
-            .path()
-            .app_data_dir()
-            .map_err(|error| format!("couldn't locate durable Jinx data: {error}"))?
-            .join("data");
+        let data_root = managed_data_directory(
+            &app.path()
+                .app_data_dir()
+                .map_err(|error| format!("couldn't locate durable Jinx data: {error}"))?
+                .join("data"),
+        )?;
 
         let mut command = Command::new(&spec.program);
         command
@@ -580,12 +613,9 @@ impl RuntimeSupervisor {
         // returns the versions/capabilities bound to the verified runtime.
         let (access_token, expected_api_version, expected_runtime_manifest_version) = {
             let snapshot = lock(&self.inner.snapshot);
-            let access_token = snapshot
-                .access_token
-                .clone()
-                .ok_or_else(|| {
-                    StartupFailure::Fatal("managed FastAPI access token is unavailable".to_owned())
-                })?;
+            let access_token = snapshot.access_token.clone().ok_or_else(|| {
+                StartupFailure::Fatal("managed FastAPI access token is unavailable".to_owned())
+            })?;
             let launch = lock(&self.inner.launch);
             let expected_api_version = launch
                 .as_ref()
@@ -603,7 +633,11 @@ impl RuntimeSupervisor {
                         "verified managed runtime launch is unavailable".to_owned(),
                     )
                 })?;
-            (access_token, expected_api_version, expected_runtime_manifest_version)
+            (
+                access_token,
+                expected_api_version,
+                expected_runtime_manifest_version,
+            )
         };
         let client = Client::builder()
             .connect_timeout(HANDSHAKE_CONNECT_TIMEOUT)
@@ -681,12 +715,7 @@ impl RuntimeSupervisor {
                 }
                 Ok(None) => thread::sleep(POLL_INTERVAL),
                 Err(error) => {
-                    self.retry_or_fail(
-                        app,
-                        generation,
-                        attempt,
-                        StartupFailure::Retryable(error),
-                    );
+                    self.retry_or_fail(app, generation, attempt, StartupFailure::Retryable(error));
                     return;
                 }
             }
@@ -1067,15 +1096,26 @@ fn audit_status(value: &str) -> AuditStatus {
 }
 
 fn managed_data_directory(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err("managed data directory must be absolute".to_owned());
+    }
+    if let Some(parent) = path.parent() {
+        if path_has_symlink(parent)? {
+            return Err("managed data directory cannot contain a symbolic link".to_owned());
+        }
+    }
     fs::create_dir_all(path)
-        .map_err(|error| format!("could not create managed model directory: {error}"))?;
+        .map_err(|error| format!("could not create managed data directory: {error}"))?;
+    if path_has_symlink(path)? {
+        return Err("managed data directory cannot contain a symbolic link".to_owned());
+    }
     let metadata = fs::symlink_metadata(path)
-        .map_err(|error| format!("could not inspect managed model directory: {error}"))?;
+        .map_err(|error| format!("could not inspect managed data directory: {error}"))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err("managed model directory must be a real directory".to_owned());
+        return Err("managed data directory must be a real directory".to_owned());
     }
     fs::canonicalize(path)
-        .map_err(|error| format!("could not canonicalize managed model directory: {error}"))
+        .map_err(|error| format!("could not canonicalize managed data directory: {error}"))
 }
 
 fn verified_directory(path: &Path, label: &str) -> Result<PathBuf, String> {
@@ -1275,7 +1315,10 @@ fn validate_handshake_payload(
             .components
             .get(name)
             .ok_or("managed FastAPI handshake component health is invalid")?;
-        if !matches!(component.status.as_str(), "healthy" | "degraded" | "unavailable") {
+        if !matches!(
+            component.status.as_str(),
+            "healthy" | "degraded" | "unavailable"
+        ) {
             return Err("managed FastAPI handshake component health is invalid");
         }
     }
@@ -1503,9 +1546,8 @@ mod tests {
         // A retry clears the current snapshot token while retaining the
         // generation number. The reader must still redact its old token.
         supervisor.set_starting(1);
-        supervisor.replace_credential_secrets(vec![CredentialSecret::new(
-            b"new-attempt-token".to_vec(),
-        )]);
+        supervisor
+            .replace_credential_secrets(vec![CredentialSecret::new(b"new-attempt-token".to_vec())]);
         release.send(()).expect("release old log reader");
         wait_for_finished
             .recv_timeout(Duration::from_secs(1))
@@ -1525,10 +1567,8 @@ mod tests {
     #[test]
     fn tcp_ready_but_unauthorized_handshake_fails_closed_without_echoing_secret() {
         let secret = "launch-secret-that-must-not-escape";
-        let (url, worker) = local_handshake_server(
-            401,
-            format!("invalid secret {secret}").as_bytes(),
-        );
+        let (url, worker) =
+            local_handshake_server(401, format!("invalid secret {secret}").as_bytes());
 
         let result = request_authenticated_handshake(
             &handshake_client(),
@@ -1541,7 +1581,9 @@ mod tests {
 
         assert_eq!(
             result,
-            Err(HandshakeFailure::Fatal("managed FastAPI handshake was rejected"))
+            Err(HandshakeFailure::Fatal(
+                "managed FastAPI handshake was rejected"
+            ))
         );
         let error = format!("{result:?}");
         assert!(!error.contains(secret));
@@ -1617,11 +1659,8 @@ mod tests {
 
     #[test]
     fn tcp_ready_but_api_not_healthy_is_not_runtime_readiness() {
-        let payload = handshake_payload(
-            env!("CARGO_PKG_VERSION"),
-            "runtime-2026.08",
-            "unavailable",
-        );
+        let payload =
+            handshake_payload(env!("CARGO_PKG_VERSION"), "runtime-2026.08", "unavailable");
         let (url, worker) = local_handshake_server(200, &payload);
 
         let result = request_authenticated_handshake(
@@ -1635,17 +1674,15 @@ mod tests {
 
         assert_eq!(
             result,
-            Err(HandshakeFailure::Fatal("managed FastAPI did not report ready"))
+            Err(HandshakeFailure::Fatal(
+                "managed FastAPI did not report ready"
+            ))
         );
     }
 
     #[test]
     fn authenticated_handshake_accepts_ready_api_with_degraded_optional_components() {
-        let payload = handshake_payload(
-            env!("CARGO_PKG_VERSION"),
-            "runtime-2026.08",
-            "healthy",
-        );
+        let payload = handshake_payload(env!("CARGO_PKG_VERSION"), "runtime-2026.08", "healthy");
         let (url, worker) = local_handshake_server(200, &payload);
 
         let result = request_authenticated_handshake(
@@ -1720,6 +1757,124 @@ mod tests {
                 "managed FastAPI handshake capability health is inconsistent"
             ))
         );
+    }
+
+    #[test]
+    fn private_beta_launch_stages_only_backend_and_ollama() {
+        let root = std::env::temp_dir().join(format!(
+            "jinx-runtime-chat-beta-{}",
+            fresh_token().expect("test token")
+        ));
+        let backend_root = root.join("backend-runtime");
+        let backend_working_dir = backend_root.join("backend");
+        fs::create_dir_all(&backend_working_dir).expect("backend working directory");
+        let backend_python = backend_root.join("python").join("python.exe");
+        fs::create_dir_all(backend_python.parent().expect("python parent"))
+            .expect("python directory");
+        fs::write(&backend_python, b"test backend").expect("backend Python");
+
+        let ollama_root = root.join("ollama-runtime");
+        fs::create_dir_all(&ollama_root).expect("Ollama root");
+        let ollama_executable = ollama_root.join("ollama.exe");
+        fs::write(&ollama_executable, b"test Ollama").expect("Ollama executable");
+
+        let paths = VerifiedRuntimePaths {
+            manifest_id: "jinx-desktop-chat-beta".to_owned(),
+            runtime_version: "2026.08.0".to_owned(),
+            api_version: env!("CARGO_PKG_VERSION").to_owned(),
+            backend_root: backend_root.clone(),
+            backend_python: backend_python.clone(),
+            backend_working_dir: backend_working_dir.clone(),
+            backend_version: "0.1.0".to_owned(),
+            ollama_root: ollama_root.clone(),
+            ollama_executable: ollama_executable.clone(),
+            ollama_working_dir: ollama_root.clone(),
+            ollama_version: "0.12.0".to_owned(),
+            ollama_audit_status: "audited".to_owned(),
+            // The private beta must not inspect or launch these paths. They
+            // intentionally point at an absent future capability.
+            comfyui_root: None,
+            comfyui_python: None,
+            comfyui_entrypoint: None,
+            comfyui_working_dir: None,
+            comfyui_version: None,
+            comfyui_audit_status: None,
+            video_artifact_available: false,
+            video_audited: false,
+            hardware_compatible: false,
+        };
+        let models_root = root.join("models");
+        let library_path = root.join("library");
+        let (launch, staged) = RuntimeLaunch::from_verified(
+            paths.clone(),
+            ComponentSupervisor::default(),
+            library_path.clone(),
+            models_root.clone(),
+            None,
+        )
+        .expect("chat-beta launch");
+
+        assert!(launch.backend.program.ends_with("python.exe"));
+        assert!(staged.ollama.is_some());
+        assert!(staged.comfyui.is_none());
+        assert!(!staged.capabilities.hardware_compatible);
+        assert!(!staged.capabilities.video_artifact_available);
+        assert!(!staged.capabilities.video_audited);
+        assert!(models_root.join("ollama").is_dir());
+        assert!(models_root.join("comfyui").is_dir());
+        assert!(!root.join("comfyui-not-staged").is_dir());
+
+        let comfyui_root = root.join("comfyui-runtime");
+        let comfyui_python = comfyui_root.join("python").join("python.exe");
+        fs::create_dir_all(comfyui_python.parent().expect("ComfyUI Python parent"))
+            .expect("ComfyUI Python directory");
+        fs::write(&comfyui_python, b"test ComfyUI Python").expect("ComfyUI Python");
+        let comfyui_entrypoint = comfyui_root.join("main.py");
+        fs::write(&comfyui_entrypoint, b"test ComfyUI").expect("ComfyUI entrypoint");
+        let mut full_paths = paths;
+        full_paths.comfyui_root = Some(comfyui_root.clone());
+        full_paths.comfyui_python = Some(comfyui_python);
+        full_paths.comfyui_entrypoint = Some(comfyui_entrypoint);
+        full_paths.comfyui_working_dir = Some(comfyui_root);
+        full_paths.comfyui_version = Some("0.0.1".to_owned());
+        full_paths.comfyui_audit_status = Some("audited".to_owned());
+        full_paths.video_artifact_available = true;
+        full_paths.video_audited = true;
+        full_paths.hardware_compatible = true;
+        let (_, full_staged) = RuntimeLaunch::from_verified(
+            full_paths,
+            ComponentSupervisor::default(),
+            library_path,
+            models_root,
+            None,
+        )
+        .expect("full runtime launch");
+        assert!(full_staged.comfyui.is_some());
+        assert!(full_staged.capabilities.video_artifact_available);
+        assert!(full_staged.capabilities.video_audited);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_data_directory_rejects_symbolic_links() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "jinx-runtime-data-link-{}",
+            fresh_token().expect("test token")
+        ));
+        fs::create_dir_all(&root).expect("data test root");
+        let target = root.join("target");
+        fs::create_dir_all(&target).expect("data target");
+        let link = root.join("link");
+        symlink(&target, &link).expect("data symlink");
+
+        let error = managed_data_directory(&link).expect_err("symbolic link must fail closed");
+        assert!(error.contains("symbolic link"));
+
+        let _ = fs::remove_dir_all(root);
     }
 
     fn value(environment: &[(String, String)], key: &str) -> String {

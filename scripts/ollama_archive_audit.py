@@ -242,8 +242,17 @@ def audit_archive(
     expected_archive_sha256: str,
     expected_archive_size: int,
     source_url: str,
+    require_notice_files: bool = True,
 ) -> dict[str, Any]:
-    """Return canonicalizable audit evidence, or fail closed with an error."""
+    """Return canonicalizable audit evidence, or fail closed with an error.
+
+    The default requires license and third-party notice members in the ZIP.
+    The Ollama standalone Windows archive is an upstream artifact that does
+    not carry those files, so the runtime publisher may opt into the explicit
+    ``require_notice_files=False`` mode only when it supplies separately
+    verified license evidence.  This keeps the historical archive-audit CLI
+    strict while making the actual upstream standalone layout representable.
+    """
 
     path = Path(archive_path)
     version = _expect_string(expected_version, "expected_version", pattern=VERSION_RE)
@@ -314,9 +323,9 @@ def audit_archive(
     inventory.sort(key=lambda entry: entry["path"])
     if not any(entry["path"].casefold() == "ollama.exe" for entry in inventory):
         raise OllamaArchiveAuditError("archive is missing required ollama.exe")
-    if not license_files:
+    if require_notice_files and not license_files:
         raise OllamaArchiveAuditError("archive has no identifiable license file")
-    if not notice_files:
+    if require_notice_files and not notice_files:
         raise OllamaArchiveAuditError("archive has no identifiable notice file")
     license_files.sort(key=lambda entry: entry["path"])
     notice_files.sort(key=lambda entry: entry["path"])
@@ -335,7 +344,7 @@ def audit_archive(
         "inventory": inventory,
         "required_files": {"ollama_exe": "ollama.exe"},
         "notice_evidence": {
-            "status": "presence-only-unreviewed",
+            "status": "presence-only-unreviewed" if license_files and notice_files else "not-present-in-archive",
             "license_files": license_files,
             "notice_files": notice_files,
             "rights_inference": "none",

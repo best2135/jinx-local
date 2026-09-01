@@ -1,0 +1,59 @@
+{
+  "schema": "jinx.ollama-runtime-lock",
+  "schema_version": 1,
+  "component": "ollama",
+  "runtime_version": "0.12.0",
+  "target": {
+    "os": "windows",
+    "arch": "x86_64"
+  },
+  "artifact": {
+    "id": "ollama-standalone",
+    "kind": "official-standalone-zip",
+    "filename": "ollama-windows-amd64.zip",
+    "version": "0.12.0",
+    "url": "https://github.com/ollama/ollama/releases/download/v0.12.0/ollama-windows-amd64.zip",
+    "sha256": "f659905353456bb62c21f67a5a4efe670c381ea073435c5422d5f21da2e31108",
+    "size_bytes": 1914287790
+  },
+  "source": {
+    "repository": "https://github.com/ollama/ollama",
+    "revision": "9f3a37fd36bf1c46cc86a47bc5372535f8ee3547",
+    "url": "https://github.com/ollama/ollama/tree/9f3a37fd36bf1c46cc86a47bc5372535f8ee3547",
+    "release_url": "https://github.com/ollama/ollama/releases/tag/v0.12.0",
+    "checksum_url": "https://github.com/ollama/ollama/releases/download/v0.12.0/sha256sum.txt",
+    "checksum_sha256": "95283e6d4a9ff4ce327d945c0f4158943c453e789610695c91f1c3be12ac4061",
+    "checksum_size_bytes": 1097
+  },
+  "license": {
+    "spdx_id": "MIT",
+    "url": "https://raw.githubusercontent.com/ollama/ollama/9f3a37fd36bf1c46cc86a47bc5372535f8ee3547/LICENSE",
+    "sha256": "5934ed2ce0d15154bcdb9c85203210abac0da4314af34081e36df4599f90b226",
+    "evidence_filename": "LICENSE.txt",
+    "archive_paths": [],
+    "notice_status": "not-present-in-archive",
+    "rights_inference": "none"
+  },
+  "archive": {
+    "members": [
+      "lib/ollama/cuda_v12/cublas64_12.dll",
+      "lib/ollama/cuda_v12/cublasLt64_12.dll",
+      "lib/ollama/cuda_v12/cudart64_12.dll",
+      "lib/ollama/cuda_v12/ggml-cuda.dll",
+      "lib/ollama/cuda_v13/cublas64_13.dll",
+      "lib/ollama/cuda_v13/cublasLt64_13.dll",
+      "lib/ollama/cuda_v13/ggml-cuda.dll",
+      "lib/ollama/ggml-base.dll",
+      "lib/ollama/ggml-cpu-alderlake.dll",
+      "lib/ollama/ggml-cpu-haswell.dll",
+      "lib/ollama/ggml-cpu-icelake.dll",
+      "lib/ollama/ggml-cpu-sandybridge.dll",
+      "lib/ollama/ggml-cpu-skylakex.dll",
+      "lib/ollama/ggml-cpu-sse42.dll",
+      "lib/ollama/ggml-cpu-x64.dll",
+      "lib/ollama/ggml-hip.dll",
+      "ollama.exe",
+      "vc_redist.x64.exe"
+    ]
+  }
+}

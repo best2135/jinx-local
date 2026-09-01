@@ -220,7 +220,9 @@ impl OnboardingManager {
             state.first_chat_session_id = None;
             state.completion = None;
         }
-        if stage_index(&state.stage).is_some_and(|index| index > stage_index("library").unwrap_or(2)) {
+        if stage_index(&state.stage)
+            .is_some_and(|index| index > stage_index("library").unwrap_or(2))
+        {
             state.stage = "library".to_owned();
         }
         write_state(app, &state).map_err(to_string)?;
@@ -289,7 +291,10 @@ impl OnboardingManager {
             return Err("reach the starter-model step before recording a model".to_owned());
         }
         if state.library_path.is_none() || !state.preflight_completed {
-            return Err("complete the Library and hardware preflight before choosing a starter model".to_owned());
+            return Err(
+                "complete the Library and hardware preflight before choosing a starter model"
+                    .to_owned(),
+            );
         }
         if let Some(existing) = state.completion.as_ref() {
             if complete
@@ -327,8 +332,7 @@ impl OnboardingManager {
         state.starter_download_job_id = None;
         state.stage = "workspace".to_owned();
         if complete {
-            let session_id = first_chat_session_id
-                .expect("complete requires a first chat session");
+            let session_id = first_chat_session_id.expect("complete requires a first chat session");
             state.completion = Some(OnboardingCompletion {
                 version: COMPLETION_VERSION,
                 session_id,
@@ -350,7 +354,9 @@ impl OnboardingManager {
         let job_id = job_id.trim();
         if job_id.is_empty()
             || job_id.len() > 128
-            || !job_id.chars().all(|character| character.is_ascii_hexdigit())
+            || !job_id
+                .chars()
+                .all(|character| character.is_ascii_hexdigit())
         {
             return Err("starter download job reference is invalid".to_owned());
         }
@@ -363,7 +369,10 @@ impl OnboardingManager {
             return Err("reach the starter-model step before starting a model download".to_owned());
         }
         if state.library_path.is_none() || !state.preflight_completed {
-            return Err("complete the Library and hardware preflight before starting a model download".to_owned());
+            return Err(
+                "complete the Library and hardware preflight before starting a model download"
+                    .to_owned(),
+            );
         }
         if state.starter_model_key.as_deref() != Some(model_key) {
             state.first_chat_session_id = None;
@@ -382,7 +391,8 @@ pub(crate) fn starter_model_status() -> StarterModelStatus {
         capability: "chat".to_owned(),
         installed: false,
         model_id: None,
-        detail: "Choose a verified chat entry from the authenticated Model Library catalog.".to_owned(),
+        detail: "Choose a verified chat entry from the authenticated Model Library catalog."
+            .to_owned(),
     }
 }
 
@@ -418,8 +428,8 @@ fn read_state(app: &impl OnboardingApp) -> Result<OnboardingState, String> {
     if raw.len() as u64 > MAX_STATE_BYTES {
         return Err("onboarding state is too large".to_owned());
     }
-    let state: OnboardingState = serde_json::from_slice(&raw)
-        .map_err(|_| "onboarding state is invalid".to_owned())?;
+    let state: OnboardingState =
+        serde_json::from_slice(&raw).map_err(|_| "onboarding state is invalid".to_owned())?;
     if state.version != STATE_VERSION {
         return Err("onboarding state version is unsupported".to_owned());
     }
@@ -444,7 +454,8 @@ fn write_state(app: &impl OnboardingApp, state: &OnboardingState) -> Result<(), 
         .parent()
         .ok_or_else(|| "onboarding state has no parent directory".to_owned())?;
     ensure_directory(parent)?;
-    let bytes = serde_json::to_vec(state).map_err(|_| "could not serialize onboarding state".to_owned())?;
+    let bytes =
+        serde_json::to_vec(state).map_err(|_| "could not serialize onboarding state".to_owned())?;
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     reject_path(&temporary, false)?;
     if temporary.exists() {
@@ -474,7 +485,10 @@ fn valid_model_key(key: &str) -> bool {
 }
 
 fn valid_session_id(session_id: &str) -> bool {
-    session_id.len() == 32 && session_id.chars().all(|character| character.is_ascii_hexdigit())
+    session_id.len() == 32
+        && session_id
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
 }
 
 fn validate_state_receipt(state: &OnboardingState) -> Result<(), String> {
@@ -540,10 +554,15 @@ fn validate_library_path(
                 valid: false,
                 path: requested.to_owned(),
                 status: "missing".to_owned(),
-                detail: "That folder does not exist yet. Create it, then choose it again.".to_owned(),
+                detail: "That folder does not exist yet. Create it, then choose it again."
+                    .to_owned(),
             })
         }
-        Err(error) => return Err(format!("could not inspect the selected Library folder: {error}")),
+        Err(error) => {
+            return Err(format!(
+                "could not inspect the selected Library folder: {error}"
+            ))
+        }
     };
     if metadata.file_type().is_symlink() {
         return Ok(LibraryValidation {
@@ -598,10 +617,7 @@ fn report_with_library_error(path: Option<String>, detail: String) -> PreflightR
     }
 }
 
-fn build_preflight(
-    app: &impl OnboardingApp,
-    selected_library: Option<String>,
-) -> PreflightReport {
+fn build_preflight(app: &impl OnboardingApp, selected_library: Option<String>) -> PreflightReport {
     let network = check(
         "pending",
         "Internet is required when the signed runtime and starter model are downloaded.",
@@ -634,12 +650,28 @@ fn build_preflight(
         let target = current_compatibility_target();
         let (platform, architecture, windows_build) = match &target {
             Ok(target) => (
-                check("ready", "Windows detected. Jinx keeps inference on this computer.", Some("windows".to_owned())),
-                check("ready", "Supported Windows architecture detected.", Some(target.arch.clone())),
-                check("ready", "Windows 11 build meets the desktop target.", Some(target.windows_build.to_string())),
+                check(
+                    "ready",
+                    "Windows detected. Jinx keeps inference on this computer.",
+                    Some("windows".to_owned()),
+                ),
+                check(
+                    "ready",
+                    "Supported Windows architecture detected.",
+                    Some(target.arch.clone()),
+                ),
+                check(
+                    "ready",
+                    "Windows 11 build meets the desktop target.",
+                    Some(target.windows_build.to_string()),
+                ),
             ),
             Err(error) => (
-                check("attention", &format!("Could not verify Windows compatibility: {error}"), None),
+                check(
+                    "attention",
+                    &format!("Could not verify Windows compatibility: {error}"),
+                    None,
+                ),
                 check("attention", "Architecture could not be verified.", None),
                 check("attention", "Windows build could not be verified.", None),
             ),
@@ -676,12 +708,14 @@ fn build_preflight(
                 "Free space detected. The exact runtime/model total appears before download.",
                 Some(format_bytes(bytes)),
             ),
-            Err(error) => check("attention", &format!("Could not check free space: {error}"), None),
+            Err(error) => check(
+                "attention",
+                &format!("Could not check free space: {error}"),
+                None,
+            ),
         };
-        let overall = preflight_overall(
-            &driver,
-            &[&platform, &architecture, &windows_build, &disk],
-        );
+        let overall =
+            preflight_overall(&driver, &[&platform, &architecture, &windows_build, &disk]);
         PreflightReport {
             overall: overall.to_owned(),
             selected_library,
@@ -757,10 +791,13 @@ fn ensure_directory(path: &Path) -> Result<(), String> {
         Ok(metadata) if metadata.is_dir() => Ok(()),
         Ok(_) => Err("onboarding state path must be a directory".to_owned()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(path).map_err(|error| format!("could not create onboarding state directory: {error}"))?;
+            fs::create_dir_all(path)
+                .map_err(|error| format!("could not create onboarding state directory: {error}"))?;
             ensure_directory(path)
         }
-        Err(error) => Err(format!("could not inspect onboarding state directory: {error}")),
+        Err(error) => Err(format!(
+            "could not inspect onboarding state directory: {error}"
+        )),
     }
 }
 
@@ -836,7 +873,10 @@ fn detect_nvidia_driver() -> Option<String> {
     .into_iter()
     .find(|path| path.is_file())?;
     let output = std::process::Command::new(executable)
-        .args(["--query-gpu=driver_version", "--format=csv,noheader,nounits"])
+        .args([
+            "--query-gpu=driver_version",
+            "--format=csv,noheader,nounits",
+        ])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -870,14 +910,8 @@ fn disk_free_bytes(path: &Path) -> Result<u64, String> {
     let mut available = 0_u64;
     let mut total = 0_u64;
     let mut free = 0_u64;
-    let result = unsafe {
-        GetDiskFreeSpaceExW(
-            path.as_ptr(),
-            &mut available,
-            &mut total,
-            &mut free,
-        )
-    };
+    let result =
+        unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, &mut total, &mut free) };
     if result == 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
@@ -921,7 +955,11 @@ mod tests {
 
     #[test]
     fn missing_nvidia_driver_is_explicitly_unsupported() {
-        let driver = check("unavailable", "No compatible NVIDIA GPU was detected.", None);
+        let driver = check(
+            "unavailable",
+            "No compatible NVIDIA GPU was detected.",
+            None,
+        );
         let platform = check("ready", "Windows detected.", None);
         let architecture = check("ready", "Supported architecture.", None);
         let windows_build = check("ready", "Supported Windows build.", None);

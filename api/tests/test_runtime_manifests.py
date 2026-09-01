@@ -189,6 +189,70 @@ class RuntimeManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(ManifestError, "cannot be webview2"):
             validate_manifest(payload)
 
+    def deferred_comfyui_payload(self):
+        payload = self.release_payload()
+        payload["artifacts"] = [artifact for artifact in payload["artifacts"] if artifact["component"] != "comfyui"]
+        payload["components"]["comfyui"]["artifact_ids"] = []
+        payload["compatibility"]["required_capabilities"] = ["chat"]
+        payload["compatibility"]["required_components"] = ["backend", "ollama", "webview2"]
+        payload["compatibility"]["capabilities"]["image"]["status"] = "unavailable"
+        payload["compatibility"]["capabilities"]["video"]["status"] = "unavailable"
+        return payload
+
+    def test_beta_manifest_may_defer_comfyui(self):
+        payload = self.deferred_comfyui_payload()
+        validate_manifest(payload)
+        verified = verify_envelope(
+            self.envelope(payload),
+            self.public_key,
+            expected_key_id="release-test-2026",
+            target=self.target(capabilities=frozenset({"chat"})),
+        )
+        self.assertEqual(verified.payload["components"]["comfyui"]["artifact_ids"], [])
+        self.assertEqual(verified.payload["compatibility"]["capabilities"]["chat"]["status"], "supported")
+
+    def test_deferred_comfyui_rejects_production_or_capability_omissions(self):
+        cases = (
+            ("stable", None, "only beta manifests may defer ComfyUI"),
+            ("beta", ["backend", "comfyui", "ollama", "webview2"], "required_components"),
+            ("beta", None, "image"),
+            ("beta", None, "video"),
+            ("beta", None, "required capability chat"),
+            ("beta", None, "exactly backend and ollama"),
+        )
+        for channel, required_components, message in cases:
+            with self.subTest(message=message):
+                payload = self.deferred_comfyui_payload()
+                payload["release"]["channel"] = channel
+                if required_components is not None:
+                    payload["compatibility"]["required_components"] = required_components
+                elif message == "image":
+                    payload["compatibility"]["capabilities"]["image"]["status"] = "supported"
+                elif message == "video":
+                    payload["compatibility"]["capabilities"]["video"]["status"] = "limited"
+                elif message == "required capability chat":
+                    payload["compatibility"]["capabilities"]["chat"]["status"] = "unavailable"
+                elif message == "exactly backend and ollama":
+                    payload["compatibility"]["capabilities"]["chat"]["requires"] = ["backend"]
+                with self.assertRaisesRegex(ManifestError, message):
+                    validate_manifest(payload, allow_development=True)
+
+    def test_deferred_comfyui_rejects_malformed_or_missing_runtime_components(self):
+        malformed = self.deferred_comfyui_payload()
+        del malformed["components"]["comfyui"]["artifact_ids"]
+        with self.assertRaisesRegex(ManifestError, "missing field.*artifact_ids"):
+            validate_manifest(malformed)
+
+        missing_backend = self.deferred_comfyui_payload()
+        missing_backend["components"]["backend"]["artifact_ids"] = []
+        with self.assertRaisesRegex(ManifestError, "backend.*cannot be empty"):
+            validate_manifest(missing_backend)
+
+        missing_ollama = self.deferred_comfyui_payload()
+        missing_ollama["components"]["ollama"]["artifact_ids"] = []
+        with self.assertRaisesRegex(ManifestError, "ollama.*cannot be empty"):
+            validate_manifest(missing_ollama)
+
     def test_signing_is_deterministic(self):
         payload = self.release_payload()
         first = sign_payload(payload, self.private_key)

@@ -1,0 +1,126 @@
+name: Jinx Windows Ollama runtime publisher
+
+# The standalone archive is an upstream artifact, not a checked-in fixture.
+# This Windows-only job performs the authoritative large download, verifies
+# the exact lock and source-license evidence, and publishes a self-contained
+# staged runtime artifact for desktop-runtime integration tests. A failed
+# verification never uploads the archive.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/ollama-runtime.yml"
+      - "ollama-runtime/private-beta/**"
+      - "scripts/ollama_archive_audit.py"
+      - "scripts/ollama_runtime.py"
+      - "api/tests/test_ollama_archive_audit.py"
+      - "api/tests/test_ollama_runtime.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jinx-ollama-runtime-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Verify and stage pinned Ollama standalone ZIP
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up publisher Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12.8"
+
+      - name: Validate the checked-in Ollama runtime lock
+        shell: pwsh
+        run: |
+          python scripts/ollama_runtime.py validate ollama-runtime/private-beta/lock.json
+          if ($LASTEXITCODE -ne 0) {
+            throw "Ollama runtime lock validation failed"
+          }
+
+      - name: Run local Ollama archive and staging checks
+        shell: pwsh
+        run: |
+          python -m unittest api.tests.test_ollama_archive_audit api.tests.test_ollama_runtime -v
+          if ($LASTEXITCODE -ne 0) {
+            throw "Ollama archive/staging checks failed"
+          }
+
+      - name: Download exact upstream archive and license evidence
+        shell: pwsh
+        run: |
+          $lock = Get-Content -Raw -LiteralPath "ollama-runtime/private-beta/lock.json" | ConvertFrom-Json
+          $root = Join-Path $env:RUNNER_TEMP ("jinx-ollama-runtime-" + $env:GITHUB_RUN_ID)
+          $downloads = Join-Path $root "downloads"
+          $stage = Join-Path $root "staged"
+          New-Item -ItemType Directory -Force -Path $downloads | Out-Null
+          $archive = Join-Path $downloads ([string]$lock.artifact.filename)
+          $checksum = Join-Path $downloads "sha256sum.txt"
+          $license = Join-Path $downloads ([string]$lock.license.evidence_filename)
+
+          # The checked-in lock has already constrained these URLs to the
+          # official immutable release path. The hash/size checks below bind
+          # the bytes after GitHub's normal release-asset redirect.
+          Invoke-WebRequest -Uri ([string]$lock.artifact.url) -OutFile $archive -MaximumRedirection 5 -UseBasicParsing
+          Invoke-WebRequest -Uri ([string]$lock.source.checksum_url) -OutFile $checksum -MaximumRedirection 5 -UseBasicParsing
+          Invoke-WebRequest -Uri ([string]$lock.license.url) -OutFile $license -MaximumRedirection 5 -UseBasicParsing
+
+          $archiveItem = Get-Item -LiteralPath $archive -ErrorAction Stop
+          if ($archiveItem.Length -ne [int64]$lock.artifact.size_bytes) {
+            throw "Ollama archive size mismatch: expected $($lock.artifact.size_bytes), got $($archiveItem.Length)"
+          }
+          $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($archiveHash -cne [string]$lock.artifact.sha256) {
+            throw "Ollama archive SHA-256 mismatch"
+          }
+          "JINX_OLLAMA_RUNTIME_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_OLLAMA_ARCHIVE=$archive" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_OLLAMA_CHECKSUM=$checksum" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_OLLAMA_LICENSE=$license" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JINX_OLLAMA_STAGE=$stage" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Audit and atomically stage the verified runtime
+        shell: pwsh
+        run: |
+          python scripts/ollama_runtime.py stage ollama-runtime/private-beta/lock.json `
+            --archive $env:JINX_OLLAMA_ARCHIVE `
+            --checksum $env:JINX_OLLAMA_CHECKSUM `
+            --license $env:JINX_OLLAMA_LICENSE `
+            --output-dir $env:JINX_OLLAMA_STAGE
+          if ($LASTEXITCODE -ne 0) {
+            throw "Ollama archive/license/member audit failed; no runtime artifact was published"
+          }
+          foreach ($name in @(
+            "ollama-windows-amd64.zip",
+            "sha256sum.txt",
+            "LICENSE.txt",
+            "runtime.json",
+            "audit.json"
+          )) {
+            if (-not (Test-Path -LiteralPath (Join-Path $env:JINX_OLLAMA_STAGE $name) -PathType Leaf)) {
+              throw "staged Ollama runtime is missing $name"
+            }
+          }
+
+      - name: Publish only the smoke-tested runtime and evidence
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jinx-ollama-runtime-${{ github.run_id }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+          path: ${{ runner.temp }}/jinx-ollama-runtime-${{ github.run_id }}/staged/**

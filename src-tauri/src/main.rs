@@ -13,26 +13,28 @@ use std::{
 mod components;
 pub(crate) mod credentials;
 mod dialog;
-mod runtime;
 mod manifest;
 mod manifest_download;
 mod native_diagnostics;
 mod onboarding;
+mod runtime;
 mod update;
 
 use components::{ComponentSupervisor, ComponentsStatus, StagedRuntime};
 use manifest_download::{ManifestManager, ManifestPlan, ManifestStatus};
+use native_diagnostics::{
+    NativeDiagnosticsCollector, NativeDiagnosticsInput, NativeDiagnosticsSnapshot,
+};
 use onboarding::{
     validate_library, LibraryValidation, OnboardingManager, OnboardingState, PreflightReport,
     StarterModelStatus,
 };
 use runtime::{RuntimeEndpoint, RuntimeStatus, RuntimeSupervisor};
-use native_diagnostics::{NativeDiagnosticsCollector, NativeDiagnosticsInput, NativeDiagnosticsSnapshot};
+use tauri::{Emitter, Manager, RunEvent, State};
 use update::{
     UpdateActivityRequest, UpdateChannelRequest, UpdateManager, UpdatePlan, UpdatePlanRequest,
     UpdateRollbackRequest, UpdateStatus,
 };
-use tauri::{Emitter, Manager, RunEvent, State};
 
 #[derive(Clone)]
 struct LifecycleGate {
@@ -126,9 +128,7 @@ fn desktop_runtime_endpoint(
 }
 
 #[tauri::command]
-fn runtime_restart(
-    app: tauri::AppHandle,
-) -> Result<(), String> {
+fn runtime_restart(app: tauri::AppHandle) -> Result<(), String> {
     stop_lifecycle(&app);
     start_lifecycle(app);
     Ok(())
@@ -173,7 +173,10 @@ fn runtime_manifest_repair(
 }
 
 #[tauri::command]
-fn onboarding_state(manager: State<'_, OnboardingManager>, app: tauri::AppHandle) -> Result<OnboardingState, String> {
+fn onboarding_state(
+    manager: State<'_, OnboardingManager>,
+    app: tauri::AppHandle,
+) -> Result<OnboardingState, String> {
     manager.state(&app)
 }
 
@@ -239,10 +242,7 @@ fn onboarding_set_starter_download_job(
 }
 
 #[tauri::command]
-fn update_status(
-    app: tauri::AppHandle,
-    manager: State<'_, UpdateManager>,
-) -> UpdateStatus {
+fn update_status(app: tauri::AppHandle, manager: State<'_, UpdateManager>) -> UpdateStatus {
     manager.status(&app)
 }
 
@@ -423,11 +423,14 @@ fn start_lifecycle(app: tauri::AppHandle) {
                 return;
             }
 
-            // A failed Ollama or ComfyUI launch is deliberately independent:
-            // the supervisor retains the failed child's logs and still lets
-            // FastAPI start with a loopback-unavailable endpoint for that
-            // capability. This preserves the one-restart budget and avoids a
-            // silent global-service fallback.
+            // A chat-beta manifest may omit ComfyUI, in which case the
+            // runtime launch profile leaves its endpoint at the
+            // loopback-unavailable sentinel and FastAPI reports Image/Video
+            // as unavailable. Full manifests still launch both managed
+            // components. If a staged component does fail, the supervisor
+            // retains its logs and still lets FastAPI start with a bounded
+            // capability degradation rather than falling back to a global
+            // service.
             let (component_generation, _) = components.start_for_lifecycle(staged);
             publish_components(&worker_app, &components);
             if !thread_gate.active(generation) {
@@ -539,12 +542,10 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Jinx desktop shell")
-        .run(|app, event| {
-            match event {
-                RunEvent::ExitRequested { .. } | RunEvent::Exit => {
-                    stop_lifecycle(app);
-                }
-                _ => {}
+        .run(|app, event| match event {
+            RunEvent::ExitRequested { .. } | RunEvent::Exit => {
+                stop_lifecycle(app);
             }
+            _ => {}
         });
 }

@@ -264,8 +264,9 @@ fn write_canonical(value: &StrictJson, output: &mut Vec<u8>) -> Result<(), Manif
         StrictJson::Signed(value) => output.extend_from_slice(value.to_string().as_bytes()),
         StrictJson::Unsigned(value) => output.extend_from_slice(value.to_string().as_bytes()),
         StrictJson::String(value) => {
-            let encoded = serde_json::to_string(value)
-                .map_err(|error| ManifestError::new(format!("cannot canonicalize string: {error}")))?;
+            let encoded = serde_json::to_string(value).map_err(|error| {
+                ManifestError::new(format!("cannot canonicalize string: {error}"))
+            })?;
             output.extend_from_slice(encoded.as_bytes());
         }
         StrictJson::Array(values) => {
@@ -284,8 +285,9 @@ fn write_canonical(value: &StrictJson, output: &mut Vec<u8>) -> Result<(), Manif
                 if index > 0 {
                     output.push(b',');
                 }
-                let encoded = serde_json::to_string(key)
-                    .map_err(|error| ManifestError::new(format!("cannot canonicalize key: {error}")))?;
+                let encoded = serde_json::to_string(key).map_err(|error| {
+                    ManifestError::new(format!("cannot canonicalize key: {error}"))
+                })?;
                 output.extend_from_slice(encoded.as_bytes());
                 output.push(b':');
                 write_canonical(value, output)?;
@@ -459,10 +461,14 @@ pub(crate) struct VerifiedEnvelope {
 
 fn expect_ascii_string(value: &str, path: &str) -> Result<(), ManifestError> {
     if value.is_empty() {
-        return Err(ManifestError::new(format!("{path} must be a non-empty string")));
+        return Err(ManifestError::new(format!(
+            "{path} must be a non-empty string"
+        )));
     }
     if !value.is_ascii() {
-        return Err(ManifestError::new(format!("{path} must contain ASCII text")));
+        return Err(ManifestError::new(format!(
+            "{path} must contain ASCII text"
+        )));
     }
     Ok(())
 }
@@ -517,9 +523,9 @@ fn expect_version(value: &str, path: &str) -> Result<(), ManifestError> {
     }
     let valid_suffix = |part: &str| {
         !part.is_empty()
-            && part
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
+            && part.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '.' | '-')
+            })
     };
     if suffix.starts_with('-') {
         let suffix_body = &suffix[1..];
@@ -639,8 +645,8 @@ fn expect_sha256(value: &str, path: &str) -> Result<(), ManifestError> {
 
 fn expect_url(value: &str, path: &str, allow_development: bool) -> Result<(), ManifestError> {
     expect_ascii_string(value, path)?;
-    let parsed =
-        Url::parse(value).map_err(|error| ManifestError::new(format!("{path} is malformed: {error}")))?;
+    let parsed = Url::parse(value)
+        .map_err(|error| ManifestError::new(format!("{path} is malformed: {error}")))?;
     let host = parsed
         .host_str()
         .ok_or_else(|| ManifestError::new(format!("{path} must be an HTTPS URL")))?;
@@ -714,12 +720,7 @@ fn expect_rfc3339_utc(value: &str, path: &str) -> Result<(), ManifestError> {
         2 => 28,
         _ => 0,
     };
-    if year < 2000
-        || day == 0
-        || day > days_in_month
-        || hour >= 24
-        || minute >= 60
-        || second >= 60
+    if year < 2000 || day == 0 || day > days_in_month || hour >= 24 || minute >= 60 || second >= 60
     {
         return Err(ManifestError::new(format!(
             "{path} is not a valid UTC timestamp"
@@ -763,7 +764,12 @@ fn validate_manifest(manifest: &Manifest, allow_development: bool) -> Result<(),
             .min_windows_build
             .chars()
             .all(|character| character.is_ascii_digit())
-        || manifest.target.min_windows_build.parse::<u64>().unwrap_or(0) < 22_000
+        || manifest
+            .target
+            .min_windows_build
+            .parse::<u64>()
+            .unwrap_or(0)
+            < 22_000
     {
         return Err(ManifestError::new(
             "payload.target.min_windows_build is unsupported",
@@ -814,10 +820,25 @@ fn validate_manifest(manifest: &Manifest, allow_development: bool) -> Result<(),
         .iter()
         .map(|component| (*component).to_owned())
         .collect();
-    if manifest.compatibility.required_components != all_components {
-        return Err(ManifestError::new(
-            "payload.compatibility.required_components must bind every runtime component",
-        ));
+    let comfyui_deferred = manifest.components.comfyui.artifact_ids.is_empty();
+    if comfyui_deferred && manifest.release.channel != "beta" {
+        return Err(ManifestError::new("only beta manifests may defer ComfyUI"));
+    }
+    let expected_components = if comfyui_deferred {
+        vec![
+            "backend".to_owned(),
+            "ollama".to_owned(),
+            "webview2".to_owned(),
+        ]
+    } else {
+        all_components.clone()
+    };
+    if manifest.compatibility.required_components != expected_components {
+        return Err(ManifestError::new(if comfyui_deferred {
+            "payload.compatibility.required_components must bind backend, ollama, and webview2 when ComfyUI is deferred"
+        } else {
+            "payload.compatibility.required_components must bind every runtime component"
+        }));
     }
     expect_sorted_unique(
         &manifest.compatibility.required_capabilities,
@@ -861,6 +882,31 @@ fn validate_manifest(manifest: &Manifest, allow_development: bool) -> Result<(),
         }
     }
 
+    if comfyui_deferred {
+        if manifest.compatibility.capabilities.chat.status != "supported" {
+            return Err(ManifestError::new(
+                "chat-beta manifests that defer ComfyUI must support Chat",
+            ));
+        }
+        if manifest.compatibility.capabilities.chat.requires
+            != vec!["backend".to_owned(), "ollama".to_owned()]
+        {
+            return Err(ManifestError::new(
+                "chat-beta Chat must require exactly backend and ollama",
+            ));
+        }
+        for (name, capability) in [
+            ("image", &manifest.compatibility.capabilities.image),
+            ("video", &manifest.compatibility.capabilities.video),
+        ] {
+            if capability.status != "unavailable" {
+                return Err(ManifestError::new(format!(
+                    "chat-beta manifests that defer ComfyUI must mark {name} unavailable"
+                )));
+            }
+        }
+    }
+
     for (name, component) in [
         ("backend", &manifest.components.backend),
         ("ollama", &manifest.components.ollama),
@@ -873,9 +919,7 @@ fn validate_manifest(manifest: &Manifest, allow_development: bool) -> Result<(),
         )?;
         let expected_strategy = COMPONENT_STRATEGIES
             .iter()
-            .find_map(|(component_name, strategy)| {
-                (*component_name == name).then_some(*strategy)
-            })
+            .find_map(|(component_name, strategy)| (*component_name == name).then_some(*strategy))
             .expect("component strategy table is complete");
         if component.strategy != expected_strategy {
             return Err(ManifestError::new(format!(
@@ -887,7 +931,10 @@ fn validate_manifest(manifest: &Manifest, allow_development: bool) -> Result<(),
                 "payload.components.webview2.version must be the dynamic-policy sentinel 0.0.0",
             ));
         }
-        if name != "webview2" && component.artifact_ids.is_empty() {
+        if name != "webview2"
+            && component.artifact_ids.is_empty()
+            && !(name == "comfyui" && comfyui_deferred)
+        {
             return Err(ManifestError::new(format!(
                 "payload.components.{name}.artifact_ids cannot be empty"
             )));
@@ -903,7 +950,11 @@ fn validate_manifest(manifest: &Manifest, allow_development: bool) -> Result<(),
                 &format!("payload.components.{name}.artifact_ids"),
             )?;
         }
-        if component.artifact_ids.windows(2).any(|window| window[0] >= window[1]) {
+        if component
+            .artifact_ids
+            .windows(2)
+            .any(|window| window[0] >= window[1])
+        {
             return Err(ManifestError::new(format!(
                 "payload.components.{name}.artifact_ids must be sorted and contain no duplicates"
             )));
@@ -929,9 +980,7 @@ fn validate_manifest(manifest: &Manifest, allow_development: bool) -> Result<(),
             return Err(ManifestError::new("payload.artifacts must be sorted by id"));
         }
         if !COMPONENTS.contains(&artifact.component.as_str()) {
-            return Err(ManifestError::new(format!(
-                "{path}.component is unknown"
-            )));
+            return Err(ManifestError::new(format!("{path}.component is unknown")));
         }
         if artifact.component == "webview2" {
             return Err(ManifestError::new(
@@ -1141,9 +1190,7 @@ pub(crate) fn check_compatibility(
         .iter()
         .any(|capability| !CAPABILITIES.contains(&capability.as_str()))
     {
-        return Err(ManifestError::new(
-            "desktop declares an unknown capability",
-        ));
+        return Err(ManifestError::new("desktop declares an unknown capability"));
     }
     let required: BTreeSet<&str> = manifest
         .compatibility
@@ -1151,15 +1198,9 @@ pub(crate) fn check_compatibility(
         .iter()
         .map(String::as_str)
         .collect();
-    let target_capabilities: BTreeSet<&str> = target
-        .capabilities
-        .iter()
-        .map(String::as_str)
-        .collect();
-    let missing: Vec<&str> = required
-        .difference(&target_capabilities)
-        .copied()
-        .collect();
+    let target_capabilities: BTreeSet<&str> =
+        target.capabilities.iter().map(String::as_str).collect();
+    let missing: Vec<&str> = required.difference(&target_capabilities).copied().collect();
     if !missing.is_empty() {
         return Err(ManifestError::new(format!(
             "desktop does not provide required capability(s): {}",
@@ -1243,7 +1284,9 @@ pub(crate) fn verify_envelope(
     let envelope: Envelope = serde_json::from_value(envelope_value)
         .map_err(|error| ManifestError::new(format!("invalid envelope schema: {error}")))?;
     if envelope.envelope_version != ENVELOPE_VERSION {
-        return Err(ManifestError::new("envelope.envelope_version is unsupported"));
+        return Err(ManifestError::new(
+            "envelope.envelope_version is unsupported",
+        ));
     }
     if envelope.algorithm != SIGNATURE_ALGORITHM {
         return Err(ManifestError::new("envelope.algorithm is unsupported"));
@@ -1261,9 +1304,7 @@ pub(crate) fn verify_envelope(
     let signature = decode_signature(&envelope.signature)?;
     let key = trusted_key(&envelope.key_id, allow_development)?;
     if !verify_signature(&canonical_payload, &signature, &key) {
-        return Err(ManifestError::new(
-            "envelope signature verification failed",
-        ));
+        return Err(ManifestError::new("envelope signature verification failed"));
     }
     if let Some(target) = target {
         check_compatibility(&envelope.payload, target, allow_development)?;
@@ -1378,7 +1419,10 @@ fn detect_nvidia_driver_version() -> Option<String> {
     .into_iter()
     .find(|path| path.is_file())?;
     let output = std::process::Command::new(executable)
-        .args(["--query-gpu=driver_version", "--format=csv,noheader,nounits"])
+        .args([
+            "--query-gpu=driver_version",
+            "--format=csv,noheader,nounits",
+        ])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -1441,6 +1485,11 @@ mod tests {
         key
     }
 
+    fn development_manifest() -> Manifest {
+        let envelope: Value = serde_json::from_slice(DEVELOPMENT_ENVELOPE).expect("envelope JSON");
+        serde_json::from_value(envelope["payload"].clone()).expect("manifest payload")
+    }
+
     #[test]
     fn development_fixture_verifies_only_with_explicit_debug_policy() {
         assert_eq!(
@@ -1491,11 +1540,15 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            ["valid", "tampered-payload", "wrong-key", "incompatible-client"]
+            [
+                "valid",
+                "tampered-payload",
+                "wrong-key",
+                "incompatible-client"
+            ]
         );
 
-        verify_envelope(DEVELOPMENT_ENVELOPE, Some(&target("0.1.2")), true)
-            .expect("valid vector");
+        verify_envelope(DEVELOPMENT_ENVELOPE, Some(&target("0.1.2")), true).expect("valid vector");
 
         let mut tampered: Value =
             serde_json::from_slice(DEVELOPMENT_ENVELOPE).expect("envelope JSON");
@@ -1531,8 +1584,9 @@ mod tests {
             &wrong_key
         ));
 
-        let incompatible_error = verify_envelope(DEVELOPMENT_ENVELOPE, Some(&target("0.2.0")), true)
-            .expect_err("incompatible client vector must reject");
+        let incompatible_error =
+            verify_envelope(DEVELOPMENT_ENVELOPE, Some(&target("0.2.0")), true)
+                .expect_err("incompatible client vector must reject");
         assert!(incompatible_error.0.contains("desktop client is newer"));
     }
 
@@ -1549,5 +1603,63 @@ mod tests {
         let error = verify_envelope(DEVELOPMENT_ENVELOPE, Some(&missing), true)
             .expect_err("missing driver version must reject");
         assert!(error.0.contains("driver version could not be verified"));
+    }
+
+    #[test]
+    fn chat_beta_manifest_may_defer_comfyui() {
+        let mut manifest = development_manifest();
+        manifest
+            .artifacts
+            .retain(|artifact| artifact.component != "comfyui");
+        manifest.components.comfyui.artifact_ids.clear();
+        manifest.compatibility.required_capabilities = vec!["chat".to_owned()];
+        manifest.compatibility.required_components = vec![
+            "backend".to_owned(),
+            "ollama".to_owned(),
+            "webview2".to_owned(),
+        ];
+        manifest.compatibility.capabilities.image.status = "unavailable".to_owned();
+        manifest.compatibility.capabilities.video.status = "unavailable".to_owned();
+
+        validate_manifest(&manifest, true).expect("chat-beta manifest should validate");
+    }
+
+    #[test]
+    fn deferred_comfyui_manifest_rejects_capability_or_component_claims() {
+        let mut image_claim = development_manifest();
+        image_claim
+            .artifacts
+            .retain(|artifact| artifact.component != "comfyui");
+        image_claim.components.comfyui.artifact_ids.clear();
+        image_claim.compatibility.required_capabilities = vec!["chat".to_owned()];
+        image_claim.compatibility.required_components = vec![
+            "backend".to_owned(),
+            "ollama".to_owned(),
+            "webview2".to_owned(),
+        ];
+        let error = validate_manifest(&image_claim, true)
+            .expect_err("a deferred ComfyUI manifest must not claim Image support");
+        assert!(error.0.contains("image") || error.0.contains("Image"));
+
+        let mut stable_claim = image_claim.clone();
+        stable_claim.compatibility.capabilities.image.status = "unavailable".to_owned();
+        stable_claim.compatibility.capabilities.video.status = "unavailable".to_owned();
+        stable_claim.release.channel = "stable".to_owned();
+        let error = validate_manifest(&stable_claim, true)
+            .expect_err("only beta manifests may defer ComfyUI");
+        assert!(error.0.contains("beta"));
+
+        let mut component_claim = image_claim;
+        component_claim.compatibility.capabilities.image.status = "unavailable".to_owned();
+        component_claim.compatibility.capabilities.video.status = "unavailable".to_owned();
+        component_claim.compatibility.required_components = vec![
+            "backend".to_owned(),
+            "comfyui".to_owned(),
+            "ollama".to_owned(),
+            "webview2".to_owned(),
+        ];
+        let error = validate_manifest(&component_claim, true)
+            .expect_err("a deferred ComfyUI manifest must not require ComfyUI");
+        assert!(error.0.contains("required_components"));
     }
 }

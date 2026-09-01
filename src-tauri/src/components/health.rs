@@ -77,10 +77,14 @@ pub(crate) fn probe(
     })?;
     stream
         .set_read_timeout(Some(request_timeout))
-        .map_err(|error| ComponentError::new(format!("could not configure health read: {error}")))?;
+        .map_err(|error| {
+            ComponentError::new(format!("could not configure health read: {error}"))
+        })?;
     stream
         .set_write_timeout(Some(request_timeout))
-        .map_err(|error| ComponentError::new(format!("could not configure health write: {error}")))?;
+        .map_err(|error| {
+            ComponentError::new(format!("could not configure health write: {error}"))
+        })?;
 
     let request = build_request(port, path, auth_token)?;
     stream
@@ -93,9 +97,9 @@ pub(crate) fn probe(
         if read == response.len() {
             break;
         }
-        let count = stream
-            .read(&mut response[read..])
-            .map_err(|error| ComponentError::new(format!("loopback health response failed: {error}")))?;
+        let count = stream.read(&mut response[read..]).map_err(|error| {
+            ComponentError::new(format!("loopback health response failed: {error}"))
+        })?;
         if count == 0 {
             break;
         }
@@ -116,14 +120,23 @@ pub(crate) fn build_request(
     auth_token: Option<&str>,
 ) -> Result<String, ComponentError> {
     if port == 0 {
-        return Err(ComponentError::new("managed component health port is invalid"));
+        return Err(ComponentError::new(
+            "managed component health port is invalid",
+        ));
     }
-    if auth_token.is_some_and(|token| token.chars().any(|character| matches!(character, '\r' | '\n'))) {
-        return Err(ComponentError::new("managed component health token is invalid"));
+    if auth_token.is_some_and(|token| {
+        token
+            .chars()
+            .any(|character| matches!(character, '\r' | '\n'))
+    }) {
+        return Err(ComponentError::new(
+            "managed component health token is invalid",
+        ));
     }
     let mut request = format!(
         "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n",
-        path.path(), port
+        path.path(),
+        port
     );
     if let Some(auth_token) = auth_token.filter(|token| !token.is_empty()) {
         request.push_str("Authorization: Bearer ");
@@ -145,7 +158,9 @@ fn parse_status(response: &[u8], path: HealthPath) -> Result<(), ComponentError>
     let version = fields.next().unwrap_or_default();
     let status = fields.next().unwrap_or_default();
     if version != "HTTP/1.0" && version != "HTTP/1.1" {
-        return Err(ComponentError::new("managed health response used an unsupported HTTP version"));
+        return Err(ComponentError::new(
+            "managed health response used an unsupported HTTP version",
+        ));
     }
     let status = status
         .parse::<u16>()

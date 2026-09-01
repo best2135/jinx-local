@@ -92,7 +92,10 @@ fn main() {
     )
     .join("jinx_trust_keys.rs");
     fs::write(&output, render_trust_material(material, &webview)).unwrap_or_else(|error| {
-        panic!("could not write generated trust-key module {}: {error}", output.display())
+        panic!(
+            "could not write generated trust-key module {}: {error}",
+            output.display()
+        )
     });
 
     tauri_build::build()
@@ -166,13 +169,7 @@ fn reject_bundled_runtime_payloads(config: &serde_json::Value) {
 fn target_is_windows() -> bool {
     env::var("CARGO_CFG_TARGET_OS")
         .or_else(|_| {
-            env::var("TARGET").map(|target| {
-                target
-                    .split('-')
-                    .nth(2)
-                    .unwrap_or_default()
-                    .to_owned()
-            })
+            env::var("TARGET").map(|target| target.split('-').nth(2).unwrap_or_default().to_owned())
         })
         .map(|target| target == "windows")
         .unwrap_or(false)
@@ -185,12 +182,10 @@ fn read_json_object(path: &Path, label: &str) -> serde_json::Value {
     {
         panic!("{label} must not be a symlink: {}", path.display());
     }
-    let raw = fs::read_to_string(path).unwrap_or_else(|error| {
-        panic!("could not read {label} {}: {error}", path.display())
-    });
-    let value: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|error| {
-        panic!("{label} {} is not valid JSON: {error}", path.display())
-    });
+    let raw = fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("could not read {label} {}: {error}", path.display()));
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .unwrap_or_else(|error| panic!("{label} {} is not valid JSON: {error}", path.display()));
     if !value.is_object() {
         panic!("{label} {} must be a JSON object", path.display());
     }
@@ -203,9 +198,8 @@ fn read_tauri_overlay(root: &Path, raw: &str) -> serde_json::Value {
         panic!("{TAURI_CONFIG_ENV} must contain a JSON object or config path");
     }
     if trimmed.starts_with('{') {
-        let value: serde_json::Value = serde_json::from_str(trimmed).unwrap_or_else(|error| {
-            panic!("{TAURI_CONFIG_ENV} is not valid JSON: {error}")
-        });
+        let value: serde_json::Value = serde_json::from_str(trimmed)
+            .unwrap_or_else(|error| panic!("{TAURI_CONFIG_ENV} is not valid JSON: {error}"));
         if !value.is_object() {
             panic!("{TAURI_CONFIG_ENV} JSON must be an object");
         }
@@ -303,15 +297,17 @@ fn development_material() -> TrustMaterial {
 
 fn development_public_key(path: &Path) -> [u8; 32] {
     let value = fs::read_to_string(path).unwrap_or_else(|error| {
-        panic!("could not read development trust fixture {}: {error}", path.display())
+        panic!(
+            "could not read development trust fixture {}: {error}",
+            path.display()
+        )
     });
     decode_public_key(&value, &format!("development fixture {}", path.display()))
 }
 
 fn required_key_id(name: &str) -> String {
-    let value = env::var(name).unwrap_or_else(|_| {
-        panic!("{name} is required for a production desktop build")
-    });
+    let value = env::var(name)
+        .unwrap_or_else(|_| panic!("{name} is required for a production desktop build"));
     validate_key_id(&value, name, true);
     value
 }
@@ -319,7 +315,9 @@ fn required_key_id(name: &str) -> String {
 fn validate_key_id(value: &str, name: &str, production: bool) {
     let bytes = value.as_bytes();
     if !(3..=64).contains(&bytes.len())
-        || !bytes.first().is_some_and(|byte| byte.is_ascii_alphanumeric())
+        || !bytes
+            .first()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
         || !bytes
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'.' | b'_' | b'-'))
@@ -339,9 +337,8 @@ fn validate_key_id(value: &str, name: &str, production: bool) {
 }
 
 fn required_public_key(name: &str) -> [u8; 32] {
-    let value = env::var(name).unwrap_or_else(|_| {
-        panic!("{name} is required for a production desktop build")
-    });
+    let value = env::var(name)
+        .unwrap_or_else(|_| panic!("{name} is required for a production desktop build"));
     let lower = value.to_ascii_lowercase();
     if lower.contains("development")
         || lower.contains("placeholder")
@@ -406,7 +403,9 @@ fn decode_public_key(value: &str, name: &str) -> [u8; 32] {
         decoded
     } else if decoded.len() == 44
         && decoded[..12]
-            == [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00]
+            == [
+                0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+            ]
     {
         decoded[12..].to_vec()
     } else {

@@ -8,8 +8,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env,
-    fmt,
+    env, fmt,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -23,11 +22,7 @@ use std::{
 
 use base64::{engine::general_purpose, Engine as _};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use reqwest::{
-    blocking::Client,
-    redirect::Policy,
-    StatusCode,
-};
+use reqwest::{blocking::Client, redirect::Policy, StatusCode};
 use serde::{de, Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -90,19 +85,15 @@ impl CatalogBootstrapPins {
         let url = Url::parse(&url)
             .map_err(|_| UpdateError::new("model-catalog bootstrap URL is malformed"))?;
 
-        let envelope_sha256 = required_catalog_bootstrap_value(
-            envelope_sha256,
-            CATALOG_BOOTSTRAP_SHA256_ENV,
-        )?;
+        let envelope_sha256 =
+            required_catalog_bootstrap_value(envelope_sha256, CATALOG_BOOTSTRAP_SHA256_ENV)?;
         expect_sha256(&envelope_sha256, CATALOG_BOOTSTRAP_SHA256_ENV)?;
 
         let catalog_id = required_catalog_bootstrap_value(catalog_id, CATALOG_BOOTSTRAP_ID_ENV)?;
         expect_id(&catalog_id, CATALOG_BOOTSTRAP_ID_ENV, 3, 128)?;
 
-        let catalog_version = required_catalog_bootstrap_value(
-            catalog_version,
-            CATALOG_BOOTSTRAP_VERSION_ENV,
-        )?;
+        let catalog_version =
+            required_catalog_bootstrap_value(catalog_version, CATALOG_BOOTSTRAP_VERSION_ENV)?;
         expect_version(&catalog_version, CATALOG_BOOTSTRAP_VERSION_ENV)?;
 
         let key_id = required_catalog_bootstrap_value(key_id, CATALOG_BOOTSTRAP_KEY_ID_ENV)?;
@@ -179,7 +170,10 @@ impl StrictJson {
             Self::String(value) => Value::String(value),
             Self::Array(values) => Value::Array(values.into_iter().map(Self::into_value).collect()),
             Self::Object(values) => Value::Object(
-                values.into_iter().map(|(key, value)| (key, value.into_value())).collect(),
+                values
+                    .into_iter()
+                    .map(|(key, value)| (key, value.into_value()))
+                    .collect(),
             ),
         }
     }
@@ -249,14 +243,18 @@ impl<'de> Deserialize<'de> for StrictJson {
             where
                 E: de::Error,
             {
-                Err(E::custom(format!("floating-point JSON values are not allowed: {value}")))
+                Err(E::custom(format!(
+                    "floating-point JSON values are not allowed: {value}"
+                )))
             }
 
             fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
             where
                 E: de::Error,
             {
-                Err(E::custom(format!("floating-point JSON values are not allowed: {value}")))
+                Err(E::custom(format!(
+                    "floating-point JSON values are not allowed: {value}"
+                )))
             }
 
             fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
@@ -294,7 +292,9 @@ impl<'de> Deserialize<'de> for StrictJson {
                 let mut values = BTreeMap::new();
                 while let Some(key) = access.next_key::<String>()? {
                     if !key.is_ascii() {
-                        return Err(de::Error::custom("JSON object keys must contain ASCII text"));
+                        return Err(de::Error::custom(
+                            "JSON object keys must contain ASCII text",
+                        ));
                     }
                     if values.contains_key(&key) {
                         return Err(de::Error::custom(format!("duplicate JSON key: {key:?}")));
@@ -322,7 +322,9 @@ fn parse_strict_json(raw: &[u8]) -> Result<StrictJson, UpdateError> {
 fn write_canonical(value: &StrictJson, output: &mut Vec<u8>) -> Result<(), UpdateError> {
     match value {
         StrictJson::Null => output.extend_from_slice(b"null"),
-        StrictJson::Bool(value) => output.extend_from_slice(if *value { b"true" } else { b"false" }),
+        StrictJson::Bool(value) => {
+            output.extend_from_slice(if *value { b"true" } else { b"false" })
+        }
         StrictJson::Signed(value) => output.extend_from_slice(value.to_string().as_bytes()),
         StrictJson::Unsigned(value) => output.extend_from_slice(value.to_string().as_bytes()),
         StrictJson::String(value) => output.extend_from_slice(
@@ -348,7 +350,9 @@ fn write_canonical(value: &StrictJson, output: &mut Vec<u8>) -> Result<(), Updat
                 }
                 output.extend_from_slice(
                     serde_json::to_string(key)
-                        .map_err(|error| UpdateError::new(format!("cannot canonicalize key: {error}")))?
+                        .map_err(|error| {
+                            UpdateError::new(format!("cannot canonicalize key: {error}"))
+                        })?
                         .as_bytes(),
                 );
                 output.push(b':');
@@ -488,7 +492,9 @@ struct VerifiedUpdate {
 
 fn expect_string(value: &str, path: &str) -> Result<(), UpdateError> {
     if value.is_empty() || !value.is_ascii() {
-        return Err(UpdateError::new(format!("{path} must be a non-empty ASCII string")));
+        return Err(UpdateError::new(format!(
+            "{path} must be a non-empty ASCII string"
+        )));
     }
     Ok(())
 }
@@ -499,7 +505,10 @@ fn expect_id(value: &str, path: &str, min: usize, max: usize) -> Result<(), Upda
         || value.len() > max
         || !value.chars().enumerate().all(|(index, character)| {
             (index == 0 && (character.is_ascii_lowercase() || character.is_ascii_digit()))
-                || (index > 0 && (character.is_ascii_lowercase() || character.is_ascii_digit() || matches!(character, '.' | '_' | '-')))
+                || (index > 0
+                    && (character.is_ascii_lowercase()
+                        || character.is_ascii_digit()
+                        || matches!(character, '.' | '_' | '-')))
         })
     {
         return Err(UpdateError::new(format!("{path} has an invalid value")));
@@ -513,7 +522,8 @@ fn expect_key_id(value: &str, path: &str) -> Result<(), UpdateError> {
         || value.len() > 64
         || !value.chars().enumerate().all(|(index, character)| {
             (index == 0 && character.is_ascii_alphanumeric())
-                || (index > 0 && (character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')))
+                || (index > 0
+                    && (character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')))
         })
     {
         return Err(UpdateError::new(format!("{path} has an invalid value")));
@@ -529,7 +539,9 @@ fn expect_version(value: &str, path: &str) -> Result<(), UpdateError> {
     let core = &value[..boundary];
     let parts: Vec<&str> = core.split('.').collect();
     if !(parts.len() == 3 || parts.len() == 4)
-        || parts.iter().any(|part| part.is_empty() || !part.chars().all(|character| character.is_ascii_digit()))
+        || parts.iter().any(|part| {
+            part.is_empty() || !part.chars().all(|character| character.is_ascii_digit())
+        })
     {
         return Err(UpdateError::new(format!("{path} has an invalid value")));
     }
@@ -537,7 +549,10 @@ fn expect_version(value: &str, path: &str) -> Result<(), UpdateError> {
     if suffix.is_empty() {
         return Ok(());
     }
-    if !suffix.chars().skip(1).all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
+    if !suffix
+        .chars()
+        .skip(1)
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
         || !matches!(suffix.as_bytes().first(), Some(&b'-') | Some(&b'+'))
         || suffix.len() == 1
     {
@@ -586,7 +601,9 @@ fn expect_utc_timestamp(value: &str, path: &str) -> Result<(), UpdateError> {
         || number(14..16) > 59
         || number(17..19) > 59
     {
-        return Err(UpdateError::new(format!("{path} is not a valid UTC timestamp")));
+        return Err(UpdateError::new(format!(
+            "{path} is not a valid UTC timestamp"
+        )));
     }
     Ok(())
 }
@@ -594,16 +611,28 @@ fn expect_utc_timestamp(value: &str, path: &str) -> Result<(), UpdateError> {
 fn version_parts(value: &str) -> Result<([u64; 4], Vec<String>), UpdateError> {
     expect_version(value, "version")?;
     let without_build = value.split('+').next().unwrap_or(value);
-    let (core, prerelease) = without_build.split_once('-').map_or((without_build, ""), |parts| parts);
+    let (core, prerelease) = without_build
+        .split_once('-')
+        .map_or((without_build, ""), |parts| parts);
     let values: Vec<u64> = core
         .split('.')
-        .map(|part| part.parse::<u64>().map_err(|_| UpdateError::new("version number is too large")))
+        .map(|part| {
+            part.parse::<u64>()
+                .map_err(|_| UpdateError::new("version number is too large"))
+        })
         .collect::<Result<_, _>>()?;
     let mut numbers = [0_u64; 4];
     for (index, number) in values.into_iter().enumerate() {
         numbers[index] = number;
     }
-    Ok((numbers, if prerelease.is_empty() { Vec::new() } else { prerelease.split('.').map(str::to_owned).collect() }))
+    Ok((
+        numbers,
+        if prerelease.is_empty() {
+            Vec::new()
+        } else {
+            prerelease.split('.').map(str::to_owned).collect()
+        },
+    ))
 }
 
 fn compare_versions(left: &str, right: &str) -> Result<std::cmp::Ordering, UpdateError> {
@@ -619,11 +648,19 @@ fn compare_versions(left: &str, right: &str) -> Result<std::cmp::Ordering, Updat
                         continue;
                     }
                     let left_numeric = left_id.chars().all(|character| character.is_ascii_digit());
-                    let right_numeric = right_id.chars().all(|character| character.is_ascii_digit());
+                    let right_numeric =
+                        right_id.chars().all(|character| character.is_ascii_digit());
                     return Ok(if left_numeric && right_numeric {
-                        left_id.parse::<u64>().unwrap_or(u64::MAX).cmp(&right_id.parse::<u64>().unwrap_or(u64::MAX))
+                        left_id
+                            .parse::<u64>()
+                            .unwrap_or(u64::MAX)
+                            .cmp(&right_id.parse::<u64>().unwrap_or(u64::MAX))
                     } else if left_numeric != right_numeric {
-                        if left_numeric { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }
+                        if left_numeric {
+                            std::cmp::Ordering::Less
+                        } else {
+                            std::cmp::Ordering::Greater
+                        }
                     } else {
                         left_id.cmp(right_id)
                     });
@@ -637,8 +674,14 @@ fn compare_versions(left: &str, right: &str) -> Result<std::cmp::Ordering, Updat
 
 fn expect_sha256(value: &str, path: &str) -> Result<(), UpdateError> {
     expect_string(value, path)?;
-    if value.len() != 64 || !value.chars().all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()) {
-        return Err(UpdateError::new(format!("{path} must be a lowercase SHA-256 digest")));
+    if value.len() != 64
+        || !value
+            .chars()
+            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase())
+    {
+        return Err(UpdateError::new(format!(
+            "{path} must be a lowercase SHA-256 digest"
+        )));
     }
     Ok(())
 }
@@ -654,9 +697,12 @@ fn expect_url(value: &str, path: &str, allow_development: bool) -> Result<(), Up
         || !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.fragment().is_some()
-        || (!allow_development && (host == "localhost" || host == "example.invalid" || host.ends_with(".invalid")))
+        || (!allow_development
+            && (host == "localhost" || host == "example.invalid" || host.ends_with(".invalid")))
     {
-        return Err(UpdateError::new(format!("{path} must be a secure HTTPS resource URL")));
+        return Err(UpdateError::new(format!(
+            "{path} must be a secure HTTPS resource URL"
+        )));
     }
     Ok(())
 }
@@ -668,25 +714,49 @@ fn expect_filename(value: &str, path: &str) -> Result<(), UpdateError> {
         || value.contains('/')
         || value.contains('\\')
         || value.contains(':')
-        || !value.chars().next().is_some_and(|character| character.is_ascii_alphanumeric())
-        || !value.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-'))
+        || !value
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_alphanumeric())
+        || !value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+        })
         || !value.to_ascii_lowercase().ends_with(".exe")
     {
-        return Err(UpdateError::new(format!("{path} must be a safe Windows executable filename")));
+        return Err(UpdateError::new(format!(
+            "{path} must be a safe Windows executable filename"
+        )));
     }
     Ok(())
 }
 
-fn validate_provenance(provenance: &Provenance, path: &str, allow_development: bool) -> Result<(), UpdateError> {
-    expect_url(&provenance.source_url, &format!("{path}.source_url"), allow_development)?;
-    expect_string(&provenance.source_revision, &format!("{path}.source_revision"))?;
+fn validate_provenance(
+    provenance: &Provenance,
+    path: &str,
+    allow_development: bool,
+) -> Result<(), UpdateError> {
+    expect_url(
+        &provenance.source_url,
+        &format!("{path}.source_url"),
+        allow_development,
+    )?;
+    expect_string(
+        &provenance.source_revision,
+        &format!("{path}.source_revision"),
+    )?;
     expect_string(&provenance.license_id, &format!("{path}.license_id"))?;
-    expect_url(&provenance.license_url, &format!("{path}.license_url"), allow_development)?;
+    expect_url(
+        &provenance.license_url,
+        &format!("{path}.license_url"),
+        allow_development,
+    )?;
     expect_string(&provenance.audit_status, &format!("{path}.audit_status"))?;
     if !["audited", "example-only"].contains(&provenance.audit_status.as_str())
         || provenance.audit_status == "example-only" && !allow_development
     {
-        return Err(UpdateError::new(format!("{path}.audit_status is not allowed")));
+        return Err(UpdateError::new(format!(
+            "{path}.audit_status is not allowed"
+        )));
     }
     Ok(())
 }
@@ -696,16 +766,32 @@ fn validate_artifact_common(
     path: &str,
     allow_development: bool,
 ) -> Result<(), UpdateError> {
-    expect_id(&artifact.release_set_id, &format!("{path}.release_set_id"), 3, 128)?;
-    expect_id(&artifact.artifact_id, &format!("{path}.artifact_id"), 2, 128)?;
+    expect_id(
+        &artifact.release_set_id,
+        &format!("{path}.release_set_id"),
+        3,
+        128,
+    )?;
+    expect_id(
+        &artifact.artifact_id,
+        &format!("{path}.artifact_id"),
+        2,
+        128,
+    )?;
     expect_version(&artifact.version, &format!("{path}.version"))?;
     expect_url(&artifact.url, &format!("{path}.url"), allow_development)?;
     if artifact.size_bytes == 0 || artifact.size_bytes > MAX_INTEGER {
-        return Err(UpdateError::new(format!("{path}.size_bytes is outside the supported range")));
+        return Err(UpdateError::new(format!(
+            "{path}.size_bytes is outside the supported range"
+        )));
     }
     expect_sha256(&artifact.sha256, &format!("{path}.sha256"))?;
     expect_key_id(&artifact.key_id, &format!("{path}.key_id"))?;
-    validate_provenance(&artifact.provenance, &format!("{path}.provenance"), allow_development)
+    validate_provenance(
+        &artifact.provenance,
+        &format!("{path}.provenance"),
+        allow_development,
+    )
 }
 
 fn validate_index(index: &UpdateIndex, allow_development: bool) -> Result<(), UpdateError> {
@@ -716,21 +802,36 @@ fn validate_index(index: &UpdateIndex, allow_development: bool) -> Result<(), Up
     expect_utc_timestamp(&index.issued_at, "payload.issued_at")?;
     expect_version(&index.min_client_version, "payload.min_client_version")?;
     if index.channels.len() != CHANNELS.len() || index.entries.is_empty() {
-        return Err(UpdateError::new("payload channels or entries are incomplete"));
+        return Err(UpdateError::new(
+            "payload channels or entries are incomplete",
+        ));
     }
     let mut channel_ids = BTreeMap::new();
     for (index, channel) in index.channels.iter().enumerate() {
         if channel.name != CHANNELS[index]
             || channel.opt_in != (channel.name == "beta")
-            || channel.entry_ids.windows(2).any(|window| window[0] >= window[1])
+            || channel
+                .entry_ids
+                .windows(2)
+                .any(|window| window[0] >= window[1])
         {
-            return Err(UpdateError::new("payload.channels must be stable then beta with sorted entry ids"));
+            return Err(UpdateError::new(
+                "payload.channels must be stable then beta with sorted entry ids",
+            ));
         }
         expect_string(&channel.name, &format!("payload.channels[{index}].name"))?;
         for (entry_index, entry_id) in channel.entry_ids.iter().enumerate() {
-            expect_id(entry_id, &format!("payload.channels[{index}].entry_ids[{entry_index}]"), 3, 128)?;
+            expect_id(
+                entry_id,
+                &format!("payload.channels[{index}].entry_ids[{entry_index}]"),
+                3,
+                128,
+            )?;
         }
-        if channel_ids.insert(channel.name.clone(), channel.entry_ids.clone()).is_some() {
+        if channel_ids
+            .insert(channel.name.clone(), channel.entry_ids.clone())
+            .is_some()
+        {
             return Err(UpdateError::new("duplicate update channel"));
         }
     }
@@ -740,31 +841,69 @@ fn validate_index(index: &UpdateIndex, allow_development: bool) -> Result<(), Up
         let path = format!("payload.entries[{entry_index}]");
         expect_id(&entry.entry_id, &format!("{path}.entry_id"), 3, 128)?;
         if !entry_ids.insert(entry.entry_id.clone()) {
-            return Err(UpdateError::new(format!("duplicate update entry: {}", entry.entry_id)));
+            return Err(UpdateError::new(format!(
+                "duplicate update entry: {}",
+                entry.entry_id
+            )));
         }
         if !CHANNELS.contains(&entry.channel.as_str()) {
             return Err(UpdateError::new(format!("{path}.channel is unknown")));
         }
-        expect_id(&entry.release_set_id, &format!("{path}.release_set_id"), 3, 128)?;
+        expect_id(
+            &entry.release_set_id,
+            &format!("{path}.release_set_id"),
+            3,
+            128,
+        )?;
         if !release_sets.insert(entry.release_set_id.clone()) {
-            return Err(UpdateError::new(format!("duplicate release set: {}", entry.release_set_id)));
+            return Err(UpdateError::new(format!(
+                "duplicate release set: {}",
+                entry.release_set_id
+            )));
         }
         expect_version(&entry.app_version, &format!("{path}.app_version"))?;
-        expect_filename(&entry.installer.installer_name, &format!("{path}.installer.installer_name"))?;
-        expect_id(&entry.installer.release_set_id, &format!("{path}.installer.release_set_id"), 3, 128)?;
-        if entry.installer.release_set_id != entry.release_set_id || entry.installer.version != entry.app_version {
-            return Err(UpdateError::new(format!("{path}.installer is not bound to the release set")));
+        expect_filename(
+            &entry.installer.installer_name,
+            &format!("{path}.installer.installer_name"),
+        )?;
+        expect_id(
+            &entry.installer.release_set_id,
+            &format!("{path}.installer.release_set_id"),
+            3,
+            128,
+        )?;
+        if entry.installer.release_set_id != entry.release_set_id
+            || entry.installer.version != entry.app_version
+        {
+            return Err(UpdateError::new(format!(
+                "{path}.installer is not bound to the release set"
+            )));
         }
-        expect_url(&entry.installer.url, &format!("{path}.installer.url"), allow_development)?;
+        expect_url(
+            &entry.installer.url,
+            &format!("{path}.installer.url"),
+            allow_development,
+        )?;
         if entry.installer.size_bytes == 0 || entry.installer.size_bytes > MAX_INTEGER {
-            return Err(UpdateError::new(format!("{path}.installer.size_bytes is invalid")));
+            return Err(UpdateError::new(format!(
+                "{path}.installer.size_bytes is invalid"
+            )));
         }
         expect_sha256(&entry.installer.sha256, &format!("{path}.installer.sha256"))?;
-        validate_provenance(&entry.installer.provenance, &format!("{path}.installer.provenance"), allow_development)?;
-        for (name, artifact) in [("runtime_manifest", &entry.runtime_manifest), ("catalog", &entry.catalog)] {
+        validate_provenance(
+            &entry.installer.provenance,
+            &format!("{path}.installer.provenance"),
+            allow_development,
+        )?;
+        for (name, artifact) in [
+            ("runtime_manifest", &entry.runtime_manifest),
+            ("catalog", &entry.catalog),
+        ] {
             validate_artifact_common(artifact, &format!("{path}.{name}"), allow_development)?;
             if artifact.release_set_id != entry.release_set_id {
-                return Err(UpdateError::new(format!("{path}.{name}.release_set_id is not bound")));
+                return Err(UpdateError::new(format!(
+                    "{path}.{name}.release_set_id is not bound"
+                )));
             }
         }
         let database = &entry.database;
@@ -774,14 +913,22 @@ fn validate_index(index: &UpdateIndex, allow_development: bool) -> Result<(), Up
             || database.minimum_readable_schema_version > database.from_schema_version
             || database.target_schema_version < database.from_schema_version
             || !MIGRATION_MODES.contains(&database.migration.as_str())
-            || database.target_schema_version == database.from_schema_version && database.migration != "none"
-            || database.target_schema_version > database.from_schema_version && database.migration == "none"
+            || database.target_schema_version == database.from_schema_version
+                && database.migration != "none"
+            || database.target_schema_version > database.from_schema_version
+                && database.migration == "none"
         {
             return Err(UpdateError::new(format!("{path}.database is invalid")));
         }
         let rollback = &entry.rollback;
-        expect_version(&rollback.minimum_readable_app_version, &format!("{path}.rollback.minimum_readable_app_version"))?;
-        expect_version(&rollback.minimum_readable_runtime_manifest_version, &format!("{path}.rollback.minimum_readable_runtime_manifest_version"))?;
+        expect_version(
+            &rollback.minimum_readable_app_version,
+            &format!("{path}.rollback.minimum_readable_app_version"),
+        )?;
+        expect_version(
+            &rollback.minimum_readable_runtime_manifest_version,
+            &format!("{path}.rollback.minimum_readable_runtime_manifest_version"),
+        )?;
         if rollback.minimum_readable_schema_version == 0
             || rollback.minimum_readable_schema_version > database.from_schema_version
             || !rollback.previous_runtime_required
@@ -790,27 +937,49 @@ fn validate_index(index: &UpdateIndex, allow_development: bool) -> Result<(), Up
         {
             return Err(UpdateError::new(format!("{path}.rollback is not safe")));
         }
-        expect_url(&entry.release_notes_url, &format!("{path}.release_notes_url"), allow_development)?;
-        if entry.rollout.percentage > 100 || entry.rollout.percentage == 0 && entry.rollout.mandatory || !entry.requires_restart {
-            return Err(UpdateError::new(format!("{path}.rollout or restart policy is invalid")));
+        expect_url(
+            &entry.release_notes_url,
+            &format!("{path}.release_notes_url"),
+            allow_development,
+        )?;
+        if entry.rollout.percentage > 100
+            || entry.rollout.percentage == 0 && entry.rollout.mandatory
+            || !entry.requires_restart
+        {
+            return Err(UpdateError::new(format!(
+                "{path}.rollout or restart policy is invalid"
+            )));
         }
         if entry_index > 0 {
             let previous = &index.entries[entry_index - 1];
-            let channel_order = CHANNELS.iter().position(|value| *value == previous.channel).unwrap_or(0)
-                .cmp(&CHANNELS.iter().position(|value| *value == entry.channel).unwrap_or(0));
+            let channel_order = CHANNELS
+                .iter()
+                .position(|value| *value == previous.channel)
+                .unwrap_or(0)
+                .cmp(
+                    &CHANNELS
+                        .iter()
+                        .position(|value| *value == entry.channel)
+                        .unwrap_or(0),
+                );
             let version_order = compare_versions(&previous.app_version, &entry.app_version)?;
             if channel_order == std::cmp::Ordering::Greater
                 || channel_order == std::cmp::Ordering::Equal
                     && (version_order == std::cmp::Ordering::Greater
-                        || version_order == std::cmp::Ordering::Equal && previous.entry_id >= entry.entry_id)
+                        || version_order == std::cmp::Ordering::Equal
+                            && previous.entry_id >= entry.entry_id)
             {
-                return Err(UpdateError::new("payload.entries must be sorted by channel and version"));
+                return Err(UpdateError::new(
+                    "payload.entries must be sorted by channel and version",
+                ));
             }
         }
     }
     let referenced: BTreeSet<String> = channel_ids.values().flatten().cloned().collect();
     if referenced != entry_ids {
-        return Err(UpdateError::new("channel entry ids do not exactly reference entries"));
+        return Err(UpdateError::new(
+            "channel entry ids do not exactly reference entries",
+        ));
     }
     for entry in &index.entries {
         if channel_ids
@@ -834,7 +1003,9 @@ fn decode_signature(value: &str) -> Result<Signature, UpdateError> {
         .decode(value)
         .map_err(|_| UpdateError::new("envelope.signature is not valid base64url"))?;
     if decoded.len() != 64 || general_purpose::URL_SAFE_NO_PAD.encode(&decoded) != value {
-        return Err(UpdateError::new("envelope.signature is not canonical base64url"));
+        return Err(UpdateError::new(
+            "envelope.signature is not canonical base64url",
+        ));
     }
     Signature::from_slice(&decoded)
         .map_err(|_| UpdateError::new("envelope.signature must decode to 64 bytes"))
@@ -849,7 +1020,9 @@ fn trusted_update_key(key_id: &str, allow_development: bool) -> Result<Verifying
     #[cfg(debug_assertions)]
     if allow_development && key_id == "dev-updates-2026" {
         return VerifyingKey::from_bytes(&DEVELOPMENT_UPDATE_PUBLIC_KEY).map_err(|error| {
-            UpdateError::new(format!("embedded development update signing key is invalid: {error}"))
+            UpdateError::new(format!(
+                "embedded development update signing key is invalid: {error}"
+            ))
         });
     }
     #[cfg(not(debug_assertions))]
@@ -896,7 +1069,11 @@ fn trusted_nested_key_bytes(
         } else {
             &["dev-example-2026", "runtime-example-2026"]
         };
-        let bytes = if catalog { DEVELOPMENT_CATALOG_PUBLIC_KEY } else { DEVELOPMENT_RUNTIME_PUBLIC_KEY };
+        let bytes = if catalog {
+            DEVELOPMENT_CATALOG_PUBLIC_KEY
+        } else {
+            DEVELOPMENT_RUNTIME_PUBLIC_KEY
+        };
         if allow_development && expected.contains(&key_id) && bytes.iter().any(|byte| *byte != 0) {
             return Ok(bytes);
         }
@@ -904,10 +1081,17 @@ fn trusted_nested_key_bytes(
     Err(UpdateError::new("component signing key id is not trusted"))
 }
 
-fn trusted_nested_key(key_id: &str, catalog: bool, allow_development: bool) -> Result<VerifyingKey, UpdateError> {
+fn trusted_nested_key(
+    key_id: &str,
+    catalog: bool,
+    allow_development: bool,
+) -> Result<VerifyingKey, UpdateError> {
     let bytes = trusted_nested_key_bytes(key_id, catalog, allow_development)?;
-    VerifyingKey::from_bytes(&bytes)
-        .map_err(|error| UpdateError::new(format!("embedded component signing key is invalid: {error}")))
+    VerifyingKey::from_bytes(&bytes).map_err(|error| {
+        UpdateError::new(format!(
+            "embedded component signing key is invalid: {error}"
+        ))
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -933,7 +1117,11 @@ fn verify_signed_component(
     let strict = parse_strict_json(bytes)?;
     let root = match &strict {
         StrictJson::Object(value) => value,
-        _ => return Err(UpdateError::new("signed component envelope must be an object")),
+        _ => {
+            return Err(UpdateError::new(
+                "signed component envelope must be an object",
+            ))
+        }
     };
     let required = [
         "algorithm",
@@ -944,16 +1132,22 @@ fn verify_signed_component(
         "signature",
     ];
     if root.len() != required.len() || required.iter().any(|key| !root.contains_key(*key)) {
-        return Err(UpdateError::new("signed component envelope has an invalid shape"));
+        return Err(UpdateError::new(
+            "signed component envelope has an invalid shape",
+        ));
     }
     let value = strict.clone().into_value();
     let envelope: ComponentEnvelope = serde_json::from_value(value)
         .map_err(|error| UpdateError::new(format!("invalid signed component envelope: {error}")))?;
     if envelope.algorithm != SIGNATURE_ALGORITHM || envelope.envelope_version != ENVELOPE_VERSION {
-        return Err(UpdateError::new("signed component envelope version or algorithm is unsupported"));
+        return Err(UpdateError::new(
+            "signed component envelope version or algorithm is unsupported",
+        ));
     }
     if envelope.key_id != expected_key_id {
-        return Err(UpdateError::new("signed component key id does not match the update set"));
+        return Err(UpdateError::new(
+            "signed component key id does not match the update set",
+        ));
     }
     expect_sha256(&envelope.payload_sha256, "component.payload_sha256")?;
     let payload_json = root
@@ -967,18 +1161,26 @@ fn verify_signed_component(
     let signature = decode_signature(&envelope.signature)?;
     let key = trusted_nested_key(&envelope.key_id, catalog, allow_development)?;
     if key.verify(&canonical, &signature).is_err() {
-        return Err(UpdateError::new("signed component signature verification failed"));
+        return Err(UpdateError::new(
+            "signed component signature verification failed",
+        ));
     }
     let payload = match payload_json {
         StrictJson::Object(value) => value,
-        _ => return Err(UpdateError::new("signed component payload must be an object")),
+        _ => {
+            return Err(UpdateError::new(
+                "signed component payload must be an object",
+            ))
+        }
     };
     let schema = payload.get("schema").and_then(|value| match value {
         StrictJson::String(value) => Some(value.as_str()),
         _ => None,
     });
     if schema != Some(expected_schema) {
-        return Err(UpdateError::new("signed component schema does not match the update set"));
+        return Err(UpdateError::new(
+            "signed component schema does not match the update set",
+        ));
     }
     let id_key = if catalog { "catalog_id" } else { "manifest_id" };
     let id = payload.get(id_key).and_then(|value| match value {
@@ -986,29 +1188,42 @@ fn verify_signed_component(
         _ => None,
     });
     if id != Some(expected_id) {
-        return Err(UpdateError::new("signed component id does not match the update set"));
+        return Err(UpdateError::new(
+            "signed component id does not match the update set",
+        ));
     }
     let version = if catalog {
-        payload.get("catalog_version").and_then(|value| match value {
-            StrictJson::String(value) => Some(value.as_str()),
-            _ => None,
-        })
-    } else {
-        payload.get("release").and_then(|value| match value {
-            StrictJson::Object(release) => release.get("runtime_version").and_then(|value| match value {
+        payload
+            .get("catalog_version")
+            .and_then(|value| match value {
                 StrictJson::String(value) => Some(value.as_str()),
                 _ => None,
-            }),
+            })
+    } else {
+        payload.get("release").and_then(|value| match value {
+            StrictJson::Object(release) => {
+                release
+                    .get("runtime_version")
+                    .and_then(|value| match value {
+                        StrictJson::String(value) => Some(value.as_str()),
+                        _ => None,
+                    })
+            }
             _ => None,
         })
     };
     if version != Some(expected_version) {
-        return Err(UpdateError::new("signed component version does not match the update set"));
+        return Err(UpdateError::new(
+            "signed component version does not match the update set",
+        ));
     }
     Ok(())
 }
 
-fn verify_update_envelope(raw: &[u8], allow_development: bool) -> Result<VerifiedUpdate, UpdateError> {
+fn verify_update_envelope(
+    raw: &[u8],
+    allow_development: bool,
+) -> Result<VerifiedUpdate, UpdateError> {
     if raw.len() as u64 > MAX_ENVELOPE_BYTES {
         return Err(UpdateError::new("signed update index is too large"));
     }
@@ -1021,7 +1236,9 @@ fn verify_update_envelope(raw: &[u8], allow_development: bool) -> Result<Verifie
     let envelope: Envelope = serde_json::from_value(value)
         .map_err(|error| UpdateError::new(format!("invalid update envelope schema: {error}")))?;
     if envelope.envelope_version != ENVELOPE_VERSION || envelope.algorithm != SIGNATURE_ALGORITHM {
-        return Err(UpdateError::new("update envelope version or algorithm is unsupported"));
+        return Err(UpdateError::new(
+            "update envelope version or algorithm is unsupported",
+        ));
     }
     expect_key_id(&envelope.key_id, "envelope.key_id")?;
     expect_sha256(&envelope.payload_sha256, "envelope.payload_sha256")?;
@@ -1031,13 +1248,17 @@ fn verify_update_envelope(raw: &[u8], allow_development: bool) -> Result<Verifie
     let canonical_payload = canonical_json(payload_json)?;
     let digest = format!("{:x}", Sha256::digest(&canonical_payload));
     if digest != envelope.payload_sha256 {
-        return Err(UpdateError::new("update envelope payload_sha256 does not match canonical payload"));
+        return Err(UpdateError::new(
+            "update envelope payload_sha256 does not match canonical payload",
+        ));
     }
     validate_index(&envelope.payload, allow_development)?;
     let signature = decode_signature(&envelope.signature)?;
     let key = trusted_update_key(&envelope.key_id, allow_development)?;
     if key.verify(&canonical_payload, &signature).is_err() {
-        return Err(UpdateError::new("update envelope signature verification failed"));
+        return Err(UpdateError::new(
+            "update envelope signature verification failed",
+        ));
     }
     Ok(VerifiedUpdate {
         envelope,
@@ -1047,7 +1268,10 @@ fn verify_update_envelope(raw: &[u8], allow_development: bool) -> Result<Verifie
     })
 }
 
-fn compare_entries(left: &UpdateEntry, right: &UpdateEntry) -> Result<std::cmp::Ordering, UpdateError> {
+fn compare_entries(
+    left: &UpdateEntry,
+    right: &UpdateEntry,
+) -> Result<std::cmp::Ordering, UpdateError> {
     let left_channel = CHANNELS
         .iter()
         .position(|channel| *channel == left.channel)
@@ -1057,7 +1281,8 @@ fn compare_entries(left: &UpdateEntry, right: &UpdateEntry) -> Result<std::cmp::
         .position(|channel| *channel == right.channel)
         .unwrap_or(usize::MAX);
     match left_channel.cmp(&right_channel) {
-        std::cmp::Ordering::Equal => match compare_versions(&left.app_version, &right.app_version)? {
+        std::cmp::Ordering::Equal => match compare_versions(&left.app_version, &right.app_version)?
+        {
             std::cmp::Ordering::Equal => Ok(left.entry_id.cmp(&right.entry_id)),
             ordering => Ok(ordering),
         },
@@ -1231,7 +1456,10 @@ fn authoritative_database_schema_version() -> Option<u64> {
         if line == ")" {
             break;
         }
-        let Some(version_text) = line.strip_prefix('(').and_then(|value| value.split(',').next()) else {
+        let Some(version_text) = line
+            .strip_prefix('(')
+            .and_then(|value| value.split(',').next())
+        else {
             continue;
         };
         let Ok(version) = version_text.parse::<u64>() else {
@@ -1264,7 +1492,8 @@ fn default_persisted_state() -> PersistedState {
         current_app_version: env!("CARGO_PKG_VERSION").to_owned(),
         current_runtime_manifest_version: env::var("JINX_RUNTIME_MANIFEST_VERSION")
             .unwrap_or_else(|_| "2026.08.0".to_owned()),
-        current_catalog_version: env::var("JINX_CATALOG_VERSION").unwrap_or_else(|_| "2026.08.0".to_owned()),
+        current_catalog_version: env::var("JINX_CATALOG_VERSION")
+            .unwrap_or_else(|_| "2026.08.0".to_owned()),
         db_schema_version: current_database_schema_version(),
         index_id: None,
         last_checked: None,
@@ -1333,16 +1562,27 @@ fn plan_for_entry(action: &str, reason: &str, entry: &UpdateEntry) -> UpdatePlan
     }
 }
 
-fn plan_update(index: &UpdateIndex, state: &PlanningState, request: &UpdatePlanRequest) -> Result<UpdatePlan, UpdateError> {
+fn plan_update(
+    index: &UpdateIndex,
+    state: &PlanningState,
+    request: &UpdatePlanRequest,
+) -> Result<UpdatePlan, UpdateError> {
     if !CHANNELS.contains(&state.channel.as_str()) {
         return Err(UpdateError::new("installed channel is unknown"));
     }
-    let channel = request.requested_channel.as_deref().unwrap_or(&state.channel);
+    let channel = request
+        .requested_channel
+        .as_deref()
+        .unwrap_or(&state.channel);
     if !CHANNELS.contains(&channel) {
         return Err(UpdateError::new("requested channel is unknown"));
     }
     if channel != state.channel && !request.channel_change_confirmed {
-        return Ok(refusal(channel, "channel-switch-requires-confirmation", None));
+        return Ok(refusal(
+            channel,
+            "channel-switch-requires-confirmation",
+            None,
+        ));
     }
     if channel == "beta" && !state.beta_opt_in {
         return Ok(refusal(channel, "beta-opt-in-required", None));
@@ -1351,17 +1591,29 @@ fn plan_update(index: &UpdateIndex, state: &PlanningState, request: &UpdatePlanR
     if rollout_bucket > 99 {
         return Err(UpdateError::new("rollout_bucket must be between 0 and 99"));
     }
-    let entries: Vec<&UpdateEntry> = index.entries.iter().filter(|entry| entry.channel == channel).collect();
+    let entries: Vec<&UpdateEntry> = index
+        .entries
+        .iter()
+        .filter(|entry| entry.channel == channel)
+        .collect();
     if entries.is_empty() {
         return Ok(refusal(channel, "no-release-for-channel", None));
     }
     let newer: Vec<&UpdateEntry> = entries
         .iter()
         .copied()
-        .filter(|entry| compare_versions(&entry.app_version, &state.app_version).unwrap_or(std::cmp::Ordering::Less) == std::cmp::Ordering::Greater)
+        .filter(|entry| {
+            compare_versions(&entry.app_version, &state.app_version)
+                .unwrap_or(std::cmp::Ordering::Less)
+                == std::cmp::Ordering::Greater
+        })
         .collect();
     if newer.is_empty() {
-        if entries.iter().all(|entry| compare_versions(&entry.app_version, &state.app_version).unwrap_or(std::cmp::Ordering::Equal) == std::cmp::Ordering::Less) {
+        if entries.iter().all(|entry| {
+            compare_versions(&entry.app_version, &state.app_version)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                == std::cmp::Ordering::Less
+        }) {
             return Ok(refusal(channel, "downgrade-not-allowed", None));
         }
         return Ok(refusal(channel, "no-newer-release", None));
@@ -1385,12 +1637,20 @@ fn plan_update(index: &UpdateIndex, state: &PlanningState, request: &UpdatePlanR
     if entry.database.target_schema_version != entry.database.from_schema_version
         && state.pre_migration_snapshot_schema != Some(state.db_schema_version)
     {
-        return Ok(plan_for_entry("snapshot-required", "pre-migration-snapshot-required", entry));
+        return Ok(plan_for_entry(
+            "snapshot-required",
+            "pre-migration-snapshot-required",
+            entry,
+        ));
     }
     Ok(plan_for_entry("download", "update-ready", entry))
 }
 
-fn plan_rollback(index: &UpdateIndex, state: &PlanningState, entry_id: &str) -> Result<UpdatePlan, UpdateError> {
+fn plan_rollback(
+    index: &UpdateIndex,
+    state: &PlanningState,
+    entry_id: &str,
+) -> Result<UpdatePlan, UpdateError> {
     expect_id(entry_id, "entry_id", 3, 128)?;
     let entry = index
         .entries
@@ -1398,29 +1658,58 @@ fn plan_rollback(index: &UpdateIndex, state: &PlanningState, entry_id: &str) -> 
         .find(|candidate| candidate.entry_id == entry_id)
         .ok_or_else(|| UpdateError::new("unknown update entry"))?;
     if state.channel != entry.channel {
-        return Ok(refusal(&state.channel, "channel-switch-requires-confirmation", Some(entry)));
+        return Ok(refusal(
+            &state.channel,
+            "channel-switch-requires-confirmation",
+            Some(entry),
+        ));
     }
     if compare_versions(&state.app_version, &entry.app_version)? != std::cmp::Ordering::Equal
         || state.runtime_manifest_version != entry.runtime_manifest.version
         || state.catalog_version != entry.catalog.version
     {
-        return Ok(refusal(&state.channel, "rollback-entry-mismatch", Some(entry)));
+        return Ok(refusal(
+            &state.channel,
+            "rollback-entry-mismatch",
+            Some(entry),
+        ));
     }
     if state.active_jobs || state.active_transfers {
         return Ok(plan_for_entry("wait-for-restart", "active-work", entry));
     }
     let rollback = &entry.rollback;
-    if !rollback.compatible || !rollback.previous_runtime_required || !state.previous_runtime_available {
-        return Ok(refusal(&state.channel, "rollback-incompatible", Some(entry)));
+    if !rollback.compatible
+        || !rollback.previous_runtime_required
+        || !state.previous_runtime_available
+    {
+        return Ok(refusal(
+            &state.channel,
+            "rollback-incompatible",
+            Some(entry),
+        ));
     }
-    if compare_versions(&state.app_version, &rollback.minimum_readable_app_version)? == std::cmp::Ordering::Less
-        || compare_versions(&state.runtime_manifest_version, &rollback.minimum_readable_runtime_manifest_version)? == std::cmp::Ordering::Less
+    if compare_versions(&state.app_version, &rollback.minimum_readable_app_version)?
+        == std::cmp::Ordering::Less
+        || compare_versions(
+            &state.runtime_manifest_version,
+            &rollback.minimum_readable_runtime_manifest_version,
+        )? == std::cmp::Ordering::Less
         || state.db_schema_version < rollback.minimum_readable_schema_version
     {
-        return Ok(refusal(&state.channel, "rollback-incompatible", Some(entry)));
+        return Ok(refusal(
+            &state.channel,
+            "rollback-incompatible",
+            Some(entry),
+        ));
     }
-    if rollback.snapshot_required && state.pre_migration_snapshot_schema != Some(entry.database.from_schema_version) {
-        return Ok(refusal(&state.channel, "rollback-snapshot-required", Some(entry)));
+    if rollback.snapshot_required
+        && state.pre_migration_snapshot_schema != Some(entry.database.from_schema_version)
+    {
+        return Ok(refusal(
+            &state.channel,
+            "rollback-snapshot-required",
+            Some(entry),
+        ));
     }
     Ok(plan_for_entry("rollback", "rollback-compatible", entry))
 }
@@ -1534,8 +1823,8 @@ impl UpdateManager {
         {
             return Err("staged model catalog is outside the managed update directory".to_owned());
         }
-        let catalog_bytes = fs::read(catalog_path)
-            .map_err(|_| "could not read staged model catalog".to_owned())?;
+        let catalog_bytes =
+            fs::read(catalog_path).map_err(|_| "could not read staged model catalog".to_owned())?;
         let allow_development = verified.allow_development;
         verify_signed_component(
             &catalog_bytes,
@@ -1552,8 +1841,12 @@ impl UpdateManager {
             .map_err(string_error)?;
         let public_key_path = root.join("catalog-public-key.bin");
         write_atomic(&public_key_path, &public_key).map_err(string_error)?;
-        verify_file(&public_key_path, public_key.len() as u64, &format!("{:x}", Sha256::digest(public_key)))
-            .map_err(string_error)?;
+        verify_file(
+            &public_key_path,
+            public_key.len() as u64,
+            &format!("{:x}", Sha256::digest(public_key)),
+        )
+        .map_err(string_error)?;
         let public_key_path = fs::canonicalize(&public_key_path)
             .map_err(|_| "managed catalog trust key is unavailable".to_owned())?;
 
@@ -1571,7 +1864,9 @@ impl UpdateManager {
         ensure_directory(&root).map_err(string_error)?;
         let allow_development = cfg!(debug_assertions);
         let verified = load_verified_source(&root, allow_development).map_err(string_error)?;
-        let mut state = load_state(&root).map_err(string_error)?.unwrap_or_else(default_persisted_state);
+        let mut state = load_state(&root)
+            .map_err(string_error)?
+            .unwrap_or_else(default_persisted_state);
         if compare_versions(
             &state.current_app_version,
             &verified.envelope.payload.min_client_version,
@@ -1586,7 +1881,8 @@ impl UpdateManager {
         state.error = None;
         let request = UpdatePlanRequest::default();
         let planning = planning_state(&state, &request);
-        let plan = plan_update(&verified.envelope.payload, &planning, &request).map_err(string_error)?;
+        let plan =
+            plan_update(&verified.envelope.payload, &planning, &request).map_err(string_error)?;
         apply_plan_to_state(&mut state, &plan);
         state.phase = if plan.action == "refuse" && plan.reason == "no-newer-release" {
             "up-to-date".to_owned()
@@ -1594,7 +1890,8 @@ impl UpdateManager {
             "available".to_owned()
         };
         persist_state(&root, &state).map_err(string_error)?;
-        write_atomic(&root.join("verified-envelope.json"), &verified.raw_envelope).map_err(string_error)?;
+        write_atomic(&root.join("verified-envelope.json"), &verified.raw_envelope)
+            .map_err(string_error)?;
         let status = status_from_state(&state);
         *lock(&self.inner.snapshot) = status.clone();
         Ok(status)
@@ -1609,7 +1906,9 @@ impl UpdateManager {
         ensure_directory(&root).map_err(string_error)?;
         let request = request.unwrap_or_default();
         let verified = load_verified_index(&root).map_err(string_error)?;
-        let mut state = load_state(&root).map_err(string_error)?.unwrap_or_else(default_persisted_state);
+        let mut state = load_state(&root)
+            .map_err(string_error)?
+            .unwrap_or_else(default_persisted_state);
         validate_state(&state).map_err(string_error)?;
         if compare_versions(
             &state.current_app_version,
@@ -1633,9 +1932,13 @@ impl UpdateManager {
             state.previous_runtime_available = value;
         }
         let planning = planning_state(&state, &request);
-        let plan = plan_update(&verified.envelope.payload, &planning, &request).map_err(string_error)?;
+        let plan =
+            plan_update(&verified.envelope.payload, &planning, &request).map_err(string_error)?;
         apply_plan_to_state(&mut state, &plan);
-        if plan.action == "download" || plan.action == "snapshot-required" || plan.action == "wait-for-restart" {
+        if plan.action == "download"
+            || plan.action == "snapshot-required"
+            || plan.action == "wait-for-restart"
+        {
             state.phase = "available".to_owned();
         }
         persist_state(&root, &state).map_err(string_error)?;
@@ -1649,7 +1952,10 @@ impl UpdateManager {
         request: UpdateChannelRequest,
     ) -> Result<UpdateStatus, String> {
         if self.inner.running.load(Ordering::Acquire) {
-            return Err("wait for the current update transfer to finish before changing channels".to_owned());
+            return Err(
+                "wait for the current update transfer to finish before changing channels"
+                    .to_owned(),
+            );
         }
         if !CHANNELS.contains(&request.channel.as_str()) {
             return Err("release channel is unknown".to_owned());
@@ -1658,7 +1964,9 @@ impl UpdateManager {
             return Err("beta requires explicit opt-in confirmation".to_owned());
         }
         let root = storage_root(app)?;
-        let mut state = load_state(&root).map_err(string_error)?.unwrap_or_else(default_persisted_state);
+        let mut state = load_state(&root)
+            .map_err(string_error)?
+            .unwrap_or_else(default_persisted_state);
         if state.pending_apply || !state.staged_artifacts.is_empty() {
             return Err("finish or cancel the staged release before changing channels".to_owned());
         }
@@ -1677,7 +1985,9 @@ impl UpdateManager {
         request: UpdateActivityRequest,
     ) -> Result<UpdateStatus, String> {
         let root = storage_root(app)?;
-        let mut state = load_state(&root).map_err(string_error)?.unwrap_or_else(default_persisted_state);
+        let mut state = load_state(&root)
+            .map_err(string_error)?
+            .unwrap_or_else(default_persisted_state);
         state.active_jobs = request.active_jobs;
         state.active_transfers = request.active_transfers;
         persist_state(&root, &state).map_err(string_error)?;
@@ -1686,7 +1996,11 @@ impl UpdateManager {
         Ok(status)
     }
 
-    pub(crate) fn stage(&self, app: AppHandle, request: Option<UpdatePlanRequest>) -> Result<(), String> {
+    pub(crate) fn stage(
+        &self,
+        app: AppHandle,
+        request: Option<UpdatePlanRequest>,
+    ) -> Result<(), String> {
         if self.inner.running.swap(true, Ordering::AcqRel) {
             return Err("an update is already being staged".to_owned());
         }
@@ -1714,7 +2028,9 @@ impl UpdateManager {
             }
         };
         let mut planning = planning_state(&state, &request);
-        let mut plan = match plan_update(&verified.envelope.payload, &planning, &request).map_err(string_error) {
+        let mut plan = match plan_update(&verified.envelope.payload, &planning, &request)
+            .map_err(string_error)
+        {
             Ok(plan) => plan,
             Err(error) => {
                 self.inner.running.store(false, Ordering::Release);
@@ -1743,7 +2059,9 @@ impl UpdateManager {
                 return Err(error);
             }
             planning = planning_state(&state, &request);
-            plan = match plan_update(&verified.envelope.payload, &planning, &request).map_err(string_error) {
+            plan = match plan_update(&verified.envelope.payload, &planning, &request)
+                .map_err(string_error)
+            {
                 Ok(plan) => plan,
                 Err(error) => {
                     self.inner.running.store(false, Ordering::Release);
@@ -1807,18 +2125,23 @@ impl UpdateManager {
         if root.join("pending-rollback.json").is_file() {
             return Err("a rollback is already pending at the restart boundary".to_owned());
         }
-        let mut state = load_state(&root).map_err(string_error)?.unwrap_or_else(default_persisted_state);
+        let mut state = load_state(&root)
+            .map_err(string_error)?
+            .unwrap_or_else(default_persisted_state);
         if state.active_jobs || state.active_transfers {
             return Err("updates wait until active jobs and transfers are finished".to_owned());
         }
-        if state.phase != "staged" || !state.entry_id.is_some() || state.staged_artifacts.len() != 3 {
+        if state.phase != "staged" || !state.entry_id.is_some() || state.staged_artifacts.len() != 3
+        {
             return Err("a complete verified update set must be staged first".to_owned());
         }
         let entry_id = state.entry_id.clone().expect("checked above");
         let verified = load_verified_index(&root).map_err(string_error)?;
         let entry = find_entry(&verified.envelope.payload, Some(&entry_id))?;
         if entry.channel != state.channel || entry.channel == "beta" && !state.beta_opt_in {
-            return Err("the staged release channel no longer matches the selected channel".to_owned());
+            return Err(
+                "the staged release channel no longer matches the selected channel".to_owned(),
+            );
         }
         verify_staged_set(&root, &state, entry).map_err(string_error)?;
         if entry.database.target_schema_version != entry.database.from_schema_version
@@ -1828,7 +2151,8 @@ impl UpdateManager {
             state.snapshot_path = Some(snapshot.to_string_lossy().into_owned());
             state.pre_migration_snapshot_schema = Some(state.db_schema_version);
         }
-        state.previous_runtime_available = retain_rollback_point(&root, app, &state).map_err(string_error)?;
+        state.previous_runtime_available =
+            retain_rollback_point(&root, app, &state).map_err(string_error)?;
         // From the restart boundary onward, the selected release is the
         // installed target. The retained rollback metadata still records the
         // previous versions used by a later rollback plan.
@@ -1856,7 +2180,10 @@ impl UpdateManager {
             version: STATE_VERSION,
             operation: "apply".to_owned(),
             entry_id,
-            release_set_id: state.release_set_id.clone().ok_or_else(|| "release set is missing".to_owned())?,
+            release_set_id: state
+                .release_set_id
+                .clone()
+                .ok_or_else(|| "release set is missing".to_owned())?,
             staged_directory: staged_directory.to_string_lossy().into_owned(),
             installer_path,
             snapshot_path: state.snapshot_path.clone(),
@@ -1881,10 +2208,14 @@ impl UpdateManager {
         }
         let root = storage_root(app)?;
         if root.join("pending-apply.json").is_file() {
-            return Err("an application update is already pending at the restart boundary".to_owned());
+            return Err(
+                "an application update is already pending at the restart boundary".to_owned(),
+            );
         }
         let verified = load_verified_index(&root).map_err(string_error)?;
-        let state = load_state(&root).map_err(string_error)?.unwrap_or_else(default_persisted_state);
+        let state = load_state(&root)
+            .map_err(string_error)?
+            .unwrap_or_else(default_persisted_state);
         let planning = PlanningState {
             channel: state.channel.clone(),
             beta_opt_in: state.beta_opt_in,
@@ -1897,7 +2228,8 @@ impl UpdateManager {
             pre_migration_snapshot_schema: state.pre_migration_snapshot_schema,
             previous_runtime_available: state.previous_runtime_available,
         };
-        let plan = plan_rollback(&verified.envelope.payload, &planning, &request.entry_id).map_err(string_error)?;
+        let plan = plan_rollback(&verified.envelope.payload, &planning, &request.entry_id)
+            .map_err(string_error)?;
         if plan.action != "rollback" {
             return Ok(plan);
         }
@@ -1906,7 +2238,10 @@ impl UpdateManager {
             version: STATE_VERSION,
             operation: "rollback".to_owned(),
             entry_id: request.entry_id,
-            release_set_id: plan.release_set_id.clone().ok_or_else(|| "rollback release set is missing".to_owned())?,
+            release_set_id: plan
+                .release_set_id
+                .clone()
+                .ok_or_else(|| "rollback release set is missing".to_owned())?,
             staged_directory: root.join("rollback").to_string_lossy().into_owned(),
             installer_path: String::new(),
             snapshot_path: state.snapshot_path.clone(),
@@ -1929,30 +2264,38 @@ impl UpdateManager {
     /// snapshot atomically before normal startup continues.
     pub(crate) fn resume_pending_on_startup(&self, app: &AppHandle) -> Result<bool, String> {
         let root = storage_root(app)?;
-        let mut state = load_state(&root).map_err(string_error)?.unwrap_or_else(default_persisted_state);
+        let mut state = load_state(&root)
+            .map_err(string_error)?
+            .unwrap_or_else(default_persisted_state);
         let apply_path = root.join("pending-apply.json");
         if apply_path.is_file() {
             let marker: ApplyMarker = read_json(&apply_path).map_err(string_error)?;
-            if marker.operation != "apply" || !state.pending_apply || state.phase != "restart-required" {
+            if marker.operation != "apply"
+                || !state.pending_apply
+                || state.phase != "restart-required"
+            {
                 return Err("pending update marker is inconsistent with update state".to_owned());
             }
             let verified = load_verified_index(&root).map_err(string_error)?;
             let entry = find_entry(&verified.envelope.payload, Some(&marker.entry_id))?;
             verify_staged_set(&root, &state, entry).map_err(string_error)?;
             if marker.release_set_id != entry.release_set_id
-                || marker.staged_directory != Path::new(
-                    &state
-                        .staged_artifacts
-                        .first()
-                        .ok_or_else(|| "staged update artifacts are missing".to_owned())?
-                        .path,
-                )
-                .parent()
-                .ok_or_else(|| "staged update directory is missing".to_owned())?
-                .to_string_lossy()
-                .to_string()
+                || marker.staged_directory
+                    != Path::new(
+                        &state
+                            .staged_artifacts
+                            .first()
+                            .ok_or_else(|| "staged update artifacts are missing".to_owned())?
+                            .path,
+                    )
+                    .parent()
+                    .ok_or_else(|| "staged update directory is missing".to_owned())?
+                    .to_string_lossy()
+                    .to_string()
             {
-                return Err("pending update marker does not match the verified release set".to_owned());
+                return Err(
+                    "pending update marker does not match the verified release set".to_owned(),
+                );
             }
             #[cfg(windows)]
             {
@@ -1965,12 +2308,15 @@ impl UpdateManager {
                     .iter()
                     .find(|artifact| artifact.kind == "installer")
                     .ok_or_else(|| "staged installer record is missing".to_owned())?;
-                verify_file(installer_path, installer.size_bytes, &installer.sha256).map_err(string_error)?;
+                verify_file(installer_path, installer.size_bytes, &installer.sha256)
+                    .map_err(string_error)?;
                 prepare_runtime_for_update(&root, app).map_err(string_error)?;
                 std::process::Command::new(installer_path)
                     .args(["/S", "/UPDATE"])
                     .spawn()
-                    .map_err(|error| format!("could not launch verified Jinx installer: {error}"))?;
+                    .map_err(|error| {
+                        format!("could not launch verified Jinx installer: {error}")
+                    })?;
                 state.phase = "applied".to_owned();
                 state.pending_apply = false;
                 persist_state(&root, &state).map_err(string_error)?;
@@ -1988,15 +2334,21 @@ impl UpdateManager {
         let rollback_path = root.join("pending-rollback.json");
         if rollback_path.is_file() {
             let marker: ApplyMarker = read_json(&rollback_path).map_err(string_error)?;
-            if marker.operation != "rollback" || !state.pending_apply || state.phase != "rollback-required" {
+            if marker.operation != "rollback"
+                || !state.pending_apply
+                || state.phase != "rollback-required"
+            {
                 return Err("pending rollback marker is inconsistent with update state".to_owned());
             }
             let verified = load_verified_index(&root).map_err(string_error)?;
             let entry = find_entry(&verified.envelope.payload, Some(&marker.entry_id))?;
             if marker.release_set_id != entry.release_set_id {
-                return Err("pending rollback marker does not match the verified release set".to_owned());
+                return Err(
+                    "pending rollback marker does not match the verified release set".to_owned(),
+                );
             }
-            let previous = restore_rollback_point(&root, app, &state, &marker).map_err(string_error)?;
+            let previous =
+                restore_rollback_point(&root, app, &state, &marker).map_err(string_error)?;
             state.phase = "rolled-back".to_owned();
             state.pending_apply = false;
             state.previous_runtime_available = false;
@@ -2061,7 +2413,9 @@ impl UpdateManager {
                 return Err(UpdateError::new("update staging cancelled"));
             }
             let staged = download_artifact(&directory, &spec, &self.inner.cancel)?;
-            state.staged_artifacts.retain(|artifact| artifact.kind != spec.kind);
+            state
+                .staged_artifacts
+                .retain(|artifact| artifact.kind != spec.kind);
             state.staged_artifacts.push(staged);
             state.downloaded_bytes = state
                 .staged_artifacts
@@ -2082,7 +2436,8 @@ impl UpdateManager {
             .iter()
             .find(|artifact| artifact.kind == "catalog")
             .ok_or_else(|| UpdateError::new("staged model catalog is missing"))?;
-        let runtime_bytes = fs::read(&runtime.path).map_err(|_| UpdateError::new("could not read staged runtime manifest"))?;
+        let runtime_bytes = fs::read(&runtime.path)
+            .map_err(|_| UpdateError::new("could not read staged runtime manifest"))?;
         verify_signed_component(
             &runtime_bytes,
             "jinx.runtime-manifest",
@@ -2092,7 +2447,8 @@ impl UpdateManager {
             false,
             verified.allow_development,
         )?;
-        let catalog_bytes = fs::read(&catalog.path).map_err(|_| UpdateError::new("could not read staged model catalog"))?;
+        let catalog_bytes = fs::read(&catalog.path)
+            .map_err(|_| UpdateError::new("could not read staged model catalog"))?;
         verify_signed_component(
             &catalog_bytes,
             "jinx.model-catalog",
@@ -2126,7 +2482,10 @@ fn apply_plan_to_state(state: &mut PersistedState, plan: &UpdatePlan) {
     state.requires_restart = plan.requires_restart;
 }
 
-fn find_entry<'a>(index: &'a UpdateIndex, entry_id: Option<&str>) -> Result<&'a UpdateEntry, String> {
+fn find_entry<'a>(
+    index: &'a UpdateIndex,
+    entry_id: Option<&str>,
+) -> Result<&'a UpdateEntry, String> {
     let entry_id = entry_id.ok_or_else(|| "the update plan did not select a release".to_owned())?;
     index
         .entries
@@ -2196,10 +2555,8 @@ fn catalog_bootstrap_pins() -> Result<Option<CatalogBootstrapPins>, UpdateError>
     if values.iter().all(|value| value.is_none()) {
         return Ok(None);
     }
-    CatalogBootstrapPins::from_values(
-        values[0], values[1], values[2], values[3], values[4],
-    )
-    .map(Some)
+    CatalogBootstrapPins::from_values(values[0], values[1], values[2], values[3], values[4])
+        .map(Some)
 }
 
 fn required_catalog_bootstrap_value(
@@ -2261,21 +2618,25 @@ fn read_bootstrap_catalog(path: &Path) -> Result<Vec<u8>, UpdateError> {
     reject_non_regular(path)?;
     if let Ok(metadata) = fs::metadata(path) {
         if metadata.len() > MAX_ENVELOPE_BYTES {
-            return Err(UpdateError::new("signed model-catalog bootstrap envelope is too large"));
+            return Err(UpdateError::new(
+                "signed model-catalog bootstrap envelope is too large",
+            ));
         }
     }
-    let bytes = fs::read(path)
-        .map_err(|error| UpdateError::new(format!("could not read model-catalog bootstrap envelope: {error}")))?;
+    let bytes = fs::read(path).map_err(|error| {
+        UpdateError::new(format!(
+            "could not read model-catalog bootstrap envelope: {error}"
+        ))
+    })?;
     if bytes.len() as u64 > MAX_ENVELOPE_BYTES {
-        return Err(UpdateError::new("signed model-catalog bootstrap envelope is too large"));
+        return Err(UpdateError::new(
+            "signed model-catalog bootstrap envelope is too large",
+        ));
     }
     Ok(bytes)
 }
 
-fn verify_bootstrap_catalog(
-    bytes: &[u8],
-    pins: &CatalogBootstrapPins,
-) -> Result<(), UpdateError> {
+fn verify_bootstrap_catalog(bytes: &[u8], pins: &CatalogBootstrapPins) -> Result<(), UpdateError> {
     let digest = format!("{:x}", Sha256::digest(bytes));
     if digest != pins.envelope_sha256 {
         return Err(UpdateError::new(
@@ -2307,14 +2668,18 @@ fn download_bootstrap_catalog(url: &Url) -> Result<Vec<u8>, UpdateError> {
         .content_length()
         .is_some_and(|length| length > MAX_ENVELOPE_BYTES)
     {
-        return Err(UpdateError::new("signed model-catalog bootstrap envelope is too large"));
+        return Err(UpdateError::new(
+            "signed model-catalog bootstrap envelope is too large",
+        ));
     }
     let mut bytes = Vec::new();
     response
         .read_to_end(&mut bytes)
         .map_err(|_| UpdateError::new("could not read signed model-catalog bootstrap envelope"))?;
     if bytes.len() as u64 > MAX_ENVELOPE_BYTES {
-        return Err(UpdateError::new("signed model-catalog bootstrap envelope is too large"));
+        return Err(UpdateError::new(
+            "signed model-catalog bootstrap envelope is too large",
+        ));
     }
     Ok(bytes)
 }
@@ -2354,13 +2719,17 @@ fn load_state(root: &Path) -> Result<Option<PersistedState>, UpdateError> {
     let raw = match fs::read(&path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(UpdateError::new(format!("could not read update state: {error}"))),
+        Err(error) => {
+            return Err(UpdateError::new(format!(
+                "could not read update state: {error}"
+            )))
+        }
     };
     if raw.len() as u64 > MAX_STATE_BYTES {
         return Err(UpdateError::new("update state is too large"));
     }
-    let state: PersistedState = serde_json::from_slice(&raw)
-        .map_err(|_| UpdateError::new("update state is invalid"))?;
+    let state: PersistedState =
+        serde_json::from_slice(&raw).map_err(|_| UpdateError::new("update state is invalid"))?;
     validate_state(&state)?;
     Ok(Some(state))
 }
@@ -2381,7 +2750,10 @@ fn validate_state(state: &PersistedState) -> Result<(), UpdateError> {
         &state.current_runtime_manifest_version,
         "installed_state.runtime_manifest_version",
     )?;
-    expect_version(&state.current_catalog_version, "installed_state.catalog_version")?;
+    expect_version(
+        &state.current_catalog_version,
+        "installed_state.catalog_version",
+    )?;
     if let Some(schema) = state.pre_migration_snapshot_schema {
         if schema == 0 {
             return Err(UpdateError::new("update snapshot schema is invalid"));
@@ -2393,15 +2765,23 @@ fn validate_state(state: &PersistedState) -> Result<(), UpdateError> {
 fn load_verified_index(root: &Path) -> Result<VerifiedUpdate, UpdateError> {
     let path = root.join("verified-envelope.json");
     reject_non_regular(&path)?;
-    let raw = fs::read(&path).map_err(|error| UpdateError::new(format!("could not read verified update index: {error}")))?;
+    let raw = fs::read(&path).map_err(|error| {
+        UpdateError::new(format!("could not read verified update index: {error}"))
+    })?;
     verify_update_envelope(&raw, cfg!(debug_assertions))
 }
 
-fn load_verified_source(root: &Path, allow_development: bool) -> Result<VerifiedUpdate, UpdateError> {
+fn load_verified_source(
+    root: &Path,
+    allow_development: bool,
+) -> Result<VerifiedUpdate, UpdateError> {
     if let Ok(url) = env::var("JINX_UPDATE_INDEX_URL") {
-        let parsed = Url::parse(&url).map_err(|_| UpdateError::new("update index URL is malformed"))?;
+        let parsed =
+            Url::parse(&url).map_err(|_| UpdateError::new("update index URL is malformed"))?;
         if !is_secure_url(&parsed) {
-            return Err(UpdateError::new("update index URL must be HTTPS without credentials or redirects"));
+            return Err(UpdateError::new(
+                "update index URL must be HTTPS without credentials or redirects",
+            ));
         }
         let client = secure_client()?;
         let response = client
@@ -2409,9 +2789,14 @@ fn load_verified_source(root: &Path, allow_development: bool) -> Result<Verified
             .send()
             .map_err(|_| UpdateError::new("update index request failed"))?;
         if !is_secure_url(response.url()) || response.status() != StatusCode::OK {
-            return Err(UpdateError::new("update index server returned an unsafe or unexpected response"));
+            return Err(UpdateError::new(
+                "update index server returned an unsafe or unexpected response",
+            ));
         }
-        if response.content_length().is_some_and(|length| length > MAX_ENVELOPE_BYTES) {
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_ENVELOPE_BYTES)
+        {
             return Err(UpdateError::new("signed update index is too large"));
         }
         let bytes = response
@@ -2426,7 +2811,9 @@ fn load_verified_source(root: &Path, allow_development: bool) -> Result<Verified
     ]);
     for path in candidates {
         if path.is_file() {
-            let raw = fs::read(&path).map_err(|error| UpdateError::new(format!("could not read update index: {error}")))?;
+            let raw = fs::read(&path).map_err(|error| {
+                UpdateError::new(format!("could not read update index: {error}"))
+            })?;
             return verify_update_envelope(&raw, allow_development);
         }
     }
@@ -2434,7 +2821,11 @@ fn load_verified_source(root: &Path, allow_development: bool) -> Result<Verified
     {
         let fixture = Path::new("update-manifests/development/envelope.json");
         if fixture.is_file() {
-            let raw = fs::read(fixture).map_err(|error| UpdateError::new(format!("could not read development update fixture: {error}")))?;
+            let raw = fs::read(fixture).map_err(|error| {
+                UpdateError::new(format!(
+                    "could not read development update fixture: {error}"
+                ))
+            })?;
             return verify_update_envelope(&raw, true);
         }
     }
@@ -2497,23 +2888,36 @@ fn download_artifact(
     }
     remove_regular(&final_path)?;
     remove_regular(&part_path)?;
-    let url = Url::parse(&spec.url).map_err(|_| UpdateError::new("update artifact URL is malformed"))?;
+    let url =
+        Url::parse(&spec.url).map_err(|_| UpdateError::new("update artifact URL is malformed"))?;
     if !is_secure_url(&url) {
         return Err(UpdateError::new("update artifact URL must be HTTPS"));
     }
-    let response = secure_client()?.get(url).send().map_err(|_| UpdateError::new("update artifact request failed"))?;
+    let response = secure_client()?
+        .get(url)
+        .send()
+        .map_err(|_| UpdateError::new("update artifact request failed"))?;
     if response.status() != StatusCode::OK || !is_secure_url(response.url()) {
-        return Err(UpdateError::new("update artifact response was unsafe or unexpected"));
+        return Err(UpdateError::new(
+            "update artifact response was unsafe or unexpected",
+        ));
     }
-    if response.content_length().is_some_and(|length| length != spec.size_bytes) {
-        return Err(UpdateError::new("update artifact response length does not match its signed size"));
+    if response
+        .content_length()
+        .is_some_and(|length| length != spec.size_bytes)
+    {
+        return Err(UpdateError::new(
+            "update artifact response length does not match its signed size",
+        ));
     }
     let mut stream = response;
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)
         .open(&part_path)
-        .map_err(|error| UpdateError::new(format!("could not create update staging file: {error}")))?;
+        .map_err(|error| {
+            UpdateError::new(format!("could not create update staging file: {error}"))
+        })?;
     let mut hasher = Sha256::new();
     let mut total = 0_u64;
     let mut buffer = vec![0_u8; COPY_BUFFER_SIZE];
@@ -2538,10 +2942,14 @@ fn download_artifact(
             .map_err(|_| UpdateError::new("could not write update artifact"))?;
         hasher.update(&buffer[..read]);
     }
-    file.sync_all().map_err(|_| UpdateError::new("could not sync update artifact"))?;
+    file.sync_all()
+        .map_err(|_| UpdateError::new("could not sync update artifact"))?;
     let digest = format!("{:x}", hasher.finalize());
     if total != spec.size_bytes || digest != spec.sha256 {
-        return Err(UpdateError::new(format!("update artifact {} failed exact hash verification", spec.kind)));
+        return Err(UpdateError::new(format!(
+            "update artifact {} failed exact hash verification",
+            spec.kind
+        )));
     }
     rename_atomically(&part_path, &final_path)?;
     Ok(StagedArtifact {
@@ -2552,7 +2960,11 @@ fn download_artifact(
     })
 }
 
-fn verify_staged_set(root: &Path, state: &PersistedState, entry: &UpdateEntry) -> Result<(), UpdateError> {
+fn verify_staged_set(
+    root: &Path,
+    state: &PersistedState,
+    entry: &UpdateEntry,
+) -> Result<(), UpdateError> {
     let specs = artifact_specs(entry);
     let staged_root = root.join("staged");
     if state.staged_artifacts.len() != specs.len() {
@@ -2566,7 +2978,9 @@ fn verify_staged_set(root: &Path, state: &PersistedState, entry: &UpdateEntry) -
             .ok_or_else(|| UpdateError::new(format!("staged {} is missing", spec.kind)))?;
         let path = Path::new(&artifact.path);
         if !path.starts_with(&staged_root) {
-            return Err(UpdateError::new("staged artifact path is outside the update directory"));
+            return Err(UpdateError::new(
+                "staged artifact path is outside the update directory",
+            ));
         }
         verify_file(path, spec.size_bytes, &spec.sha256)?;
     }
@@ -2575,7 +2989,8 @@ fn verify_staged_set(root: &Path, state: &PersistedState, entry: &UpdateEntry) -
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, UpdateError> {
     reject_non_regular(path)?;
-    let raw = fs::read(path).map_err(|error| UpdateError::new(format!("could not read update marker: {error}")))?;
+    let raw = fs::read(path)
+        .map_err(|error| UpdateError::new(format!("could not read update marker: {error}")))?;
     if raw.len() as u64 > MAX_STATE_BYTES {
         return Err(UpdateError::new("update marker is too large"));
     }
@@ -2584,10 +2999,9 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, UpdateError
 
 #[cfg(windows)]
 fn prepare_runtime_for_update(root: &Path, app: &AppHandle) -> Result<(), UpdateError> {
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| UpdateError::new(format!("could not locate Jinx runtime data: {error}")))?;
+    let app_data = app.path().app_data_dir().map_err(|error| {
+        UpdateError::new(format!("could not locate Jinx runtime data: {error}"))
+    })?;
     let runtime = app_data.join("runtime");
     let backup = root.join("rollback").join("runtime");
     if !runtime.exists() {
@@ -2600,8 +3014,11 @@ fn prepare_runtime_for_update(root: &Path, app: &AppHandle) -> Result<(), Update
         reject_directory(&backup)?;
         remove_directory(&backup)?;
     }
-    fs::rename(&runtime, &backup)
-        .map_err(|error| UpdateError::new(format!("could not retain previous managed runtime: {error}")))?;
+    fs::rename(&runtime, &backup).map_err(|error| {
+        UpdateError::new(format!(
+            "could not retain previous managed runtime: {error}"
+        ))
+    })?;
     Ok(())
 }
 
@@ -2613,22 +3030,27 @@ fn restore_rollback_point(
 ) -> Result<RollbackMetadata, UpdateError> {
     let metadata: RollbackMetadata = read_json(&root.join("rollback").join("current.json"))?;
     if !metadata.available || metadata.version != STATE_VERSION {
-        return Err(UpdateError::new("the retained runtime is not available for rollback"));
+        return Err(UpdateError::new(
+            "the retained runtime is not available for rollback",
+        ));
     }
     if metadata.release_set_id != marker.release_set_id {
-        return Err(UpdateError::new("rollback metadata does not match the verified release set"));
+        return Err(UpdateError::new(
+            "rollback metadata does not match the verified release set",
+        ));
     }
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| UpdateError::new(format!("could not locate Jinx runtime data: {error}")))?;
+    let app_data = app.path().app_data_dir().map_err(|error| {
+        UpdateError::new(format!("could not locate Jinx runtime data: {error}"))
+    })?;
     let expected_runtime = app_data.join("runtime");
     let expected_backup = root.join("rollback").join("runtime");
     if Path::new(&metadata.runtime_path) != expected_runtime
         || Path::new(&metadata.backup_path) != expected_backup
         || marker.snapshot_path != state.snapshot_path
     {
-        return Err(UpdateError::new("rollback metadata points outside the managed update paths"));
+        return Err(UpdateError::new(
+            "rollback metadata points outside the managed update paths",
+        ));
     }
     let backup_exists = fs::symlink_metadata(&expected_backup)
         .map(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
@@ -2640,13 +3062,17 @@ fn restore_rollback_point(
         let snapshot = Path::new(snapshot);
         let expected_root = root.join("snapshots");
         if !snapshot.starts_with(&expected_root) {
-            return Err(UpdateError::new("rollback snapshot path is outside the managed update directory"));
+            return Err(UpdateError::new(
+                "rollback snapshot path is outside the managed update directory",
+            ));
         }
         let metadata: SnapshotMetadata = read_json(&snapshot.join("snapshot.json"))?;
         if metadata.release_set_id != marker.release_set_id
             || metadata.schema_version > state.db_schema_version
         {
-            return Err(UpdateError::new("rollback snapshot is not compatible with the retained release"));
+            return Err(UpdateError::new(
+                "rollback snapshot is not compatible with the retained release",
+            ));
         }
         let database_source = snapshot.join("jinx.db");
         reject_non_regular(&database_source)?;
@@ -2712,53 +3138,59 @@ fn restore_rollback_point(
             reject_directory(&failed_runtime)?;
             remove_directory(&failed_runtime)?;
         }
-        fs::rename(&expected_runtime, &failed_runtime)
-            .map_err(|error| UpdateError::new(format!("could not preserve failed runtime: {error}")))?;
+        fs::rename(&expected_runtime, &failed_runtime).map_err(|error| {
+            UpdateError::new(format!("could not preserve failed runtime: {error}"))
+        })?;
     }
     if let Err(error) = fs::rename(&expected_backup, &expected_runtime) {
         if failed_runtime.exists() {
             let _ = fs::rename(&failed_runtime, &expected_runtime);
         }
-        return Err(UpdateError::new(format!("could not restore previous runtime: {error}")));
+        return Err(UpdateError::new(format!(
+            "could not restore previous runtime: {error}"
+        )));
     }
-    let restore_result = if let Some((snapshot, app_data, database_target, restore_files, restore_backup)) =
-        snapshot_metadata
-    {
-        let database_source = snapshot.join("jinx.db");
-        let result = (|| {
-            apply_snapshot_file(&database_source, &database_target)?;
-            for suffix in ["-wal", "-shm"] {
-                let source = snapshot.join(format!("jinx.db{suffix}"));
-                let destination = PathBuf::from(format!("{}{}", database_target.to_string_lossy(), suffix));
-                apply_snapshot_file(&source, &destination)?;
+    let restore_result =
+        if let Some((snapshot, app_data, database_target, restore_files, restore_backup)) =
+            snapshot_metadata
+        {
+            let database_source = snapshot.join("jinx.db");
+            let result = (|| {
+                apply_snapshot_file(&database_source, &database_target)?;
+                for suffix in ["-wal", "-shm"] {
+                    let source = snapshot.join(format!("jinx.db{suffix}"));
+                    let destination =
+                        PathBuf::from(format!("{}{}", database_target.to_string_lossy(), suffix));
+                    apply_snapshot_file(&source, &destination)?;
+                }
+                for name in ["onboarding.json", "authored-state.json"] {
+                    let source = snapshot.join(name);
+                    apply_snapshot_file(&source, &app_data.join(name))?;
+                }
+                Ok::<(), UpdateError>(())
+            })();
+            if let Err(error) = result {
+                let runtime_recovery =
+                    restore_runtime_after_failed_rollback(&expected_runtime, &failed_runtime);
+                let files_recovery = restore_files_from_backup(&restore_files);
+                let _ = remove_directory(&restore_backup);
+                if let Err(recovery_error) = runtime_recovery {
+                    return Err(UpdateError::new(format!(
+                        "{error}; runtime recovery failed: {recovery_error}"
+                    )));
+                }
+                if let Err(recovery_error) = files_recovery {
+                    return Err(UpdateError::new(format!(
+                        "{error}; state recovery failed: {recovery_error}"
+                    )));
+                }
+                return Err(error);
             }
-            for name in ["onboarding.json", "authored-state.json"] {
-                let source = snapshot.join(name);
-                apply_snapshot_file(&source, &app_data.join(name))?;
-            }
-            Ok::<(), UpdateError>(())
-        })();
-        if let Err(error) = result {
-            let runtime_recovery = restore_runtime_after_failed_rollback(&expected_runtime, &failed_runtime);
-            let files_recovery = restore_files_from_backup(&restore_files);
             let _ = remove_directory(&restore_backup);
-            if let Err(recovery_error) = runtime_recovery {
-                return Err(UpdateError::new(format!(
-                    "{error}; runtime recovery failed: {recovery_error}"
-                )));
-            }
-            if let Err(recovery_error) = files_recovery {
-                return Err(UpdateError::new(format!(
-                    "{error}; state recovery failed: {recovery_error}"
-                )));
-            }
-            return Err(error);
-        }
-        let _ = remove_directory(&restore_backup);
-        Ok::<(), UpdateError>(())
-    } else {
-        Ok(())
-    };
+            Ok::<(), UpdateError>(())
+        } else {
+            Ok(())
+        };
     restore_result?;
     if failed_runtime.exists() {
         let _ = remove_directory(&failed_runtime);
@@ -2784,14 +3216,19 @@ fn restore_runtime_after_failed_rollback(
     }
     if expected_runtime.exists() {
         reject_directory(expected_runtime)?;
-        fs::rename(expected_runtime, &current_runtime)
-            .map_err(|error| UpdateError::new(format!("could not preserve rollback runtime during recovery: {error}")))?;
+        fs::rename(expected_runtime, &current_runtime).map_err(|error| {
+            UpdateError::new(format!(
+                "could not preserve rollback runtime during recovery: {error}"
+            ))
+        })?;
     }
     if let Err(error) = fs::rename(failed_runtime, expected_runtime) {
         if current_runtime.exists() {
             let _ = fs::rename(&current_runtime, expected_runtime);
         }
-        return Err(UpdateError::new(format!("could not restore failed runtime during recovery: {error}")));
+        return Err(UpdateError::new(format!(
+            "could not restore failed runtime during recovery: {error}"
+        )));
     }
     if current_runtime.exists() {
         remove_directory(&current_runtime)?;
@@ -2801,18 +3238,26 @@ fn restore_runtime_after_failed_rollback(
 
 fn reject_directory(path: &Path) -> Result<(), UpdateError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(UpdateError::new("update directory cannot be a symbolic link")),
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(UpdateError::new(
+            "update directory cannot be a symbolic link",
+        )),
         Ok(metadata) if metadata.is_dir() => Ok(()),
         Ok(_) => Err(UpdateError::new("update runtime path must be a directory")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(UpdateError::new(format!("could not inspect update runtime path: {error}"))),
+        Err(error) => Err(UpdateError::new(format!(
+            "could not inspect update runtime path: {error}"
+        ))),
     }
 }
 
 fn remove_directory(path: &Path) -> Result<(), UpdateError> {
     reject_directory(path)?;
     if path.exists() {
-        fs::remove_dir_all(path).map_err(|error| UpdateError::new(format!("could not remove previous rollback runtime: {error}")))?;
+        fs::remove_dir_all(path).map_err(|error| {
+            UpdateError::new(format!(
+                "could not remove previous rollback runtime: {error}"
+            ))
+        })?;
     }
     Ok(())
 }
@@ -2833,7 +3278,8 @@ fn create_snapshot(
     for suffix in ["-wal", "-shm"] {
         let source = PathBuf::from(format!("{}{}", db_path.to_string_lossy(), suffix));
         if source.is_file() {
-            let destination = PathBuf::from(format!("{}{}", database_copy.to_string_lossy(), suffix));
+            let destination =
+                PathBuf::from(format!("{}{}", database_copy.to_string_lossy(), suffix));
             copy_file_atomic(&source, &destination)?;
         }
     }
@@ -2874,7 +3320,11 @@ struct RestoreFile {
     existed: bool,
 }
 
-fn prepare_restore_file(target: &Path, backup_root: &Path, name: &str) -> Result<RestoreFile, UpdateError> {
+fn prepare_restore_file(
+    target: &Path,
+    backup_root: &Path,
+    name: &str,
+) -> Result<RestoreFile, UpdateError> {
     reject_non_regular(target)?;
     let existed = target.is_file();
     let backup = backup_root.join(name);
@@ -2911,7 +3361,9 @@ fn database_path(app: &AppHandle) -> Result<PathBuf, UpdateError> {
             reject_non_regular(&path)?;
             return Ok(path);
         }
-        return Err(UpdateError::new("configured Jinx SQLite path is not a regular file"));
+        return Err(UpdateError::new(
+            "configured Jinx SQLite path is not a regular file",
+        ));
     }
     let app_data = app
         .path()
@@ -2924,7 +3376,9 @@ fn database_path(app: &AppHandle) -> Result<PathBuf, UpdateError> {
     ]
     .into_iter()
     .find(|path| path.is_file())
-    .ok_or_else(|| UpdateError::new("Jinx SQLite database was not found; migration snapshot cannot be created"))
+    .ok_or_else(|| {
+        UpdateError::new("Jinx SQLite database was not found; migration snapshot cannot be created")
+    })
 }
 
 fn retain_rollback_point(
@@ -3011,7 +3465,8 @@ fn persist_state(root: &Path, state: &PersistedState) -> Result<(), UpdateError>
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), UpdateError> {
-    let bytes = serde_json::to_vec(value).map_err(|_| UpdateError::new("could not serialize update state"))?;
+    let bytes = serde_json::to_vec(value)
+        .map_err(|_| UpdateError::new("could not serialize update state"))?;
     write_atomic(path, &bytes)
 }
 
@@ -3028,7 +3483,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), UpdateError> {
             .create_new(true)
             .write(true)
             .open(&temporary)
-            .map_err(|error| UpdateError::new(format!("could not create update temporary file: {error}")))?;
+            .map_err(|error| {
+                UpdateError::new(format!("could not create update temporary file: {error}"))
+            })?;
         file.write_all(bytes)
             .map_err(|_| UpdateError::new("could not write update temporary file"))?;
         file.sync_all()
@@ -3039,7 +3496,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), UpdateError> {
 
 fn copy_file_atomic(source: &Path, destination: &Path) -> Result<(), UpdateError> {
     reject_non_regular(source)?;
-    let mut input = File::open(source).map_err(|error| UpdateError::new(format!("could not read snapshot source: {error}")))?;
+    let mut input = File::open(source)
+        .map_err(|error| UpdateError::new(format!("could not read snapshot source: {error}")))?;
     let parent = destination
         .parent()
         .ok_or_else(|| UpdateError::new("snapshot destination has no parent"))?;
@@ -3071,11 +3529,13 @@ fn copy_file_atomic(source: &Path, destination: &Path) -> Result<(), UpdateError
 
 fn verify_file(path: &Path, size: u64, expected: &str) -> Result<(), UpdateError> {
     reject_non_regular(path)?;
-    let metadata = fs::metadata(path).map_err(|_| UpdateError::new("staged update artifact is unavailable"))?;
+    let metadata = fs::metadata(path)
+        .map_err(|_| UpdateError::new("staged update artifact is unavailable"))?;
     if metadata.len() != size {
         return Err(UpdateError::new("staged update artifact size mismatch"));
     }
-    let mut file = File::open(path).map_err(|_| UpdateError::new("staged update artifact cannot be read"))?;
+    let mut file =
+        File::open(path).map_err(|_| UpdateError::new("staged update artifact cannot be read"))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; COPY_BUFFER_SIZE];
     loop {
@@ -3095,40 +3555,56 @@ fn verify_file(path: &Path, size: u64, expected: &str) -> Result<(), UpdateError
 
 fn ensure_directory(path: &Path) -> Result<(), UpdateError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            Err(UpdateError::new("update directory cannot be a symbolic link"))
-        }
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(UpdateError::new(
+            "update directory cannot be a symbolic link",
+        )),
         Ok(metadata) if metadata.is_dir() => Ok(()),
         Ok(_) => Err(UpdateError::new("update path must be a directory")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(path).map_err(|error| UpdateError::new(format!("could not create update directory: {error}")))?;
+            fs::create_dir_all(path).map_err(|error| {
+                UpdateError::new(format!("could not create update directory: {error}"))
+            })?;
             match fs::symlink_metadata(path) {
-                Ok(metadata) if metadata.file_type().is_symlink() => Err(UpdateError::new("update directory cannot be a symbolic link")),
+                Ok(metadata) if metadata.file_type().is_symlink() => Err(UpdateError::new(
+                    "update directory cannot be a symbolic link",
+                )),
                 Ok(metadata) if metadata.is_dir() => Ok(()),
                 _ => Err(UpdateError::new("update path must be a directory")),
             }
         }
-        Err(error) => Err(UpdateError::new(format!("could not inspect update directory: {error}"))),
+        Err(error) => Err(UpdateError::new(format!(
+            "could not inspect update directory: {error}"
+        ))),
     }
 }
 
 fn reject_non_regular(path: &Path) -> Result<(), UpdateError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(UpdateError::new("update path cannot be a symbolic link")),
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(UpdateError::new("update path cannot be a symbolic link"))
+        }
         Ok(metadata) if metadata.is_file() => Ok(()),
         Ok(_) => Err(UpdateError::new("update path must be a regular file")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(UpdateError::new(format!("could not inspect update path: {error}"))),
+        Err(error) => Err(UpdateError::new(format!(
+            "could not inspect update path: {error}"
+        ))),
     }
 }
 
 fn remove_regular(path: &Path) -> Result<(), UpdateError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(UpdateError::new("update path cannot be a symbolic link")),
-        Ok(metadata) if metadata.is_file() => fs::remove_file(path).map_err(|error| UpdateError::new(format!("could not remove stale update file: {error}"))),
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(UpdateError::new("update path cannot be a symbolic link"))
+        }
+        Ok(metadata) if metadata.is_file() => fs::remove_file(path).map_err(|error| {
+            UpdateError::new(format!("could not remove stale update file: {error}"))
+        }),
         Ok(_) => Err(UpdateError::new("update path must be a regular file")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(UpdateError::new(format!("could not inspect update path: {error}"))),
+        Err(error) => Err(UpdateError::new(format!(
+            "could not inspect update path: {error}"
+        ))),
     }
 }
 
@@ -3137,7 +3613,8 @@ fn rename_atomically(from: &Path, to: &Path) -> Result<(), UpdateError> {
     reject_non_regular(to)?;
     #[cfg(not(windows))]
     {
-        fs::rename(from, to).map_err(|error| UpdateError::new(format!("could not promote update file: {error}")))
+        fs::rename(from, to)
+            .map_err(|error| UpdateError::new(format!("could not promote update file: {error}")))
     }
     #[cfg(windows)]
     {
@@ -3145,13 +3622,28 @@ fn rename_atomically(from: &Path, to: &Path) -> Result<(), UpdateError> {
         use windows_sys::Win32::Storage::FileSystem::{
             MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         };
-        let from: Vec<u16> = from.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-        let to: Vec<u16> = to.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let from: Vec<u16> = from
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let to: Vec<u16> = to
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
         let result = unsafe {
-            MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
         };
         if result == 0 {
-            return Err(UpdateError::new(format!("could not promote update file: {}", std::io::Error::last_os_error())));
+            return Err(UpdateError::new(format!(
+                "could not promote update file: {}",
+                std::io::Error::last_os_error()
+            )));
         }
         Ok(())
     }
@@ -3173,7 +3665,9 @@ fn string_error(error: UpdateError) -> String {
 }
 
 fn lock<'a, T>(mutex: &'a Mutex<T>) -> MutexGuard<'a, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]
@@ -3205,7 +3699,10 @@ mod tests {
     #[test]
     fn development_fixture_verifies_and_production_trust_is_explicitly_blocked() {
         let verified = development_index();
-        assert_eq!(verified.envelope.payload.index_id, "jinx-update-index-development");
+        assert_eq!(
+            verified.envelope.payload.index_id,
+            "jinx-update-index-development"
+        );
         assert_eq!(verified.envelope.payload.entries.len(), 2);
         assert_eq!(
             format!("{:x}", Sha256::digest(&verified.canonical_payload)),
@@ -3287,15 +3784,23 @@ mod tests {
     fn planner_matches_python_contract_for_snapshot_and_active_work() {
         let verified = development_index();
         let state = planning_state();
-        let ready = plan_update(&verified.envelope.payload, &state, &UpdatePlanRequest::default())
-            .expect("planner should return a decision");
+        let ready = plan_update(
+            &verified.envelope.payload,
+            &state,
+            &UpdatePlanRequest::default(),
+        )
+        .expect("planner should return a decision");
         assert_eq!(ready.action, "snapshot-required");
         let active = PlanningState {
             active_jobs: true,
             ..state
         };
-        let waiting = plan_update(&verified.envelope.payload, &active, &UpdatePlanRequest::default())
-            .expect("planner should return a decision");
+        let waiting = plan_update(
+            &verified.envelope.payload,
+            &active,
+            &UpdatePlanRequest::default(),
+        )
+        .expect("planner should return a decision");
         assert_eq!(waiting.action, "wait-for-restart");
         assert_eq!(waiting.reason, "active-work");
         let downloaded = plan_update(
@@ -3320,14 +3825,15 @@ mod tests {
             requested_channel: Some("beta".to_owned()),
             ..UpdatePlanRequest::default()
         };
-        let refused = plan_update(&verified.envelope.payload, &state, &beta).expect("planner should return a decision");
+        let refused = plan_update(&verified.envelope.payload, &state, &beta)
+            .expect("planner should return a decision");
         assert_eq!(refused.reason, "channel-switch-requires-confirmation");
         let confirmed = UpdatePlanRequest {
             channel_change_confirmed: true,
             ..beta
         };
-        let refused_without_opt_in =
-            plan_update(&verified.envelope.payload, &state, &confirmed).expect("planner should return a decision");
+        let refused_without_opt_in = plan_update(&verified.envelope.payload, &state, &confirmed)
+            .expect("planner should return a decision");
         assert_eq!(refused_without_opt_in.reason, "beta-opt-in-required");
     }
 

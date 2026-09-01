@@ -79,10 +79,8 @@ impl RuntimeBootstrapPins {
                 "runtime bootstrap URL must be an HTTPS resource without credentials",
             ));
         }
-        let envelope_sha256 = required_bootstrap_value(
-            envelope_sha256,
-            RUNTIME_BOOTSTRAP_SHA256_ENV,
-        )?;
+        let envelope_sha256 =
+            required_bootstrap_value(envelope_sha256, RUNTIME_BOOTSTRAP_SHA256_ENV)?;
         if envelope_sha256.len() != 64
             || !envelope_sha256
                 .chars()
@@ -98,14 +96,10 @@ impl RuntimeBootstrapPins {
                 "runtime bootstrap manifest ID is invalid",
             ));
         }
-        let runtime_version = required_bootstrap_value(
-            runtime_version,
-            RUNTIME_BOOTSTRAP_VERSION_ENV,
-        )?;
+        let runtime_version =
+            required_bootstrap_value(runtime_version, RUNTIME_BOOTSTRAP_VERSION_ENV)?;
         if !is_runtime_version(&runtime_version) {
-            return Err(ManifestError::new(
-                "runtime bootstrap version is invalid",
-            ));
+            return Err(ManifestError::new("runtime bootstrap version is invalid"));
         }
         let key_id = required_bootstrap_value(key_id, RUNTIME_BOOTSTRAP_KEY_ID_ENV)?;
         if !is_key_id(&key_id) {
@@ -238,12 +232,15 @@ pub(crate) struct VerifiedRuntimePaths {
     pub(crate) ollama_working_dir: PathBuf,
     pub(crate) ollama_version: String,
     pub(crate) ollama_audit_status: String,
-    pub(crate) comfyui_root: PathBuf,
-    pub(crate) comfyui_python: PathBuf,
-    pub(crate) comfyui_entrypoint: PathBuf,
-    pub(crate) comfyui_working_dir: PathBuf,
-    pub(crate) comfyui_version: String,
-    pub(crate) comfyui_audit_status: String,
+    /// ComfyUI is optional for the chat beta. `None` means the signed
+    /// manifest intentionally deferred the image/video runtime; it is not a
+    /// signal to discover a global ComfyUI installation.
+    pub(crate) comfyui_root: Option<PathBuf>,
+    pub(crate) comfyui_python: Option<PathBuf>,
+    pub(crate) comfyui_entrypoint: Option<PathBuf>,
+    pub(crate) comfyui_working_dir: Option<PathBuf>,
+    pub(crate) comfyui_version: Option<String>,
+    pub(crate) comfyui_audit_status: Option<String>,
     pub(crate) video_artifact_available: bool,
     pub(crate) video_audited: bool,
     pub(crate) hardware_compatible: bool,
@@ -404,10 +401,7 @@ impl ManifestManager {
     /// been extracted into a Jinx-owned directory with a matching integrity
     /// marker.  Any mismatch fails closed so callers can expose a repair state
     /// without accidentally falling back to a system installation.
-    pub(crate) fn runtime_paths(
-        &self,
-        app: &AppHandle,
-    ) -> Result<VerifiedRuntimePaths, String> {
+    pub(crate) fn runtime_paths(&self, app: &AppHandle) -> Result<VerifiedRuntimePaths, String> {
         if self.inner.running.load(Ordering::Acquire) {
             return Err("runtime manifest staging is active; wait before starting Jinx".to_owned());
         }
@@ -422,7 +416,10 @@ impl ManifestManager {
             || state.manifest_id != manifest.manifest_id
             || state.payload_sha256 != payload_sha256
             || state.artifacts.len() != manifest.artifacts.len()
-            || state.artifacts.iter().any(|artifact| artifact.status != "verified")
+            || state
+                .artifacts
+                .iter()
+                .any(|artifact| artifact.status != "verified")
         {
             return Err(
                 "runtime manifest staging is incomplete; finish the download before starting Jinx"
@@ -445,32 +442,39 @@ impl ManifestManager {
                     artifact.id
                 ));
             }
-            let paths = ArtifactPaths::new(&root, &manifest.manifest_id, artifact)
-                .map_err(string_error)?;
+            let paths =
+                ArtifactPaths::new(&root, &manifest.manifest_id, artifact).map_err(string_error)?;
             verify_existing_file(&paths.final_path, artifact).map_err(string_error)?;
         }
 
         let backend_artifacts = component_artifacts(manifest, "backend")?;
         let ollama_artifacts = component_artifacts(manifest, "ollama")?;
         let comfyui_artifacts = component_artifacts(manifest, "comfyui")?;
-        let backend_root = extract_component(
-            &root,
-            &manifest.manifest_id,
-            "backend",
-            &backend_artifacts,
-        )?;
-        let ollama_root = extract_component(
-            &root,
-            &manifest.manifest_id,
-            "ollama",
-            &ollama_artifacts,
-        )?;
-        let comfyui_root = extract_component(
-            &root,
-            &manifest.manifest_id,
-            "comfyui",
-            &comfyui_artifacts,
-        )?;
+        let backend_root =
+            extract_component(&root, &manifest.manifest_id, "backend", &backend_artifacts)?;
+        let ollama_root =
+            extract_component(&root, &manifest.manifest_id, "ollama", &ollama_artifacts)?;
+        let comfyui = if comfyui_artifacts.is_empty() {
+            // A chat-beta manifest may defer ComfyUI.  The validator rejects
+            // image/video claims for this shape, but keep the runtime-path
+            // seam defensive in case a caller constructs a Manifest without
+            // going through the signed-envelope verifier.
+            if manifest.compatibility.capabilities.image.status != "unavailable"
+                || manifest.compatibility.capabilities.video.status != "unavailable"
+            {
+                return Err(
+                    "ComfyUI was deferred but Image/Video were not declared unavailable".to_owned(),
+                );
+            }
+            None
+        } else {
+            let root =
+                extract_component(&root, &manifest.manifest_id, "comfyui", &comfyui_artifacts)?;
+            let python =
+                required_file(&root, "python/python.exe", "ComfyUI").map_err(string_error)?;
+            let entrypoint = required_file(&root, "main.py", "ComfyUI").map_err(string_error)?;
+            Some((root, python, entrypoint))
+        };
 
         let backend_python =
             required_file(&backend_root, "python/python.exe", "backend").map_err(string_error)?;
@@ -478,15 +482,18 @@ impl ManifestManager {
             required_directory(&backend_root, "backend", "backend").map_err(string_error)?;
         let ollama_executable =
             required_file(&ollama_root, "ollama.exe", "ollama").map_err(string_error)?;
-        let comfyui_python =
-            required_file(&comfyui_root, "python/python.exe", "ComfyUI").map_err(string_error)?;
-        let comfyui_entrypoint =
-            required_file(&comfyui_root, "main.py", "ComfyUI").map_err(string_error)?;
 
         let backend = &manifest.components.backend;
         let ollama = &manifest.components.ollama;
-        let comfyui = &manifest.components.comfyui;
-        let video_audited = manifest.compatibility.capabilities.video.status == "supported"
+        let comfyui_root = comfyui.as_ref().map(|(root, _, _)| root.clone());
+        let comfyui_python = comfyui.as_ref().map(|(_, python, _)| python.clone());
+        let comfyui_entrypoint = comfyui
+            .as_ref()
+            .map(|(_, _, entrypoint)| entrypoint.clone());
+        let comfyui_working_dir = comfyui_root.clone();
+        let video_artifact_available =
+            comfyui.is_some() && manifest.compatibility.capabilities.video.status == "supported";
+        let video_audited = video_artifact_available
             && comfyui_artifacts
                 .iter()
                 .all(|artifact| artifact.provenance.audit_status == "audited");
@@ -504,14 +511,17 @@ impl ManifestManager {
             ollama_executable,
             ollama_version: ollama.version.clone(),
             ollama_audit_status: audit_status_for(&ollama_artifacts),
-            comfyui_root: comfyui_root.clone(),
+            comfyui_root,
             comfyui_python,
             comfyui_entrypoint,
-            comfyui_working_dir: comfyui_root,
-            comfyui_version: comfyui.version.clone(),
-            comfyui_audit_status: audit_status_for(&comfyui_artifacts),
-            video_artifact_available:
-                manifest.compatibility.capabilities.video.status == "supported",
+            comfyui_working_dir,
+            comfyui_version: comfyui
+                .as_ref()
+                .map(|_| manifest.components.comfyui.version.clone()),
+            comfyui_audit_status: comfyui
+                .as_ref()
+                .map(|_| audit_status_for(&comfyui_artifacts)),
+            video_artifact_available,
             video_audited,
             // `load_verified_manifest` has already checked this machine's
             // Windows target against the signed manifest.  The target helper
@@ -630,7 +640,9 @@ impl ManifestManager {
                 }
             }))
             .build()
-            .map_err(|_| ManifestError::new("could not initialize the secure runtime downloader"))?;
+            .map_err(|_| {
+                ManifestError::new("could not initialize the secure runtime downloader")
+            })?;
 
         for (index, artifact) in verified.envelope.payload.artifacts.iter().enumerate() {
             if self.cancelled(generation) {
@@ -639,7 +651,8 @@ impl ManifestManager {
             if state.artifacts[index].status == "verified" {
                 continue;
             }
-            match self.download_with_retries(app, root, artifact, index, state, &client, generation) {
+            match self.download_with_retries(app, root, artifact, index, state, &client, generation)
+            {
                 Ok(DownloadOutcome::Verified) => {}
                 Ok(DownloadOutcome::Cancelled) => return Ok(()),
                 Err(error) => return Err(error),
@@ -686,8 +699,7 @@ impl ManifestManager {
                     if attempt == MAX_ATTEMPTS {
                         return Err(error);
                     }
-                    let until = Instant::now()
-                        + RETRY_BACKOFF.saturating_mul(u32::from(attempt));
+                    let until = Instant::now() + RETRY_BACKOFF.saturating_mul(u32::from(attempt));
                     while Instant::now() < until {
                         if self.cancelled(generation) {
                             {
@@ -767,7 +779,9 @@ impl ManifestManager {
             hasher = Sha256::new();
             false
         } else {
-            return Err(ManifestError::new("runtime artifact server returned an unexpected response"));
+            return Err(ManifestError::new(
+                "runtime artifact server returned an unexpected response",
+            ));
         };
 
         let expected_remaining = artifact.size_bytes - offset;
@@ -783,22 +797,31 @@ impl ManifestManager {
                 .write(true)
                 .append(true)
                 .open(&paths.part)
-                .map_err(|error| ManifestError::new(format!("could not open runtime artifact staging file: {error}")))?
+                .map_err(|error| {
+                    ManifestError::new(format!(
+                        "could not open runtime artifact staging file: {error}"
+                    ))
+                })?
         } else {
             OpenOptions::new()
                 .create(true)
                 .write(true)
                 .truncate(true)
                 .open(&paths.part)
-                .map_err(|error| ManifestError::new(format!("could not create runtime artifact staging file: {error}")))?
+                .map_err(|error| {
+                    ManifestError::new(format!(
+                        "could not create runtime artifact staging file: {error}"
+                    ))
+                })?
         };
         let mut buffer = vec![0_u8; COPY_BUFFER_SIZE];
         let mut last_persist = Instant::now();
         let mut last_persisted_bytes = offset;
         loop {
             if self.cancelled(generation) {
-                file.flush()
-                    .map_err(|error| ManifestError::new(format!("could not flush paused artifact: {error}")))?;
+                file.flush().map_err(|error| {
+                    ManifestError::new(format!("could not flush paused artifact: {error}"))
+                })?;
                 {
                     let persisted = &mut state.artifacts[index];
                     persisted.status = "paused".to_owned();
@@ -911,10 +934,9 @@ impl ArtifactPaths {
             || !manifest_id.chars().all(|character| {
                 character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
             })
-            || !manifest_id
-                .chars()
-                .next()
-                .is_some_and(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
+            || !manifest_id.chars().next().is_some_and(|character| {
+                character.is_ascii_lowercase() || character.is_ascii_digit()
+            })
             || artifact.download_name.is_empty()
             || artifact.download_name == "."
             || artifact.download_name == ".."
@@ -1002,7 +1024,8 @@ fn extract_component(
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let temporary = extraction_parent.join(format!(".{component}.tmp-{}-{stamp}", std::process::id()));
+    let temporary =
+        extraction_parent.join(format!(".{component}.tmp-{}-{stamp}", std::process::id()));
     ensure_directory(&temporary).map_err(string_error)?;
     let mut files = Vec::new();
     for artifact in artifacts {
@@ -1030,8 +1053,7 @@ fn extract_component(
     if marker_bytes.len() as u64 > MAX_EXTRACTION_MARKER_BYTES {
         return Err("runtime extraction marker is too large".to_owned());
     }
-    atomic_replace(&temporary.join(".jinx-extracted.json"), &marker_bytes)
-        .map_err(string_error)?;
+    atomic_replace(&temporary.join(".jinx-extracted.json"), &marker_bytes).map_err(string_error)?;
     if path_exists(&destination).map_err(string_error)? {
         return Err("runtime extraction destination appeared during staging".to_owned());
     }
@@ -1048,15 +1070,19 @@ fn validate_extraction_marker(
 ) -> Result<(), ManifestError> {
     let marker_path = destination.join(".jinx-extracted.json");
     reject_non_regular(&marker_path)?;
-    let metadata = fs::metadata(&marker_path)
-        .map_err(|error| ManifestError::new(format!("could not inspect runtime extraction marker: {error}")))?;
+    let metadata = fs::metadata(&marker_path).map_err(|error| {
+        ManifestError::new(format!(
+            "could not inspect runtime extraction marker: {error}"
+        ))
+    })?;
     if metadata.len() > MAX_EXTRACTION_MARKER_BYTES {
         return Err(ManifestError::new("runtime extraction marker is too large"));
     }
-    let marker: ExtractionMarker = serde_json::from_slice(&fs::read(&marker_path).map_err(|error| {
-        ManifestError::new(format!("could not read runtime extraction marker: {error}"))
-    })?)
-    .map_err(|_| ManifestError::new("runtime extraction marker is invalid"))?;
+    let marker: ExtractionMarker =
+        serde_json::from_slice(&fs::read(&marker_path).map_err(|error| {
+            ManifestError::new(format!("could not read runtime extraction marker: {error}"))
+        })?)
+        .map_err(|_| ManifestError::new("runtime extraction marker is invalid"))?;
     let expected_artifacts = artifacts
         .iter()
         .map(|artifact| ExtractionArtifact {
@@ -1087,10 +1113,7 @@ fn validate_extraction_marker(
     ensure_component_layout(destination, component)
 }
 
-fn ensure_component_layout(
-    root: &Path,
-    component: &str,
-) -> Result<(), ManifestError> {
+fn ensure_component_layout(root: &Path, component: &str) -> Result<(), ManifestError> {
     match component {
         "backend" => {
             required_file(root, "python/python.exe", component)?;
@@ -1103,17 +1126,22 @@ fn ensure_component_layout(
             required_file(root, "python/python.exe", component)?;
             required_file(root, "main.py", component)?;
         }
-        _ => return Err(ManifestError::new("runtime component layout is unsupported")),
+        _ => {
+            return Err(ManifestError::new(
+                "runtime component layout is unsupported",
+            ))
+        }
     }
     Ok(())
 }
 
 fn required_file(root: &Path, relative: &str, component: &str) -> Result<PathBuf, ManifestError> {
     let path = root.join(relative);
-    let metadata = fs::symlink_metadata(&path)
-        .map_err(|error| {
-            ManifestError::new(format!("{component} runtime is missing {relative}: {error}"))
-        })?;
+    let metadata = fs::symlink_metadata(&path).map_err(|error| {
+        ManifestError::new(format!(
+            "{component} runtime is missing {relative}: {error}"
+        ))
+    })?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(ManifestError::new(format!(
             "{component} runtime path {relative} is not a regular file"
@@ -1122,12 +1150,17 @@ fn required_file(root: &Path, relative: &str, component: &str) -> Result<PathBuf
     Ok(path)
 }
 
-fn required_directory(root: &Path, relative: &str, component: &str) -> Result<PathBuf, ManifestError> {
+fn required_directory(
+    root: &Path,
+    relative: &str,
+    component: &str,
+) -> Result<PathBuf, ManifestError> {
     let path = root.join(relative);
-    let metadata = fs::symlink_metadata(&path)
-        .map_err(|error| {
-            ManifestError::new(format!("{component} runtime is missing {relative}: {error}"))
-        })?;
+    let metadata = fs::symlink_metadata(&path).map_err(|error| {
+        ManifestError::new(format!(
+            "{component} runtime is missing {relative}: {error}"
+        ))
+    })?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(ManifestError::new(format!(
             "{component} runtime path {relative} is not a real directory"
@@ -1154,15 +1187,21 @@ fn extract_zip_archive(
     destination: &Path,
     files: &mut Vec<ExtractedFile>,
 ) -> Result<(), ManifestError> {
-    let file = File::open(archive_path)
-        .map_err(|error| ManifestError::new(format!("could not open staged runtime archive: {error}")))?;
-    let mut archive = ZipArchive::new(file)
-        .map_err(|error| ManifestError::new(format!("staged runtime archive is not a valid ZIP: {error}")))?;
+    let file = File::open(archive_path).map_err(|error| {
+        ManifestError::new(format!("could not open staged runtime archive: {error}"))
+    })?;
+    let mut archive = ZipArchive::new(file).map_err(|error| {
+        ManifestError::new(format!(
+            "staged runtime archive is not a valid ZIP: {error}"
+        ))
+    })?;
     let mut names = BTreeSet::new();
     let mut extracted_bytes = 0_u64;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| {
-            ManifestError::new(format!("could not read staged runtime archive entry: {error}"))
+            ManifestError::new(format!(
+                "could not read staged runtime archive entry: {error}"
+            ))
         })?;
         let is_directory = entry.is_dir();
         let name = entry.name().to_owned();
@@ -1203,13 +1242,17 @@ fn extract_zip_archive(
             .create_new(true)
             .write(true)
             .open(&output)
-            .map_err(|error| ManifestError::new(format!("could not extract staged runtime file: {error}")))?;
+            .map_err(|error| {
+                ManifestError::new(format!("could not extract staged runtime file: {error}"))
+            })?;
         let mut hasher = Sha256::new();
         let mut written = 0_u64;
         let mut buffer = vec![0_u8; COPY_BUFFER_SIZE];
         loop {
             let read = entry.read(&mut buffer).map_err(|error| {
-                ManifestError::new(format!("could not read staged runtime archive file: {error}"))
+                ManifestError::new(format!(
+                    "could not read staged runtime archive file: {error}"
+                ))
             })?;
             if read == 0 {
                 break;
@@ -1233,9 +1276,9 @@ fn extract_zip_archive(
                 "staged runtime archive entry size changed while extracting",
             ));
         }
-        output_file
-            .sync_all()
-            .map_err(|error| ManifestError::new(format!("could not sync staged runtime file: {error}")))?;
+        output_file.sync_all().map_err(|error| {
+            ManifestError::new(format!("could not sync staged runtime file: {error}"))
+        })?;
         let digest = format!("{:x}", hasher.finalize());
         files.push(ExtractedFile {
             path: normalized,
@@ -1273,9 +1316,9 @@ fn validate_zip_member_name(name: &str, is_directory: bool) -> Result<String, Ma
             || part.ends_with('.')
             || part.ends_with(' ')
             || is_windows_reserved_name(part)
-            || part.chars().any(|character| {
-                matches!(character, '<' | '>' | '"' | '|' | '?' | '*')
-            })
+            || part
+                .chars()
+                .any(|character| matches!(character, '<' | '>' | '"' | '|' | '?' | '*'))
         {
             return Err(ManifestError::new(
                 "staged runtime archive contains an unsafe path",
@@ -1384,13 +1427,19 @@ fn verify_zip_archive(
     destination: &Path,
     expected: &mut BTreeSet<String>,
 ) -> Result<(), ManifestError> {
-    let file = File::open(archive_path)
-        .map_err(|error| ManifestError::new(format!("could not open staged runtime archive: {error}")))?;
-    let mut archive = ZipArchive::new(file)
-        .map_err(|error| ManifestError::new(format!("staged runtime archive is not a valid ZIP: {error}")))?;
+    let file = File::open(archive_path).map_err(|error| {
+        ManifestError::new(format!("could not open staged runtime archive: {error}"))
+    })?;
+    let mut archive = ZipArchive::new(file).map_err(|error| {
+        ManifestError::new(format!(
+            "staged runtime archive is not a valid ZIP: {error}"
+        ))
+    })?;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| {
-            ManifestError::new(format!("could not read staged runtime archive entry: {error}"))
+            ManifestError::new(format!(
+                "could not read staged runtime archive entry: {error}"
+            ))
         })?;
         let is_directory = entry.is_dir();
         let normalized = validate_zip_member_name(&entry.name().to_owned(), is_directory)?;
@@ -1410,7 +1459,9 @@ fn verify_zip_archive(
         let output = destination.join(relative_path(&normalized));
         if is_directory {
             let metadata = fs::symlink_metadata(&output).map_err(|error| {
-                ManifestError::new(format!("extracted runtime directory {normalized} is missing: {error}"))
+                ManifestError::new(format!(
+                    "extracted runtime directory {normalized} is missing: {error}"
+                ))
             })?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
                 return Err(ManifestError::new(format!(
@@ -1455,9 +1506,11 @@ fn hash_zip_entry<R: Read>(entry: &mut R) -> Result<(u64, Sha256), ManifestError
     let mut size = 0_u64;
     let mut buffer = vec![0_u8; COPY_BUFFER_SIZE];
     loop {
-        let read = entry
-            .read(&mut buffer)
-            .map_err(|error| ManifestError::new(format!("could not read staged runtime archive file: {error}")))?;
+        let read = entry.read(&mut buffer).map_err(|error| {
+            ManifestError::new(format!(
+                "could not read staged runtime archive file: {error}"
+            ))
+        })?;
         if read == 0 {
             break;
         }
@@ -1474,14 +1527,17 @@ fn collect_extracted_files(
     current: &Path,
     files: &mut BTreeSet<String>,
 ) -> Result<(), ManifestError> {
-    let entries = fs::read_dir(current)
-        .map_err(|error| ManifestError::new(format!("could not inspect runtime extraction: {error}")))?;
+    let entries = fs::read_dir(current).map_err(|error| {
+        ManifestError::new(format!("could not inspect runtime extraction: {error}"))
+    })?;
     for entry in entries {
-        let entry = entry
-            .map_err(|error| ManifestError::new(format!("could not inspect runtime extraction: {error}")))?;
+        let entry = entry.map_err(|error| {
+            ManifestError::new(format!("could not inspect runtime extraction: {error}"))
+        })?;
         let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|error| ManifestError::new(format!("could not inspect runtime extraction: {error}")))?;
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            ManifestError::new(format!("could not inspect runtime extraction: {error}"))
+        })?;
         if metadata.file_type().is_symlink() {
             return Err(ManifestError::new(
                 "runtime extraction cannot contain symbolic links",
@@ -1546,9 +1602,9 @@ fn runtime_bootstrap_pins() -> Result<RuntimeBootstrapPins, ManifestError> {
 }
 
 fn required_bootstrap_value(value: Option<&str>, name: &str) -> Result<String, ManifestError> {
-    let value = value
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| ManifestError::new(format!("{name} is not configured; release is blocked")))?;
+    let value = value.filter(|value| !value.is_empty()).ok_or_else(|| {
+        ManifestError::new(format!("{name} is not configured; release is blocked"))
+    })?;
     if value.trim() != value || !value.is_ascii() {
         return Err(ManifestError::new(format!("{name} contains invalid text")));
     }
@@ -1586,9 +1642,9 @@ fn is_runtime_version(value: &str) -> bool {
     let core = &value[..boundary];
     let parts: Vec<&str> = core.split('.').collect();
     (parts.len() == 3 || parts.len() == 4)
-        && parts
-            .iter()
-            .all(|part| !part.is_empty() && part.chars().all(|character| character.is_ascii_digit()))
+        && parts.iter().all(|part| {
+            !part.is_empty() && part.chars().all(|character| character.is_ascii_digit())
+        })
 }
 
 fn is_key_id(value: &str) -> bool {
@@ -1599,8 +1655,7 @@ fn is_key_id(value: &str) -> bool {
             .next()
             .is_some_and(|character| character.is_ascii_alphanumeric())
         && chars.all(|character| {
-            character.is_ascii_alphanumeric()
-                || matches!(character, '.' | '_' | '-')
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
         })
 }
 
@@ -1614,15 +1669,15 @@ fn read_cached_manifest(
             return Err(ManifestError::new("signed runtime manifest is too large"));
         }
     }
-    let raw = fs::read(path)
-        .map_err(|error| ManifestError::new(format!("could not read the signed runtime manifest: {error}")))?;
+    let raw = fs::read(path).map_err(|error| {
+        ManifestError::new(format!(
+            "could not read the signed runtime manifest: {error}"
+        ))
+    })?;
     verify_envelope(&raw, Some(target), false)
 }
 
-fn bootstrap_manifest_matches(
-    verified: &VerifiedEnvelope,
-    pins: &RuntimeBootstrapPins,
-) -> bool {
+fn bootstrap_manifest_matches(verified: &VerifiedEnvelope, pins: &RuntimeBootstrapPins) -> bool {
     format!("{:x}", Sha256::digest(&verified.raw_envelope)) == pins.envelope_sha256
         && verified.envelope.key_id == pins.key_id
         && verified.envelope.payload.manifest_id == pins.manifest_id
@@ -1657,7 +1712,9 @@ fn download_bootstrap_envelope(url: &Url) -> Result<Vec<u8>, ManifestError> {
             }
         }))
         .build()
-        .map_err(|_| ManifestError::new("could not initialize the secure runtime bootstrap downloader"))?;
+        .map_err(|_| {
+            ManifestError::new("could not initialize the secure runtime bootstrap downloader")
+        })?;
     let mut response = client
         .get(url.clone())
         .send()
@@ -1671,14 +1728,18 @@ fn download_bootstrap_envelope(url: &Url) -> Result<Vec<u8>, ManifestError> {
         .content_length()
         .is_some_and(|length| length > MAX_ENVELOPE_BYTES)
     {
-        return Err(ManifestError::new("signed runtime bootstrap envelope is too large"));
+        return Err(ManifestError::new(
+            "signed runtime bootstrap envelope is too large",
+        ));
     }
     let mut bytes = Vec::new();
     response
         .read_to_end(&mut bytes)
         .map_err(|_| ManifestError::new("could not read the signed runtime bootstrap envelope"))?;
     if bytes.len() as u64 > MAX_ENVELOPE_BYTES {
-        return Err(ManifestError::new("signed runtime bootstrap envelope is too large"));
+        return Err(ManifestError::new(
+            "signed runtime bootstrap envelope is too large",
+        ));
     }
     Ok(bytes)
 }
@@ -1834,7 +1895,9 @@ fn prepare_state(
     let total_bytes = manifest
         .artifacts
         .iter()
-        .try_fold(0_u64, |total, artifact| total.checked_add(artifact.size_bytes))
+        .try_fold(0_u64, |total, artifact| {
+            total.checked_add(artifact.size_bytes)
+        })
         .ok_or_else(|| ManifestError::new("runtime manifest artifact sizes overflow"))?;
     let mut state = PersistedState {
         version: STATE_VERSION,
@@ -1848,7 +1911,11 @@ fn prepare_state(
         artifacts,
     };
     state.downloaded_bytes = recompute_downloaded_bytes(&state);
-    if state.artifacts.iter().all(|artifact| artifact.status == "verified") {
+    if state
+        .artifacts
+        .iter()
+        .all(|artifact| artifact.status == "verified")
+    {
         state.phase = "complete".to_owned();
     }
     persist_state(root, &state)?;
@@ -1856,12 +1923,9 @@ fn prepare_state(
 }
 
 fn recompute_downloaded_bytes(state: &PersistedState) -> u64 {
-    state
-        .artifacts
-        .iter()
-        .fold(0_u64, |total, artifact| {
-            total.saturating_add(artifact.downloaded_bytes)
-        })
+    state.artifacts.iter().fold(0_u64, |total, artifact| {
+        total.saturating_add(artifact.downloaded_bytes)
+    })
 }
 
 fn persist_state(root: &Path, state: &PersistedState) -> Result<(), ManifestError> {
@@ -1873,9 +1937,14 @@ fn persist_state(root: &Path, state: &PersistedState) -> Result<(), ManifestErro
 }
 
 fn write_verified_metadata(root: &Path, verified: &VerifiedEnvelope) -> Result<(), ManifestError> {
-    let directory = root.join("staged").join(&verified.envelope.payload.manifest_id);
+    let directory = root
+        .join("staged")
+        .join(&verified.envelope.payload.manifest_id);
     ensure_directory(&directory)?;
-    atomic_replace(&directory.join("manifest.json"), &verified.canonical_payload)?;
+    atomic_replace(
+        &directory.join("manifest.json"),
+        &verified.canonical_payload,
+    )?;
     atomic_replace(&directory.join("envelope.json"), &verified.raw_envelope)?;
     Ok(())
 }
@@ -1895,7 +1964,9 @@ fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), ManifestError> {
             .create_new(true)
             .write(true)
             .open(&temporary)
-            .map_err(|error| ManifestError::new(format!("could not create atomic staging file: {error}")))?;
+            .map_err(|error| {
+                ManifestError::new(format!("could not create atomic staging file: {error}"))
+            })?;
         file.write_all(bytes)
             .map_err(|_| ManifestError::new("could not write atomic staging file"))?;
         file.sync_all()
@@ -1916,7 +1987,9 @@ fn ensure_directory(path: &Path) -> Result<(), ManifestError> {
         )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir_all(path).map_err(|error| {
-                ManifestError::new(format!("could not create runtime staging directory: {error}"))
+                ManifestError::new(format!(
+                    "could not create runtime staging directory: {error}"
+                ))
             })?;
             match fs::symlink_metadata(path) {
                 Ok(metadata) if metadata.file_type().is_symlink() => Err(ManifestError::new(
@@ -1939,9 +2012,9 @@ fn ensure_directory(path: &Path) -> Result<(), ManifestError> {
 
 fn reject_non_regular(path: &Path) -> Result<(), ManifestError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            Err(ManifestError::new("runtime staging path cannot be a symbolic link"))
-        }
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(ManifestError::new(
+            "runtime staging path cannot be a symbolic link",
+        )),
         Ok(metadata) if metadata.is_file() => Ok(()),
         Ok(_) => Err(ManifestError::new(
             "runtime staging path must be a regular file",
@@ -1955,11 +2028,12 @@ fn reject_non_regular(path: &Path) -> Result<(), ManifestError> {
 
 fn remove_regular_file(path: &Path) -> Result<(), ManifestError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            Err(ManifestError::new("runtime staging path cannot be a symbolic link"))
-        }
-        Ok(metadata) if metadata.is_file() => fs::remove_file(path)
-            .map_err(|error| ManifestError::new(format!("could not remove stale runtime artifact: {error}"))),
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(ManifestError::new(
+            "runtime staging path cannot be a symbolic link",
+        )),
+        Ok(metadata) if metadata.is_file() => fs::remove_file(path).map_err(|error| {
+            ManifestError::new(format!("could not remove stale runtime artifact: {error}"))
+        }),
         Ok(_) => Err(ManifestError::new(
             "runtime staging path must be a regular file",
         )),
@@ -1973,7 +2047,9 @@ fn remove_regular_file(path: &Path) -> Result<(), ManifestError> {
 fn partial_hash(path: &Path) -> Result<(u64, Sha256), ManifestError> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, Sha256::new())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((0, Sha256::new()))
+        }
         Err(error) => {
             return Err(ManifestError::new(format!(
                 "could not inspect runtime artifact staging file: {error}"
@@ -1985,8 +2061,11 @@ fn partial_hash(path: &Path) -> Result<(u64, Sha256), ManifestError> {
             "runtime artifact staging path must be a regular file",
         ));
     }
-    let mut file = File::open(path)
-        .map_err(|error| ManifestError::new(format!("could not read runtime artifact staging file: {error}")))?;
+    let mut file = File::open(path).map_err(|error| {
+        ManifestError::new(format!(
+            "could not read runtime artifact staging file: {error}"
+        ))
+    })?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; COPY_BUFFER_SIZE];
     let mut size = 0_u64;
@@ -2006,7 +2085,9 @@ fn partial_hash(path: &Path) -> Result<(u64, Sha256), ManifestError> {
 fn verify_existing_file(path: &Path, artifact: &Artifact) -> Result<(), ManifestError> {
     let (size, hasher) = partial_hash(path)?;
     if size != artifact.size_bytes {
-        return Err(ManifestError::new("existing runtime artifact has a different size"));
+        return Err(ManifestError::new(
+            "existing runtime artifact has a different size",
+        ));
     }
     let digest = hasher.finalize();
     let mut bytes = [0_u8; 32];
@@ -2089,7 +2170,9 @@ fn validate_content_range(
         .to_str()
         .map_err(|_| ManifestError::new("runtime artifact Content-Range is invalid"))?;
     let Some(value) = value.strip_prefix("bytes ") else {
-        return Err(ManifestError::new("runtime artifact Content-Range is invalid"));
+        return Err(ManifestError::new(
+            "runtime artifact Content-Range is invalid",
+        ));
     };
     let (range, total) = value
         .split_once('/')
@@ -2107,7 +2190,9 @@ fn validate_content_range(
         .parse::<u64>()
         .map_err(|_| ManifestError::new("runtime artifact Content-Range is invalid"))?;
     if start != expected_start || end < start || total != expected_total {
-        return Err(ManifestError::new("runtime artifact Content-Range does not match the manifest"));
+        return Err(ManifestError::new(
+            "runtime artifact Content-Range does not match the manifest",
+        ));
     }
     if let Some(content_length) = response.content_length() {
         let range_length = end
@@ -2174,7 +2259,8 @@ fn plan_from_manifest(verified: &VerifiedEnvelope, state: &PersistedState) -> Ma
                     url: artifact.url.clone(),
                     size_bytes: artifact.size_bytes,
                     sha256: artifact.sha256.clone(),
-                    status: current.map_or_else(|| "pending".to_owned(), |item| item.status.clone()),
+                    status: current
+                        .map_or_else(|| "pending".to_owned(), |item| item.status.clone()),
                     downloaded_bytes: current.map_or(0, |item| item.downloaded_bytes),
                     license: LicensePlan {
                         spdx_id: artifact.license.spdx_id.clone(),
@@ -2196,6 +2282,15 @@ fn plan_from_manifest(verified: &VerifiedEnvelope, state: &PersistedState) -> Ma
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DEVELOPMENT_ENVELOPE: &[u8] =
+        include_bytes!("../../runtime-manifests/development/envelope.json");
+
+    fn development_manifest() -> Manifest {
+        let envelope: serde_json::Value =
+            serde_json::from_slice(DEVELOPMENT_ENVELOPE).expect("envelope JSON");
+        serde_json::from_value(envelope["payload"].clone()).expect("manifest payload")
+    }
 
     #[test]
     fn artifact_paths_reject_traversal() {
@@ -2234,7 +2329,9 @@ mod tests {
             "https://user@example.com/runtime.zip",
             "https://example.invalid/runtime.zip",
         ] {
-            assert!(!is_secure_resource_url(&Url::parse(value).expect("URL parses")));
+            assert!(!is_secure_resource_url(
+                &Url::parse(value).expect("URL parses")
+            ));
         }
     }
 
@@ -2309,4 +2406,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn component_artifacts_keep_full_manifests_and_defer_empty_comfyui() {
+        let mut manifest = development_manifest();
+        assert_eq!(
+            component_artifacts(&manifest, "comfyui")
+                .expect("full manifest")
+                .len(),
+            1
+        );
+
+        manifest
+            .artifacts
+            .retain(|artifact| artifact.component != "comfyui");
+        manifest.components.comfyui.artifact_ids.clear();
+        assert!(component_artifacts(&manifest, "comfyui")
+            .expect("deferred ComfyUI")
+            .is_empty());
+    }
 }

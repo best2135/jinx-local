@@ -261,10 +261,7 @@ impl NativeDiagnosticsCollector {
             contract_version: NATIVE_DIAGNOSTICS_CONTRACT_VERSION,
             collected_at: safe_timestamp(&input.collected_at),
             app_version: safe_version(&input.app_version),
-            runtime_manifest_version: input
-                .runtime_manifest_version
-                .as_deref()
-                .map(safe_version),
+            runtime_manifest_version: input.runtime_manifest_version.as_deref().map(safe_version),
             runtime,
             components,
             capabilities,
@@ -364,19 +361,14 @@ fn normalize_support_bundle_filename(filename: &str) -> Result<String, String> {
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains('\0')
-        || trimmed
-            .chars()
-            .any(|character| {
-                character.is_control()
-                    || matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*')
-            })
+        || trimmed.chars().any(|character| {
+            character.is_control() || matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*')
+        })
     {
         return Err("the support-bundle filename is invalid".to_owned());
     }
 
-    let stem = trimmed
-        .rsplit_once('.')
-        .map_or(trimmed, |(stem, _)| stem);
+    let stem = trimmed.rsplit_once('.').map_or(trimmed, |(stem, _)| stem);
     if stem
         .as_bytes()
         .last()
@@ -388,7 +380,9 @@ fn normalize_support_bundle_filename(filename: &str) -> Result<String, String> {
     if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (stem.len() == 4
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem[3..].chars().all(|character| character.is_ascii_digit()))
+            && stem[3..]
+                .chars()
+                .all(|character| character.is_ascii_digit()))
     {
         return Err("the support-bundle filename is reserved by Windows".to_owned());
     }
@@ -461,8 +455,7 @@ fn is_reparse_point(path: &Path, metadata: &fs::Metadata) -> bool {
         .chain(std::iter::once(0))
         .collect::<Vec<_>>();
     let attributes = unsafe { GetFileAttributesW(wide.as_ptr()) };
-    attributes != INVALID_FILE_ATTRIBUTES
-        && attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    attributes != INVALID_FILE_ATTRIBUTES && attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 #[cfg(not(windows))]
@@ -475,10 +468,8 @@ fn write_support_bundle_atomically(path: &Path, bytes: &[u8]) -> Result<(), Stri
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
-    let temporary = path.with_file_name(format!(
-        ".jinx-support-{}-{nonce}.part",
-        std::process::id()
-    ));
+    let temporary =
+        path.with_file_name(format!(".jinx-support-{}-{nonce}.part", std::process::id()));
     let result = (|| {
         let mut file = OpenOptions::new()
             .write(true)
@@ -602,34 +593,53 @@ fn repair_actions(
 ) -> Vec<NativeRepairAction> {
     let runtime_needs_repair = runtime.phase == "error"
         || runtime.phase == "stopped"
-        || components
-            .iter()
-            .any(|component| !component.healthy || matches!(component.phase.as_str(), "failed" | "unavailable"));
+        || components.iter().any(|component| {
+            !component.healthy || matches!(component.phase.as_str(), "failed" | "unavailable")
+        });
 
     let restart_status = if runtime.phase == "starting" {
-        ("unavailable", Some("Wait for the current runtime start attempt to finish."))
+        (
+            "unavailable",
+            Some("Wait for the current runtime start attempt to finish."),
+        )
     } else if runtime_needs_repair {
         ("supported", None)
     } else {
-        ("unavailable", Some("The local runtime is healthy; no restart is needed."))
+        (
+            "unavailable",
+            Some("The local runtime is healthy; no restart is needed."),
+        )
     };
 
-    let rollback_status = if updater.can_rollback && !updater.active_jobs && !updater.active_transfers {
-        ("supported", None)
-    } else if updater.active_jobs || updater.active_transfers {
-        ("unavailable", Some("Finish active local work before rolling back an update."))
-    } else if !updater.can_rollback {
-        ("unavailable", Some("No verified rollback release is available."))
-    } else {
-        ("unavailable", Some("Rollback is not currently available."))
-    };
+    let rollback_status =
+        if updater.can_rollback && !updater.active_jobs && !updater.active_transfers {
+            ("supported", None)
+        } else if updater.active_jobs || updater.active_transfers {
+            (
+                "unavailable",
+                Some("Finish active local work before rolling back an update."),
+            )
+        } else if !updater.can_rollback {
+            (
+                "unavailable",
+                Some("No verified rollback release is available."),
+            )
+        } else {
+            ("unavailable", Some("Rollback is not currently available."))
+        };
 
     let manifest_repair_status = if runtime.phase == "starting" {
-        ("unavailable", Some("Wait for the current runtime start attempt to finish."))
+        (
+            "unavailable",
+            Some("Wait for the current runtime start attempt to finish."),
+        )
     } else if runtime_needs_repair {
         ("supported", None)
     } else {
-        ("unavailable", Some("The staged runtime is healthy; no file repair is needed."))
+        (
+            "unavailable",
+            Some("The staged runtime is healthy; no file repair is needed."),
+        )
     };
 
     vec![
@@ -719,8 +729,7 @@ fn safe_error(value: &str, fallback: &str) -> String {
 fn safe_timestamp(value: &str) -> String {
     let sanitized = safe_text(value, "unknown time", 40);
     if sanitized.chars().all(|character| {
-        character.is_ascii_digit()
-            || matches!(character, 'T' | 'Z' | '-' | ':' | '+' | '.' )
+        character.is_ascii_digit() || matches!(character, 'T' | 'Z' | '-' | ':' | '+' | '.')
     }) {
         sanitized
     } else {
@@ -747,7 +756,13 @@ fn safe_text(value: &str, fallback: &str, limit: usize) -> String {
     }
     let mut text = value
         .chars()
-        .map(|character| if character.is_control() { ' ' } else { character })
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
         .collect::<String>();
 
     // Redact bearer tokens before option sanitization can replace the
@@ -856,7 +871,11 @@ fn redact_assignment(input: &str, key: &str, consume_to_end: bool) -> String {
         }
         let value_end = if consume_to_end {
             input.len()
-        } else if let Some(quote) = input[value_start..].chars().next().filter(|c| *c == '\'' || *c == '"') {
+        } else if let Some(quote) = input[value_start..]
+            .chars()
+            .next()
+            .filter(|c| *c == '\'' || *c == '"')
+        {
             input[value_start + quote.len_utf8()..]
                 .find(quote)
                 .map(|offset| value_start + quote.len_utf8() + offset + quote.len_utf8())
@@ -864,7 +883,9 @@ fn redact_assignment(input: &str, key: &str, consume_to_end: bool) -> String {
         } else {
             input[value_start..]
                 .char_indices()
-                .find(|(_, character)| character.is_whitespace() || matches!(*character, ',' | ';' | ')' | ']' | '}'))
+                .find(|(_, character)| {
+                    character.is_whitespace() || matches!(*character, ',' | ';' | ')' | ']' | '}')
+                })
                 .map(|(offset, _)| value_start + offset)
                 .unwrap_or(input.len())
         };
@@ -942,10 +963,10 @@ fn redact_cli_option(input: &str, key: &str, consume_to_end: bool) -> String {
             continue;
         }
         let (value_end, separator_start) = if consume_to_end {
-            next_redactable_cli_option(input, value_start)
-                .map_or((input.len(), input.len()), |(separator_start, option_start)| {
-                    (option_start, separator_start)
-                })
+            next_redactable_cli_option(input, value_start).map_or(
+                (input.len(), input.len()),
+                |(separator_start, option_start)| (option_start, separator_start),
+            )
         } else {
             (
                 input[value_start..]
@@ -1024,19 +1045,20 @@ fn is_cli_option_start(input: &str, start: usize) -> bool {
     start >= 2
         && input[..start].ends_with("--")
         && (start == 2
-            || input[..start - 2].chars().next_back().is_some_and(|character| {
-                character.is_whitespace()
-                    || matches!(character, ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}')
-            }))
+            || input[..start - 2]
+                .chars()
+                .next_back()
+                .is_some_and(|character| {
+                    character.is_whitespace()
+                        || matches!(character, ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}')
+                }))
 }
 
 fn is_redactable_cli_option(input: &str, start: usize) -> bool {
     let key_start = start + 2;
     let key_end = input[key_start..]
         .char_indices()
-        .find(|(_, character)| {
-            character.is_whitespace() || matches!(*character, '=' | ':')
-        })
+        .find(|(_, character)| character.is_whitespace() || matches!(*character, '=' | ':'))
         .map(|(offset, _)| key_start + offset)
         .unwrap_or(input.len());
     let key = &input[key_start..key_end];
@@ -1110,7 +1132,9 @@ fn redact_bearer(input: &str) -> String {
         let token_start = start + marker.len();
         let token_end = input[token_start..]
             .char_indices()
-            .find(|(_, character)| character.is_whitespace() || matches!(*character, ',' | ';' | ')' | ']' | '}'))
+            .find(|(_, character)| {
+                character.is_whitespace() || matches!(*character, ',' | ';' | ')' | ']' | '}')
+            })
             .map(|(offset, _)| token_start + offset)
             .unwrap_or(input.len());
         redacted.push_str(&input[output_cursor..token_start]);
@@ -1157,18 +1181,32 @@ fn redact_absolute_paths(input: &str) -> String {
     let mut index = 0;
     while index < characters.len() {
         let (byte, character) = characters[index];
-        let previous = index.checked_sub(1).and_then(|value| characters.get(value)).map(|(_, c)| *c);
+        let previous = index
+            .checked_sub(1)
+            .and_then(|value| characters.get(value))
+            .map(|(_, c)| *c);
         let windows_drive = character.is_ascii_alphabetic()
             && characters.get(index + 1).is_some_and(|(_, c)| *c == ':')
-            && characters.get(index + 2).is_some_and(|(_, c)| *c == '/' || *c == '\\');
+            && characters
+                .get(index + 2)
+                .is_some_and(|(_, c)| *c == '/' || *c == '\\');
         let unc = character == '\\' && characters.get(index + 1).is_some_and(|(_, c)| *c == '\\');
         let posix = character == '/'
             && !characters.get(index + 1).is_some_and(|(_, c)| *c == '/')
-            && previous.map_or(true, |c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '=' | ':'));
+            && previous.map_or(true, |c| {
+                c.is_whitespace() || matches!(c, '(' | '[' | '{' | '=' | ':')
+            });
         if windows_drive || unc || posix {
             output.push_str(&input[cursor..byte]);
             output.push_str("<path>");
-            let mut end = index + if unc { 2 } else if windows_drive { 3 } else { 1 };
+            let mut end = index
+                + if unc {
+                    2
+                } else if windows_drive {
+                    3
+                } else {
+                    1
+                };
             while let Some((_, value)) = characters.get(end) {
                 if ((!windows_drive && !unc) && value.is_whitespace())
                     || matches!(*value, ',' | ';' | ')' | ']' | '}' | '"' | '\'')
@@ -1177,7 +1215,10 @@ fn redact_absolute_paths(input: &str) -> String {
                 }
                 end += 1;
             }
-            cursor = characters.get(end).map(|(value, _)| *value).unwrap_or(input.len());
+            cursor = characters
+                .get(end)
+                .map(|(value, _)| *value)
+                .unwrap_or(input.len());
             index = end;
             continue;
         }
@@ -1224,7 +1265,10 @@ fn truncate(value: &str, limit: usize) -> String {
     if value.chars().count() <= limit {
         return value.to_owned();
     }
-    let truncated = value.chars().take(limit.saturating_sub(1)).collect::<String>();
+    let truncated = value
+        .chars()
+        .take(limit.saturating_sub(1))
+        .collect::<String>();
     format!("{truncated}…")
 }
 
@@ -1232,7 +1276,10 @@ fn truncate(value: &str, limit: usize) -> String {
 mod tests {
     use super::*;
 
-    fn input_with(runtime: NativeRuntimeInput, updater: NativeUpdaterInput) -> NativeDiagnosticsInput {
+    fn input_with(
+        runtime: NativeRuntimeInput,
+        updater: NativeUpdaterInput,
+    ) -> NativeDiagnosticsInput {
         NativeDiagnosticsInput {
             collected_at: "2026-08-29T00:00:00Z".to_owned(),
             app_version: "0.1.0".to_owned(),
@@ -1281,7 +1328,10 @@ mod tests {
         let runtime = NativeRuntimeInput {
             phase: "error".to_owned(),
             restart_attempts: 1,
-            error: Some("Authorization: Bearer abc123 token=secret-value at C:\\Users\\Alice\\Jinx".to_owned()),
+            error: Some(
+                "Authorization: Bearer abc123 token=secret-value at C:\\Users\\Alice\\Jinx"
+                    .to_owned(),
+            ),
             log_tail: vec![
                 "message: PRIVATE CHAT /home/alice/jinx".to_owned(),
                 "python --prompt PRIVATE PROMPT --token secret /home/alice/jinx".to_owned(),
@@ -1365,7 +1415,11 @@ mod tests {
             "cmd --token=<redacted> --prompt=private words --keep visible"
         );
         assert_eq!(
-            safe_text("cmd --prompt=PRIVATE PROMPT --token=secret", "fallback", MAX_ERROR_CHARS),
+            safe_text(
+                "cmd --prompt=PRIVATE PROMPT --token=secret",
+                "fallback",
+                MAX_ERROR_CHARS
+            ),
             "cmd --prompt=<redacted> --token=<redacted>"
         );
     }
@@ -1392,7 +1446,11 @@ mod tests {
             ),
             ("healthy status", "healthy status"),
         ] {
-            assert_eq!(safe_text(input, "fallback", MAX_ERROR_CHARS), expected, "{input}");
+            assert_eq!(
+                safe_text(input, "fallback", MAX_ERROR_CHARS),
+                expected,
+                "{input}"
+            );
         }
     }
 
@@ -1460,8 +1518,14 @@ mod tests {
         let right = collector.collect(input);
 
         assert_eq!(left, right);
-        assert_eq!(left.support_bundle_json().unwrap(), right.support_bundle_json().unwrap());
-        assert_eq!(NativeDiagnosticsSnapshot::support_bundle_file_name(), SUPPORT_BUNDLE_FILE_NAME);
+        assert_eq!(
+            left.support_bundle_json().unwrap(),
+            right.support_bundle_json().unwrap()
+        );
+        assert_eq!(
+            NativeDiagnosticsSnapshot::support_bundle_file_name(),
+            SUPPORT_BUNDLE_FILE_NAME
+        );
     }
 
     #[test]
@@ -1490,7 +1554,11 @@ mod tests {
         assert_eq!(restart.command, "runtime_restart");
         assert_eq!(rollback.status, "supported");
         assert_eq!(rollback.command, "update_rollback");
-        assert!(!snapshot.support_bundle_json().unwrap().windows(8).any(|window| window == b"/private"));
+        assert!(!snapshot
+            .support_bundle_json()
+            .unwrap()
+            .windows(8)
+            .any(|window| window == b"/private"));
     }
 
     #[test]

@@ -492,7 +492,9 @@ impl ComponentSupervisor {
         if self.inner.running.swap(true, Ordering::AcqRel) {
             return (
                 None,
-                Err(ComponentError::new("managed components are already running")),
+                Err(ComponentError::new(
+                    "managed components are already running",
+                )),
             );
         }
         self.inner.stopping.store(false, Ordering::Release);
@@ -513,7 +515,10 @@ impl ComponentSupervisor {
             match template {
                 None => set_unavailable(
                     &self.inner.slots[index],
-                    format!("{} runtime is not staged", self.inner.slots[index].name.as_str()),
+                    format!(
+                        "{} runtime is not staged",
+                        self.inner.slots[index].name.as_str()
+                    ),
                 ),
                 Some(template) if !template.audit().launchable() => set_unavailable(
                     &self.inner.slots[index],
@@ -525,10 +530,13 @@ impl ComponentSupervisor {
                 ),
                 Some(template)
                     if template.name() == ComponentName::ComfyUi
-                        && !runtime.capabilities.hardware_compatible => set_unavailable(
-                    &self.inner.slots[index],
-                    "ComfyUI hardware compatibility is unavailable".to_owned(),
-                ),
+                        && !runtime.capabilities.hardware_compatible =>
+                {
+                    set_unavailable(
+                        &self.inner.slots[index],
+                        "ComfyUI hardware compatibility is unavailable".to_owned(),
+                    )
+                }
                 Some(template) => {
                     if let Err(error) = self.start_with_retry(
                         &self.inner.slots[index],
@@ -626,13 +634,9 @@ impl ComponentSupervisor {
         }
         let auth = self.inner.config.health_token.as_deref();
         let health = self.inner.config.health;
-        let result = wait_until_healthy(
-            slot.name,
-            port,
-            auth,
-            health,
-            || Ok(child.try_wait()?.is_none()),
-        );
+        let result = wait_until_healthy(slot.name, port, auth, health, || {
+            Ok(child.try_wait()?.is_none())
+        });
         if let Err(error) = result {
             self.clear_child(slot, &child);
             child.stop();
@@ -986,7 +990,12 @@ pub(crate) fn evaluate_capabilities(
         supported()
     };
     let video = if image.status != "supported" {
-        unavailable(image.reason.as_deref().unwrap_or("Image capability is unavailable"))
+        unavailable(
+            image
+                .reason
+                .as_deref()
+                .unwrap_or("Image capability is unavailable"),
+        )
     } else if !inputs.video_artifact_available {
         unavailable("video runtime artifact is unavailable")
     } else if !inputs.video_audited {
@@ -1043,7 +1052,10 @@ fn set_restarting(slot: &ComponentSlot, error: ComponentError) {
     snapshot.phase = ComponentPhase::Restarting;
     snapshot.healthy = false;
     snapshot.error = Some(error.to_string());
-    snapshot.restart_attempts = snapshot.restart_attempts.saturating_add(1).min(MAX_AUTOMATIC_RESTARTS);
+    snapshot.restart_attempts = snapshot
+        .restart_attempts
+        .saturating_add(1)
+        .min(MAX_AUTOMATIC_RESTARTS);
 }
 
 fn set_ready(slot: &ComponentSlot) {
@@ -1094,10 +1106,14 @@ fn exit_message(component: ComponentName, status: std::process::ExitStatus) -> S
 
 fn allocate_port() -> Result<u16, ComponentError> {
     TcpListener::bind(("127.0.0.1", 0))
-        .map_err(|error| ComponentError::new(format!("could not reserve a loopback port: {error}")))?
+        .map_err(|error| {
+            ComponentError::new(format!("could not reserve a loopback port: {error}"))
+        })?
         .local_addr()
         .map(|address| address.port())
-        .map_err(|error| ComponentError::new(format!("could not inspect the loopback port: {error}")))
+        .map_err(|error| {
+            ComponentError::new(format!("could not inspect the loopback port: {error}"))
+        })
 }
 
 fn validate_data_directory(path: Option<&Path>) -> Result<(), ComponentError> {
@@ -1180,7 +1196,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn staged_paths_reject_symlinks() {
-        std::os::unix::fs::symlink("/bin/sh", std::env::temp_dir().join("jinx-component-link")).ok();
+        std::os::unix::fs::symlink("/bin/sh", std::env::temp_dir().join("jinx-component-link"))
+            .ok();
         let link = std::env::temp_dir().join("jinx-component-link");
         let root = temp_root("symlink");
         assert!(StagedFile::new(&root, &link, true).is_err());
@@ -1217,7 +1234,10 @@ mod tests {
         .expect("comfy");
         let ollama_spec = LaunchTemplate::Ollama(ollama).spec(45123).expect("spec");
         assert_eq!(ollama_spec.args, vec![OsString::from("serve")]);
-        assert_eq!(ollama_spec.environment[0].1, OsString::from("127.0.0.1:45123"));
+        assert_eq!(
+            ollama_spec.environment[0].1,
+            OsString::from("127.0.0.1:45123")
+        );
         assert!(ollama_spec
             .environment
             .iter()
@@ -1288,7 +1308,10 @@ mod tests {
             video_audited: true,
             hardware_compatible: true,
         };
-        assert_eq!(evaluate_capabilities(supported_inputs, ready).video.status, "supported");
+        assert_eq!(
+            evaluate_capabilities(supported_inputs, ready).video.status,
+            "supported"
+        );
         for inputs in [
             CapabilityInputs {
                 video_artifact_available: false,
@@ -1303,7 +1326,10 @@ mod tests {
                 ..supported_inputs
             },
         ] {
-            assert_eq!(evaluate_capabilities(inputs, ready).video.status, "unavailable");
+            assert_eq!(
+                evaluate_capabilities(inputs, ready).video.status,
+                "unavailable"
+            );
         }
     }
 
@@ -1327,7 +1353,10 @@ mod tests {
 
     #[test]
     fn shutdown_plan_releases_comfyui_before_ollama() {
-        assert_eq!(shutdown_order(), [ComponentName::ComfyUi, ComponentName::Ollama]);
+        assert_eq!(
+            shutdown_order(),
+            [ComponentName::ComfyUi, ComponentName::Ollama]
+        );
     }
 
     #[test]
@@ -1348,8 +1377,8 @@ mod tests {
 
     #[test]
     fn health_request_is_authenticated_and_narrow() {
-        let request = build_request(42111, HealthPath::ComfyUi, Some("token"))
-            .expect("health request");
+        let request =
+            build_request(42111, HealthPath::ComfyUi, Some("token")).expect("health request");
         assert!(request.contains("GET /system_stats HTTP/1.1"));
         assert!(request.contains("Host: 127.0.0.1:42111"));
         assert!(request.contains("Authorization: Bearer token"));

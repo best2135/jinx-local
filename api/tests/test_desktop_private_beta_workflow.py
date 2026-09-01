@@ -41,6 +41,27 @@ class DesktopPrivateBetaWorkflowTests(unittest.TestCase):
         self.assertNotRegex(self.source, r"(?m)^\s*(Write-Host|echo)\s+.*JINX_PRIVATE_BETA_")
         self.assertNotRegex(self.source, r"(?m)^\s*\"JINX_PRIVATE_BETA_.*\"\s*\|\s*Out-File")
 
+    def test_comfyui_artifact_and_image_capability_are_conditional(self) -> None:
+        self.assertIn("$comfyuiArtifactIdsValue -isnot [array]", self.source)
+        self.assertIn("$comfyuiDeclared = $comfyuiArtifactIds.Count -eq 1", self.source)
+        self.assertIn('if ($comfyuiDeclared) {', self.source)
+        self.assertIn("only beta runtime manifests may defer ComfyUI", self.source)
+        self.assertIn('$specs += [pscustomobject]@{ name = "comfyui";', self.source)
+        self.assertIn('$verifyArgs += @("--capability", "image")', self.source)
+        self.assertIn('"--capability", "chat"', self.source)
+
+        signed_verification = self.source.split("- name: Verify signed production runtime and model catalog envelopes", 1)[1].split(
+            "- name: Verify deterministic desktop packaging contract", 1
+        )[0]
+        self.assertNotIn("--capability", signed_verification)
+
+        protected_inputs = self.source.split("- name: Verify protected production and private-beta inputs", 1)[1].split(
+            "- name: Write protected trust keys", 1
+        )[0]
+        protected_run = protected_inputs.split("        run: |", 1)[1]
+        self.assertNotIn('"JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_URL"', protected_run)
+        self.assertNotIn('"JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256"', protected_run)
+
     def test_unsigned_package_policy_handshake_and_evidence_upload_exist(self) -> None:
         self.assertIn("Build the unsigned current-user NSIS installer", self.source)
         self.assertIn("-Mode package", self.source)

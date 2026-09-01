@@ -172,8 +172,7 @@ jobs:
             "JINX_MODEL_CATALOG_BOOTSTRAP_SHA256", "JINX_MODEL_CATALOG_BOOTSTRAP_ID",
             "JINX_MODEL_CATALOG_BOOTSTRAP_VERSION", "JINX_MODEL_CATALOG_BOOTSTRAP_KEY_ID",
             "JINX_PRIVATE_BETA_BACKEND_ARTIFACT_URL", "JINX_PRIVATE_BETA_BACKEND_ARTIFACT_SHA256",
-            "JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_URL", "JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_SHA256",
-            "JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_URL", "JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256"
+            "JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_URL", "JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_SHA256"
           )
           foreach ($name in $required) {
             if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
@@ -182,8 +181,7 @@ jobs:
           }
           foreach ($name in @(
             "JINX_RUNTIME_MANIFEST_BOOTSTRAP_SHA256", "JINX_MODEL_CATALOG_BOOTSTRAP_SHA256",
-            "JINX_PRIVATE_BETA_BACKEND_ARTIFACT_SHA256", "JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_SHA256",
-            "JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256"
+            "JINX_PRIVATE_BETA_BACKEND_ARTIFACT_SHA256", "JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_SHA256"
           )) {
             if ([Environment]::GetEnvironmentVariable($name) -cnotmatch '^[0-9a-f]{64}$') {
               throw "protected private-beta SHA-256 input is malformed: $name"
@@ -191,8 +189,7 @@ jobs:
           }
           foreach ($name in @(
             "JINX_RUNTIME_MANIFEST_BOOTSTRAP_URL", "JINX_MODEL_CATALOG_BOOTSTRAP_URL",
-            "JINX_PRIVATE_BETA_BACKEND_ARTIFACT_URL", "JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_URL",
-            "JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_URL"
+            "JINX_PRIVATE_BETA_BACKEND_ARTIFACT_URL", "JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_URL"
           )) {
             $value = [Environment]::GetEnvironmentVariable($name)
             if ($value -notmatch '^https://[^\s/#?]+/[^\s#?]+$') {
@@ -267,12 +264,7 @@ jobs:
         run: |
           python scripts/runtime_manifest.py verify $env:JINX_RUNTIME_MANIFEST_PATH `
             --public-key $env:JINX_RUNTIME_PUBLIC_KEY_PATH `
-            --key-id $env:JINX_RUNTIME_MANIFEST_KEY_ID `
-            --windows-build 22000 `
-            --client-version $env:JINX_DESKTOP_VERSION `
-            --api-version $env:JINX_DESKTOP_API_VERSION `
-            --capability chat `
-            --capability image
+            --key-id $env:JINX_RUNTIME_MANIFEST_KEY_ID
           if ($LASTEXITCODE -ne 0) {
             throw "production runtime manifest signature verification failed"
           }
@@ -334,11 +326,33 @@ jobs:
           JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256: ${{ secrets.JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256 }}
         run: |
           $manifest = Get-Content -Raw -LiteralPath $env:JINX_RUNTIME_MANIFEST_PATH | ConvertFrom-Json
+          if ($null -eq $manifest.payload -or $null -eq $manifest.payload.components -or $null -eq $manifest.payload.components.comfyui) {
+            throw "runtime manifest is missing payload.components.comfyui"
+          }
+          $comfyuiArtifactIdsValue = $manifest.payload.components.comfyui.artifact_ids
+          if ($null -eq $comfyuiArtifactIdsValue -or $comfyuiArtifactIdsValue -isnot [array]) {
+            throw "runtime manifest payload.components.comfyui.artifact_ids must be an array"
+          }
+          $comfyuiArtifactIds = @($comfyuiArtifactIdsValue)
+          if ($comfyuiArtifactIds.Count -gt 1) {
+            throw "private-beta runtime manifest must declare at most one ComfyUI artifact"
+          }
+          $comfyuiArtifacts = @($manifest.payload.artifacts | Where-Object { $_.component -eq "comfyui" })
+          $comfyuiDeclared = $comfyuiArtifactIds.Count -eq 1
+          if ($comfyuiDeclared) {
+            if ([string]$comfyuiArtifactIds[0] -cne "comfyui-runtime" -or $comfyuiArtifacts.Count -ne 1 -or [string]$comfyuiArtifacts[0].id -cne "comfyui-runtime") {
+              throw "runtime manifest ComfyUI component/artifact binding is malformed"
+            }
+          } elseif ($comfyuiArtifacts.Count -ne 0 -or [string]$manifest.payload.release.channel -cne "beta") {
+            throw "only beta runtime manifests may defer ComfyUI without a ComfyUI artifact"
+          }
           $specs = @(
             [pscustomobject]@{ name = "backend"; id = "backend-bundle"; url = $env:JINX_PRIVATE_BETA_BACKEND_ARTIFACT_URL; sha256 = $env:JINX_PRIVATE_BETA_BACKEND_ARTIFACT_SHA256 },
-            [pscustomobject]@{ name = "ollama"; id = "ollama-standalone"; url = $env:JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_URL; sha256 = $env:JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_SHA256 },
-            [pscustomobject]@{ name = "comfyui"; id = "comfyui-runtime"; url = $env:JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_URL; sha256 = $env:JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256 }
+            [pscustomobject]@{ name = "ollama"; id = "ollama-standalone"; url = $env:JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_URL; sha256 = $env:JINX_PRIVATE_BETA_OLLAMA_ARTIFACT_SHA256 }
           )
+          if ($comfyuiDeclared) {
+            $specs += [pscustomobject]@{ name = "comfyui"; id = "comfyui-runtime"; url = $env:JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_URL; sha256 = $env:JINX_PRIVATE_BETA_COMFYUI_ARTIFACT_SHA256 }
+          }
           foreach ($spec in $specs) {
             if ($spec.url -notmatch '^https://[^/#?]+/[^#?]+$' -or $spec.sha256 -notmatch '^[0-9a-f]{64}$') {
               throw "private-beta $($spec.name) artifact URL or SHA-256 input is malformed"
@@ -386,15 +400,23 @@ jobs:
               Copy-Item -LiteralPath $destination -Destination $inventoryPath -Force
             }
           }
-          python scripts/runtime_manifest.py verify $env:JINX_RUNTIME_MANIFEST_PATH `
-            --public-key $env:JINX_RUNTIME_PUBLIC_KEY_PATH `
-            --key-id $env:JINX_RUNTIME_MANIFEST_KEY_ID `
-            --artifact-root $env:JINX_ARTIFACT_ROOT `
-            --windows-build 22000 `
-            --client-version $env:JINX_DESKTOP_VERSION `
-            --api-version $env:JINX_DESKTOP_API_VERSION `
-            --capability chat `
-            --capability image
+          $verifyArgs = @(
+            "scripts/runtime_manifest.py", "verify", $env:JINX_RUNTIME_MANIFEST_PATH,
+            "--public-key", $env:JINX_RUNTIME_PUBLIC_KEY_PATH,
+            "--key-id", $env:JINX_RUNTIME_MANIFEST_KEY_ID,
+            "--artifact-root", $env:JINX_ARTIFACT_ROOT,
+            "--windows-build", "22000",
+            "--client-version", $env:JINX_DESKTOP_VERSION,
+            "--api-version", $env:JINX_DESKTOP_API_VERSION,
+            "--capability", "chat"
+          )
+          if ($comfyuiDeclared) {
+            $verifyArgs += @("--capability", "image")
+          }
+          # Re-verify compatibility after selecting the signed manifest's
+          # required artifact set; deferred chat beta deliberately supplies
+          # only Chat, while a full beta retains the Image capability gate.
+          & python @verifyArgs
           if ($LASTEXITCODE -ne 0) {
             throw "downloaded runtime artifacts failed signed manifest verification"
           }

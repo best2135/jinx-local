@@ -18,8 +18,8 @@ use std::{
 #[cfg(windows)]
 use std::env;
 
-use super::{ComponentError, ComponentName};
 use super::process_job::ProcessTree;
+use super::{ComponentError, ComponentName};
 
 pub(crate) const MAX_LOG_LINES: usize = 80;
 pub(crate) const MAX_LOG_LINE_CHARS: usize = 500;
@@ -107,7 +107,9 @@ impl ProcessSpec {
             ));
         }
         let working_dir = fs::canonicalize(&self.working_dir).map_err(|error| {
-            ComponentError::new(format!("could not canonicalize managed working directory: {error}"))
+            ComponentError::new(format!(
+                "could not canonicalize managed working directory: {error}"
+            ))
         })?;
         if !is_same_or_descendant(self.program.root(), &working_dir) {
             return Err(ComponentError::new(
@@ -133,10 +135,7 @@ impl ProcessSpec {
             }
             command.env(key, value);
         }
-        if let Some(path) = native_dll_search_path(
-            self.program.root(),
-            &self.native_dll_dirs,
-        )? {
+        if let Some(path) = native_dll_search_path(self.program.root(), &self.native_dll_dirs)? {
             command.env("PATH", path);
         }
         Ok(command)
@@ -156,9 +155,7 @@ impl ManagedChild {
     }
 
     pub(crate) fn try_wait(&self) -> Result<Option<std::process::ExitStatus>, ComponentError> {
-        self.tree
-            .try_wait()
-            .map_err(ComponentError::new)
+        self.tree.try_wait().map_err(ComponentError::new)
     }
 
     pub(crate) fn stop(&self) {
@@ -173,38 +170,26 @@ pub(crate) fn spawn_child(
     sink: LogSink,
 ) -> Result<Arc<ManagedChild>, ComponentError> {
     let mut command = spec.command()?;
-    let mut child = command
-        .spawn()
-        .map_err(|error| ComponentError::new(format!("could not launch managed {}: {error}", spec.component.as_str())))?;
+    let mut child = command.spawn().map_err(|error| {
+        ComponentError::new(format!(
+            "could not launch managed {}: {error}",
+            spec.component.as_str()
+        ))
+    })?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let managed = ManagedChild::new(spec, child)?;
 
     if let Some(stdout) = stdout {
-        spawn_log_reader(
-            Arc::clone(&managed),
-            stdout,
-            "stdout",
-            Arc::clone(&sink),
-        );
+        spawn_log_reader(Arc::clone(&managed), stdout, "stdout", Arc::clone(&sink));
     }
     if let Some(stderr) = stderr {
-        spawn_log_reader(
-            Arc::clone(&managed),
-            stderr,
-            "stderr",
-            sink,
-        );
+        spawn_log_reader(Arc::clone(&managed), stderr, "stderr", sink);
     }
     Ok(managed)
 }
 
-fn spawn_log_reader<R>(
-    managed: Arc<ManagedChild>,
-    reader: R,
-    stream: &'static str,
-    sink: LogSink,
-)
+fn spawn_log_reader<R>(managed: Arc<ManagedChild>, reader: R, stream: &'static str, sink: LogSink)
 where
     R: Read + Send + 'static,
 {
@@ -352,8 +337,11 @@ fn canonical_staged_root(root: &Path) -> Result<PathBuf, ComponentError> {
             "managed component staging root must be a directory",
         ));
     }
-    fs::canonicalize(root)
-        .map_err(|error| ComponentError::new(format!("could not canonicalize managed staging root: {error}")))
+    fs::canonicalize(root).map_err(|error| {
+        ComponentError::new(format!(
+            "could not canonicalize managed staging root: {error}"
+        ))
+    })
 }
 
 fn canonical_staged_file(root: &Path, path: &Path) -> Result<PathBuf, ComponentError> {
@@ -376,7 +364,9 @@ fn canonical_staged_file(root: &Path, path: &Path) -> Result<PathBuf, ComponentE
         ));
     }
     let canonical = fs::canonicalize(path).map_err(|error| {
-        ComponentError::new(format!("could not canonicalize managed executable: {error}"))
+        ComponentError::new(format!(
+            "could not canonicalize managed executable: {error}"
+        ))
     })?;
     if !is_descendant(root, &canonical) {
         return Err(ComponentError::new(
@@ -386,7 +376,10 @@ fn canonical_staged_file(root: &Path, path: &Path) -> Result<PathBuf, ComponentE
     Ok(canonical)
 }
 
-pub(crate) fn validate_staged_directory(root: &Path, path: &Path) -> Result<PathBuf, ComponentError> {
+pub(crate) fn validate_staged_directory(
+    root: &Path,
+    path: &Path,
+) -> Result<PathBuf, ComponentError> {
     if !path.is_absolute() {
         return Err(ComponentError::new(
             "managed component directory must be an absolute staged path",
@@ -399,7 +392,9 @@ pub(crate) fn validate_staged_directory(root: &Path, path: &Path) -> Result<Path
         ));
     }
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        ComponentError::new(format!("could not inspect managed component directory: {error}"))
+        ComponentError::new(format!(
+            "could not inspect managed component directory: {error}"
+        ))
     })?;
     if !metadata.is_dir() {
         return Err(ComponentError::new(
@@ -407,7 +402,9 @@ pub(crate) fn validate_staged_directory(root: &Path, path: &Path) -> Result<Path
         ));
     }
     let canonical = fs::canonicalize(path).map_err(|error| {
-        ComponentError::new(format!("could not canonicalize managed component directory: {error}"))
+        ComponentError::new(format!(
+            "could not canonicalize managed component directory: {error}"
+        ))
     })?;
     if !is_same_or_descendant(&canonical_root, &canonical) {
         return Err(ComponentError::new(

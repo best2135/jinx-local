@@ -418,13 +418,34 @@ def validate_manifest(payload: Any, *, allow_development: bool = False) -> dict[
     client_max = _expect_version(compatibility["client_max_version"], "payload.compatibility.client_max_version")
     if _compare_versions(client_min, client_max) > 0:
         raise ManifestError("payload.compatibility client version range is inverted")
+
+    components = _expect_object(manifest["components"], "payload.components")
+    if set(components) != set(COMPONENTS):
+        raise ManifestError("payload.components must name backend, ollama, comfyui, and webview2 exactly")
+    comfyui = _expect_object(components["comfyui"], "payload.components.comfyui")
+    _expect_exact_keys(
+        comfyui,
+        "payload.components.comfyui",
+        required={"version", "strategy", "artifact_ids"},
+    )
+    comfyui_artifact_ids = _expect_list(comfyui["artifact_ids"], "payload.components.comfyui.artifact_ids")
+    comfyui_deferred = not comfyui_artifact_ids
+    if comfyui_deferred and channel != "beta":
+        raise ManifestError("only beta manifests may defer ComfyUI")
+
     required_components = _expect_sorted_unique_strings(
         compatibility["required_components"],
         "payload.compatibility.required_components",
         set(COMPONENTS),
     )
-    if required_components != sorted(COMPONENTS):
+    expected_components = ["backend", "ollama", "webview2"] if comfyui_deferred else sorted(COMPONENTS)
+    if required_components != expected_components:
+        if comfyui_deferred:
+            raise ManifestError(
+                "payload.compatibility.required_components must bind backend, ollama, and webview2 when ComfyUI is deferred"
+            )
         raise ManifestError("payload.compatibility.required_components must bind every runtime component")
+
     required_capabilities = _expect_sorted_unique_strings(
         compatibility["required_capabilities"],
         "payload.compatibility.required_capabilities",
@@ -433,6 +454,7 @@ def validate_manifest(payload: Any, *, allow_development: bool = False) -> dict[
     capability_data = _expect_object(compatibility["capabilities"], "payload.compatibility.capabilities")
     if set(capability_data) != set(CAPABILITIES):
         raise ManifestError("payload.compatibility.capabilities must name chat, image, and video exactly")
+    capability_records: dict[str, tuple[str, list[str]]] = {}
     for capability in CAPABILITIES:
         record = _expect_object(capability_data[capability], f"payload.compatibility.capabilities.{capability}")
         _expect_exact_keys(record, f"payload.compatibility.capabilities.{capability}", required={"status", "requires"})
@@ -448,10 +470,18 @@ def validate_manifest(payload: Any, *, allow_development: bool = False) -> dict[
             raise ManifestError(f"supported capability {capability} must declare required components")
         if capability in required_capabilities and status != "supported":
             raise ManifestError(f"required capability {capability} is not supported by this release")
+        capability_records[capability] = (status, requires)
 
-    components = _expect_object(manifest["components"], "payload.components")
-    if set(components) != set(COMPONENTS):
-        raise ManifestError("payload.components must name backend, ollama, comfyui, and webview2 exactly")
+    if comfyui_deferred:
+        chat_status, chat_requires = capability_records["chat"]
+        if chat_status != "supported":
+            raise ManifestError("chat-beta manifests that defer ComfyUI must support Chat")
+        if chat_requires != ["backend", "ollama"]:
+            raise ManifestError("chat-beta Chat must require exactly backend and ollama")
+        for name in ("image", "video"):
+            if capability_records[name][0] != "unavailable":
+                raise ManifestError(f"chat-beta manifests that defer ComfyUI must mark {name} unavailable")
+
     component_artifact_ids: dict[str, list[str]] = {}
     for component in COMPONENTS:
         record = _expect_object(components[component], f"payload.components.{component}")
@@ -470,7 +500,7 @@ def validate_manifest(payload: Any, *, allow_development: bool = False) -> dict[
             None,
             pattern=ARTIFACT_ID_RE,
         )
-        if component not in DYNAMIC_COMPONENTS and not artifact_ids:
+        if component not in DYNAMIC_COMPONENTS and not artifact_ids and not (component == "comfyui" and comfyui_deferred):
             raise ManifestError(f"payload.components.{component}.artifact_ids cannot be empty")
         if component in DYNAMIC_COMPONENTS and artifact_ids:
             raise ManifestError(
