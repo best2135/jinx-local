@@ -251,12 +251,6 @@ button:not([data-slot="radio-group-item"]):not([data-slot="checkbox"]):not([data
   font-variation-settings: "opsz" 32;
 }
 
-.landing-grid {
-  background-color: var(--background);
-  background-image: url("/landing/grid.svg");
-  background-size: clamp(3.5rem, 8vw, 7rem) clamp(3.5rem, 8vw, 7rem);
-}
-
 .landing-reveal {
   animation: landing-reveal-in 700ms var(--ease-out) both;
 }

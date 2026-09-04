@@ -45,7 +45,7 @@
     </header>
 
     <main id="main-content">
-      <section class="hero landing-grid" id="top" aria-labelledby="hero-title">
+      <section class="hero" id="top" aria-labelledby="hero-title">
         <div class="hero-inner page-width">
           <div class="hero-copy">
             <p class="eyebrow">Self-hosted edition available today</p>
@@ -59,17 +59,6 @@
             </div>
           </div>
 
-          <figure class="hero-figure">
-            <img
-              src="/landing/jinx-workstation.png"
-              width="1536"
-              height="1024"
-              alt="A compact computer, monitor, keyboard, and lamp arranged on a dark desk"
-              fetchpriority="high"
-              decoding="async"
-            />
-            <figcaption>Local models, creative work, and an archive that stays with you.</figcaption>
-          </figure>
         </div>
       </section>
 
@@ -102,16 +91,6 @@
 
       <section class="section section-studio" aria-labelledby="studio-title">
         <div class="page-width studio-layout">
-          <figure class="studio-figure">
-            <img
-              src="/landing/jinx-studio-materials.png"
-              width="1122"
-              height="1402"
-              alt="Monochrome art studies, material swatches, and a graphics card on a cool grey desk"
-              loading="lazy"
-              decoding="async"
-            />
-          </figure>
           <div class="studio-copy">
             <h2 id="studio-title">Prompt, render, keep going.</h2>
             <p>Move from a local conversation into Studio when an idea needs an image, then find the result in Archive.</p>
@@ -128,11 +107,11 @@
         <div class="page-width privacy-layout">
           <div class="section-intro">
             <h2 id="privacy-title">Your prompts are not the product.</h2>
-            <p>Inference and user-content processing stay on your host. Network access is an explicit choice for optional tools.</p>
+            <p>In the self-hosted edition, Next.js and FastAPI coordinate with Ollama and ComfyUI on your machine. Chat and generation stay local; optional search, public-page reading, and MCP tools are separate external network operations and disabled by default.</p>
           </div>
           <div class="fact-grid">
             <article class="fact"><span>Inference</span><h3>Runs on your hardware</h3><p>Chat and creation use local services. There is no cloud inference fallback.</p></article>
-            <article class="fact"><span>Models</span><h3>Installed by choice</h3><p>See source, licensing, storage cost, and hardware fit before you install.</p></article>
+            <article class="fact"><span>Models</span><h3>Installed by choice</h3><p>For registry-backed image and video models, Jinx surfaces the declared source and license before a download. Other model choices follow their upstream terms.</p></article>
             <article class="fact"><span>Archive</span><h3>Kept with your data</h3><p>Prompts, generations, and history live in the files and database you control.</p></article>
           </div>
         </div>
@@ -143,7 +122,7 @@
           <h2 id="setup-title">A clear path from setup to making.</h2>
           <ol class="setup-list">
             <li><span class="setup-number">01</span><div><h3>Install the local stack</h3><p>Run Jinx beside Ollama and ComfyUI with the supported Docker Compose setup.</p></div></li>
-            <li><span class="setup-number">02</span><div><h3>Choose your models</h3><p>Review each source, license, storage cost, and hardware fit before downloading.</p></div></li>
+            <li><span class="setup-number">02</span><div><h3>Choose your models</h3><p>For registry-backed image and video models, review the declared source, license, storage cost, and hardware fit before downloading.</p></div></li>
             <li><span class="setup-number">03</span><div><h3>Make something and return</h3><p>Long jobs continue on your machine while Archive keeps the result ready.</p></div></li>
           </ol>
         </div>
@@ -157,7 +136,7 @@
             <p>Docker Compose is the supported path today. The signed Windows desktop edition is in development and has no installer to download yet.</p>
           </div>
           <div class="requirements-notes">
-            <div><span>Today</span><strong>Docker Compose</strong><p>Linux, macOS, and Windows hosts can run the current self-hosted stack with the documented prerequisites.</p></div>
+            <div><span>Today</span><strong>Docker Compose</strong><p>Linux hosts with Docker Engine, Compose, an NVIDIA GPU, and the NVIDIA Container Toolkit can run the current self-hosted generation stack.</p></div>
             <div><span>In development</span><strong>Windows desktop</strong><p>The planned Tauri edition will guide setup, manage its runtime, and install models through a dedicated interface.</p></div>
           </div>
           <a class="button button-light" href="https://github.com/best2135/jinx-local#install-the-self-hosted-edition" target="_blank" rel="noreferrer">Read the install guide <span aria-hidden="true">↗</span></a>
