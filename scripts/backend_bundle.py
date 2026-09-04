@@ -430,6 +430,19 @@ def _parse_wheel_filename(filename: str, spec_name: str, spec_version: str) -> t
     )
 
 
+def _supports_cpython_312(python_tags: tuple[str, ...], abi_tags: tuple[str, ...]) -> bool:
+    for python_tag in python_tags:
+        for abi_tag in abi_tags:
+            if abi_tag == "none" and python_tag in {"py3", "py2.py3", "py312", "cp312"}:
+                return True
+            if abi_tag == "cp312" and python_tag == "cp312":
+                return True
+            match = re.fullmatch(r"cp3(?P<minor>\d+)", python_tag)
+            if abi_tag == "abi3" and match is not None and 2 <= int(match.group("minor")) <= 12:
+                return True
+    return False
+
+
 def _validate_wheel(data: Any, index: int, *, allow_development: bool) -> WheelSpec:
     path = f"lock.wheels[{index}]"
     value = _expect_object(data, path)
@@ -463,10 +476,8 @@ def _validate_wheel(data: Any, index: int, *, allow_development: bool) -> WheelS
         raise BackendBundleError(f"{path}.platform_tags contains a non-Windows-x64 platform")
     if "any" in platform_tags and any(tag != "none" for tag in abi_tags):
         raise BackendBundleError(f"{path}.abi_tags must be none for a universal wheel")
-    if any(tag not in {"none", "abi3", "cp312"} for tag in abi_tags):
-        raise BackendBundleError(f"{path}.abi_tags is incompatible with the managed CPython 3.12 runtime")
-    if not any(tag in {"py3", "py2.py3", "py312", "cp312"} for tag in python_tags):
-        raise BackendBundleError(f"{path}.python_tags is incompatible with the managed CPython 3.12 runtime")
+    if not _supports_cpython_312(python_tags, abi_tags):
+        raise BackendBundleError(f"{path} is incompatible with the managed CPython 3.12 runtime")
     url = _validate_url(value["url"], f"{path}.url", allow_development=allow_development)
     source_url = _validate_url(value["source_url"], f"{path}.source_url", allow_development=allow_development)
     source_revision = _expect_string(value["source_revision"], f"{path}.source_revision", pattern=SOURCE_REVISION_RE)
@@ -1338,17 +1349,7 @@ def _inspect_resolver_wheel(path: Path, audit: Mapping[str, Any]) -> dict[str, A
             raise BackendBundleError(f"wheel {path.name} is not a Windows-compatible wheel")
         if "any" in platform_tags and any(tag != "none" for tag in abi_tags):
             raise BackendBundleError(f"wheel {path.name} universal wheels must use the none ABI")
-        compatible_tag = False
-        for python_tag in python_tags:
-            for abi_tag in abi_tags:
-                if abi_tag == "none" and python_tag in {"py3", "py2.py3", "py312", "cp312"}:
-                    compatible_tag = True
-                if abi_tag == "cp312" and python_tag == "cp312":
-                    compatible_tag = True
-                abi3_match = re.fullmatch(r"cp3(?P<minor>\d+)", python_tag)
-                if abi_tag == "abi3" and abi3_match is not None and int(abi3_match.group("minor")) <= 12:
-                    compatible_tag = True
-        if not compatible_tag:
+        if not _supports_cpython_312(python_tags, abi_tags):
             raise BackendBundleError(f"wheel {path.name} is incompatible with the managed CPython 3.12 runtime")
         _validate_wheel_record(
             archive,

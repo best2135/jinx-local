@@ -548,6 +548,9 @@ class BackendBundleTests(unittest.TestCase):
         self._write_wheel(self.wheel, platform="win_amd64", python="cp39", abi="abi3")
         report = self._generate_resolver_report(self.root / "abi3-report.json")
         self.assertEqual(report["wheels"][0]["abi_tags"], ["abi3"])
+        lock = self._make_lock(wheel=self.wheel)
+        lock["wheels"][0].update(python_tags=["cp39"], abi_tags=["abi3"], platform_tags=["win_amd64"])
+        self._validated_lock(lock)
 
     def test_marker_parser_honors_parentheses_aliases_and_boolean_precedence(self) -> None:
         self.assertTrue(
