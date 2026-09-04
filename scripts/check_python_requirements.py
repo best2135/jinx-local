@@ -60,7 +60,17 @@ KNOWN_DEV_PACKAGES = frozenset(
     }
 )
 DESKTOP_CORE_PACKAGES = frozenset(
-    {"fastapi", "uvicorn", "python-multipart", "requests", "httpx", "python-dotenv", "pydantic", "pillow"}
+    {
+        "fastapi",
+        "uvicorn",
+        "python-multipart",
+        "requests",
+        "httpx",
+        "python-dotenv",
+        "pydantic",
+        "pillow",
+        "cryptography",
+    }
 )
 OPTIONAL_PACKAGES = frozenset({"ddgs", "mcp", "crewai", "langchain-core", "langgraph", "pywinpty"})
 

@@ -24,7 +24,17 @@ class PythonRequirementsTests(unittest.TestCase):
         )
         self.assertEqual(
             [item["name"] for item in inputs[0]["packages"]],
-            ["fastapi", "uvicorn", "python-multipart", "requests", "httpx", "python-dotenv", "pydantic", "pillow"],
+            [
+                "fastapi",
+                "uvicorn",
+                "python-multipart",
+                "requests",
+                "httpx",
+                "python-dotenv",
+                "pydantic",
+                "pillow",
+                "cryptography",
+            ],
         )
         self.assertTrue(inputs[1]["require_hashes"])
         self.assertEqual([item["name"] for item in inputs[1]["packages"]], ["ruff"])
@@ -38,6 +48,14 @@ class PythonRequirementsTests(unittest.TestCase):
         core = {item["name"] for item in inventory["inputs"][0]["packages"]}
         optional = {item["name"] for item in inventory["inputs"][2]["packages"]}
         self.assertFalse(core & optional)
+
+    def test_cryptography_is_an_exact_desktop_core_pin(self) -> None:
+        inventory = inspect_requirements(PRODUCTION, DEVELOPMENT)
+        cryptography = next(
+            item for item in inventory["inputs"][0]["packages"] if item["name"] == "cryptography"
+        )
+        self.assertEqual(cryptography["version"], "50.0.1")
+        self.assertEqual(cryptography["hashes"], [])
 
     def test_inventory_is_json_serializable_and_scope_is_explicit(self) -> None:
         inventory = inspect_requirements(PRODUCTION, DEVELOPMENT)
@@ -112,6 +130,7 @@ class PythonRequirementsTests(unittest.TestCase):
                         "python-dotenv==1.2.2",
                         "pydantic==2.12.5",
                         "pillow==12.3.0",
+                        "cryptography==50.0.1",
                         "ddgs==9.15.0",
                     ]
                 )

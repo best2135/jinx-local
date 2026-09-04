@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import binascii
 import csv
 import hashlib
 import io
@@ -53,6 +54,9 @@ CPYTHON_METADATA_SCHEMA_NAME = "jinx.cpython-archive-metadata"
 CPYTHON_METADATA_SCHEMA_VERSION = 1
 BUNDLE_SCHEMA = "jinx.backend-bundle"
 BUNDLE_SCHEMA_VERSION = 1
+SIDECAR_INDEX_SCHEMA = "jinx.backend-sidecar-index"
+SIDECAR_INDEX_SCHEMA_VERSION = 1
+SIDECAR_INDEX_ENVELOPE_VERSION = 1
 BUILDER_VERSION = "2"
 WINDOWS_PLATFORM = "win_amd64"
 PYTHON_VERSION_RE = re.compile(r"^(?P<major>3)\.(?P<minor>\d+)\.(?P<micro>\d+)$")
@@ -62,6 +66,7 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 WHEEL_RE = re.compile(r"\.whl$", re.IGNORECASE)
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SOURCE_REVISION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$")
+KEY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$")
 IGNORED_SOURCE_SUFFIXES = frozenset({".md", ".rst", ".adoc", ".map"})
 IGNORED_SOURCE_DIR_PARTS = frozenset({".venv", "__pycache__", "tests", "test", "coverage", "cache", "caches"})
 SOURCE_SUFFIXES = frozenset({".py", ".json", ".txt"})
@@ -550,6 +555,203 @@ def validate_lock(lock: Any, *, allow_development: bool = False) -> BundleLock:
     )
 
 
+def validate_lock_requirements(lock: BundleLock, requirements: str | os.PathLike[str]) -> None:
+    """Verify that a lock is bound to the current production requirements.
+
+    Lock generation is intentionally separate from this gate: a lock may be
+    structurally valid while still describing an older requirements input or
+    omitting a newly-added root wheel.  Release assembly must fail closed in
+    either case instead of silently publishing an incomplete Windows runtime.
+    """
+
+    requirements_path = Path(requirements)
+    try:
+        parsed = parse_requirements(requirements_path, scope="production")
+    except RequirementsError as exc:
+        raise BackendBundleError(f"production requirements are invalid: {exc}") from exc
+    _requirements_size, requirements_digest = sha256_file(requirements_path)
+    locked_versions = {_normalise_distribution(wheel.name): wheel.version for wheel in lock.wheels}
+    missing = [
+        f"{item.name}=={item.version}"
+        for item in parsed.requirements
+        if locked_versions.get(item.normalized_name) != item.version
+    ]
+    problems: list[str] = []
+    if requirements_digest != lock.api_requirements_sha256:
+        problems.append(
+            "requirements digest differs "
+            f"(lock {lock.api_requirements_sha256}, checkout {requirements_digest})"
+        )
+    if missing:
+        problems.append(f"missing or mismatched locked wheel(s): {', '.join(sorted(missing))}")
+    if problems:
+        raise BackendBundleError("backend lock is stale for production requirements: " + "; ".join(problems))
+
+
+def _validate_sidecar_index_payload(value: Any, *, allow_development: bool = False) -> dict[str, Any]:
+    """Validate the signed metadata that binds published backend sidecars."""
+
+    payload = _expect_object(value, "sidecar_index")
+    _expect_exact_keys(
+        payload,
+        "sidecar_index",
+        required={"schema", "schema_version", "bundle", "lock_sha256", "source_revision", "sidecars"},
+    )
+    if payload["schema"] != SIDECAR_INDEX_SCHEMA or payload["schema_version"] != SIDECAR_INDEX_SCHEMA_VERSION:
+        raise BackendBundleError("sidecar index schema is unsupported")
+    bundle = _expect_object(payload["bundle"], "sidecar_index.bundle")
+    _expect_exact_keys(bundle, "sidecar_index.bundle", required={"filename", "size_bytes", "sha256"})
+    _safe_filename(bundle["filename"], "sidecar_index.bundle.filename")
+    if isinstance(bundle["size_bytes"], bool) or not isinstance(bundle["size_bytes"], int) or bundle["size_bytes"] <= 0:
+        raise BackendBundleError("sidecar_index.bundle.size_bytes must be positive")
+    _expect_sha256(bundle["sha256"], "sidecar_index.bundle.sha256")
+    _expect_sha256(payload["lock_sha256"], "sidecar_index.lock_sha256")
+    _expect_string(payload["source_revision"], "sidecar_index.source_revision", pattern=SOURCE_REVISION_RE)
+    sidecars = _expect_list(payload["sidecars"], "sidecar_index.sidecars")
+    if not sidecars:
+        raise BackendBundleError("sidecar_index.sidecars must not be empty")
+    sidecar_ids: list[str] = []
+    sidecar_names: list[str] = []
+    for index, item in enumerate(sidecars):
+        path = f"sidecar_index.sidecars[{index}]"
+        record = _expect_object(item, path)
+        _expect_exact_keys(record, path, required={"id", "source_name", "filename", "url", "size_bytes", "sha256"})
+        sidecar_ids.append(_expect_string(record["id"], f"{path}.id", pattern=re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")))
+        sidecar_names.append(_safe_filename(record["filename"], f"{path}.filename"))
+        _safe_relative(record["source_name"], f"{path}.source_name")
+        _validate_url(record["url"], f"{path}.url", allow_development=allow_development)
+        if isinstance(record["size_bytes"], bool) or not isinstance(record["size_bytes"], int) or record["size_bytes"] <= 0:
+            raise BackendBundleError(f"{path}.size_bytes must be positive")
+        _expect_sha256(record["sha256"], f"{path}.sha256")
+    if sidecar_ids != sorted(set(sidecar_ids)):
+        raise BackendBundleError("sidecar_index.sidecars must be sorted by unique id")
+    if len(sidecar_names) != len(set(sidecar_names)) or bundle["filename"] in sidecar_names:
+        raise BackendBundleError("sidecar_index filenames must be unique and distinct from the bundle")
+    return payload
+
+
+def _sidecar_signature(value: Any, path: str) -> bytes:
+    signature = _expect_string(value, path)
+    if "=" in signature or len(signature) != 86:
+        raise BackendBundleError(f"{path} must be an unpadded 64-byte base64url value")
+    try:
+        decoded = base64.b64decode(signature + "==", altchars=b"-_", validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise BackendBundleError(f"{path} is not valid base64url") from exc
+    if len(decoded) != 64:
+        raise BackendBundleError(f"{path} must decode to 64 bytes")
+    return decoded
+
+
+def _runtime_manifest_signing() -> tuple[Any, Any]:
+    try:
+        from scripts.runtime_manifest import sign_payload, verify_signature
+    except ModuleNotFoundError:  # Running this file directly keeps only scripts/ on sys.path.
+        from runtime_manifest import sign_payload, verify_signature
+    return sign_payload, verify_signature
+
+
+def make_sidecar_index_envelope(
+    payload: Mapping[str, Any],
+    *,
+    private_key: str | os.PathLike[str],
+    key_id: str,
+) -> dict[str, Any]:
+    """Sign a validated sidecar index with the protected runtime key."""
+
+    validated = _validate_sidecar_index_payload(payload)
+    if KEY_ID_RE.fullmatch(key_id) is None:
+        raise BackendBundleError("sidecar index key ID is malformed")
+    sign_payload, _verify_signature = _runtime_manifest_signing()
+    try:
+        signature = sign_payload(validated, private_key)
+    except Exception as exc:  # Runtime backends provide their own actionable signing error.
+        raise BackendBundleError(f"could not sign backend sidecar index: {exc}") from exc
+    return {
+        "envelope_version": SIDECAR_INDEX_ENVELOPE_VERSION,
+        "algorithm": "Ed25519",
+        "key_id": key_id,
+        "payload_sha256": hashlib.sha256(canonical_json(validated)).hexdigest(),
+        "payload": validated,
+        "signature": base64.urlsafe_b64encode(signature).decode("ascii").rstrip("="),
+    }
+
+
+def verify_sidecar_index_envelope(
+    envelope: Any,
+    *,
+    public_key: str | os.PathLike[str],
+    key_id: str,
+    assets: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
+    """Verify a sidecar index signature and optionally every published file."""
+
+    value = _expect_object(envelope, "sidecar_index_envelope")
+    _expect_exact_keys(
+        value,
+        "sidecar_index_envelope",
+        required={"envelope_version", "algorithm", "key_id", "payload_sha256", "payload", "signature"},
+    )
+    if value["envelope_version"] != SIDECAR_INDEX_ENVELOPE_VERSION or value["algorithm"] != "Ed25519":
+        raise BackendBundleError("sidecar index envelope is unsupported")
+    envelope_key_id = _expect_string(value["key_id"], "sidecar_index_envelope.key_id")
+    if KEY_ID_RE.fullmatch(envelope_key_id) is None or envelope_key_id != key_id:
+        raise BackendBundleError("sidecar index envelope key ID is not trusted")
+    payload = _validate_sidecar_index_payload(value["payload"])
+    canonical = canonical_json(payload)
+    if hashlib.sha256(canonical).hexdigest() != value["payload_sha256"]:
+        raise BackendBundleError("sidecar index payload_sha256 does not match canonical payload")
+    signature = _sidecar_signature(value["signature"], "sidecar_index_envelope.signature")
+    _sign_payload, verify_signature = _runtime_manifest_signing()
+    try:
+        verified = verify_signature(payload, signature, public_key)
+    except Exception as exc:  # Runtime backends provide their own actionable verification error.
+        raise BackendBundleError(f"could not verify backend sidecar index: {exc}") from exc
+    if not verified:
+        raise BackendBundleError("backend sidecar index signature verification failed")
+    if assets is not None:
+        assets_path = Path(assets)
+        if not assets_path.is_dir() or assets_path.is_symlink():
+            raise BackendBundleError(f"sidecar asset directory must be a real directory: {assets_path}")
+        for item in payload["sidecars"]:
+            path = assets_path / item["filename"]
+            size, digest = sha256_file(path)
+            if size != item["size_bytes"] or digest != item["sha256"]:
+                raise BackendBundleError(f"published sidecar does not match signed digest: {item['filename']}")
+    return payload
+
+
+def sign_sidecar_index(
+    payload_path: str | os.PathLike[str],
+    *,
+    private_key: str | os.PathLike[str],
+    key_id: str,
+    output: str | os.PathLike[str],
+) -> dict[str, Any]:
+    envelope = make_sidecar_index_envelope(
+        load_json(payload_path),
+        private_key=private_key,
+        key_id=key_id,
+    )
+    _write_json(Path(output), envelope)
+    return envelope
+
+
+def verify_sidecar_index(
+    envelope_path: str | os.PathLike[str],
+    *,
+    public_key: str | os.PathLike[str],
+    key_id: str,
+    assets: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
+    return verify_sidecar_index_envelope(
+        load_json(envelope_path),
+        public_key=public_key,
+        key_id=key_id,
+        assets=assets,
+    )
+
+
 def _ensure_regular_file(path: Path, description: str) -> None:
     try:
         metadata = path.stat()
@@ -807,6 +1009,10 @@ def _marker_selected(value: str, *, owner: str, root_extras: Mapping[str, tuple[
             "platform_machine": "AMD64",
             "python_implementation": "CPython",
             "platform_python_implementation": "CPython",
+            # PEP 508 exposes the implementation name separately from the
+            # human-readable implementation aliases above.  cffi uses this
+            # marker for its pycparser dependency on CPython wheels.
+            "implementation_name": "cpython",
             "python_version": "3.12",
             "python_full_version": "3.12.8",
         }.get(key)
@@ -2435,7 +2641,22 @@ def _parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
     validate = subparsers.add_parser("validate", help="validate a backend bundle lock")
     validate.add_argument("lock", type=Path)
+    validate.add_argument(
+        "--requirements",
+        type=Path,
+        help="also require the lock to bind this production requirements input",
+    )
     validate.add_argument("--development", action="store_true", help="allow .invalid fixture URLs")
+    sign_sidecars = subparsers.add_parser("sign-sidecar-index", help="sign the canonical backend sidecar index")
+    sign_sidecars.add_argument("payload", type=Path)
+    sign_sidecars.add_argument("--private-key", required=True, type=Path)
+    sign_sidecars.add_argument("--key-id", required=True)
+    sign_sidecars.add_argument("--output", required=True, type=Path)
+    verify_sidecars = subparsers.add_parser("verify-sidecar-index", help="verify a signed backend sidecar index")
+    verify_sidecars.add_argument("envelope", type=Path)
+    verify_sidecars.add_argument("--public-key", required=True, type=Path)
+    verify_sidecars.add_argument("--key-id", required=True)
+    verify_sidecars.add_argument("--assets", type=Path, help="also verify sidecar bytes under this directory")
     generate = subparsers.add_parser("generate-lock", aliases=("generate", "lock"), help="generate a production lock from audited local inputs")
     generate.add_argument("--cpython-archive", required=True, type=Path)
     generate.add_argument("--cpython-metadata", required=True, type=Path)
@@ -2481,8 +2702,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "validate":
-            validate_lock(load_json(args.lock), allow_development=args.development)
+            lock = validate_lock(load_json(args.lock), allow_development=args.development)
+            if args.requirements is not None:
+                validate_lock_requirements(lock, args.requirements)
             print(f"valid backend bundle lock: {args.lock}")
+            return 0
+        if args.command == "sign-sidecar-index":
+            sign_sidecar_index(
+                args.payload,
+                private_key=args.private_key,
+                key_id=args.key_id,
+                output=args.output,
+            )
+            print(f"signed backend sidecar index: {args.output}")
+            return 0
+        if args.command == "verify-sidecar-index":
+            verify_sidecar_index(
+                args.envelope,
+                public_key=args.public_key,
+                key_id=args.key_id,
+                assets=args.assets,
+            )
+            print(f"verified backend sidecar index: {args.envelope}")
             return 0
         if args.command == "verify":
             bundle = verify_bundle(args.bundle)

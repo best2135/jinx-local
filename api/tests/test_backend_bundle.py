@@ -21,6 +21,7 @@ from scripts.backend_bundle import (
     generate_lock,
     generate_resolver_report,
     validate_lock,
+    validate_lock_requirements,
     verify_bundle,
 )
 
@@ -432,6 +433,23 @@ class BackendBundleTests(unittest.TestCase):
             validate_lock(self.lock)
         validate_lock(self.lock, allow_development=True)
 
+    def test_lock_requirements_gate_binds_digest_and_every_production_root(self) -> None:
+        lock = self._validated_lock()
+        validate_lock_requirements(lock, self.production_requirements)
+        original = self.production_requirements.read_text(encoding="utf-8")
+        self.production_requirements.write_text(
+            "demo-backend==1.0.0\ncryptography==50.0.1\n",
+            encoding="utf-8",
+        )
+        try:
+            with self.assertRaisesRegex(
+                BackendBundleError,
+                r"requirements digest differs.*cryptography==50\.0\.1",
+            ):
+                validate_lock_requirements(lock, self.production_requirements)
+        finally:
+            self.production_requirements.write_text(original, encoding="utf-8")
+
     def test_stable_python_package_versions_may_use_two_release_segments(self) -> None:
         lock = json.loads(json.dumps(self.lock))
         lock["wheels"][0]["filename"] = "demo_backend-3.19-py3-none-any.whl"
@@ -499,9 +517,21 @@ class BackendBundleTests(unittest.TestCase):
         self._write_wheel(self.wheel, requires=("missing>=1",))
         with self.assertRaisesRegex(BackendBundleError, "unresolved dependency"):
             self._generate_resolver_report(self.root / "missing-dependency.json")
-        self._write_wheel(self.wheel, requires=("missing>=1; implementation_name == 'CPython'",))
-        with self.assertRaisesRegex(BackendBundleError, "unsupported dependency marker"):
-            self._generate_resolver_report(self.root / "bad-marker.json")
+        self._write_wheel(self.wheel, requires=("missing>=1; implementation_name != 'PyPy'",))
+        with self.assertRaisesRegex(BackendBundleError, "unresolved dependency"):
+            self._generate_resolver_report(self.root / "missing-implementation-name-dependency.json")
+
+    def test_generate_resolver_report_rejects_missing_production_wheel(self) -> None:
+        original = self.production_requirements.read_text(encoding="utf-8")
+        self.production_requirements.write_text(
+            "demo-backend==1.0.0\ncryptography==1.0.0\n",
+            encoding="utf-8",
+        )
+        try:
+            with self.assertRaisesRegex(BackendBundleError, "production requirement cryptography 1.0.0 is unresolved"):
+                self._generate_resolver_report(self.root / "missing-required-wheel.json")
+        finally:
+            self.production_requirements.write_text(original, encoding="utf-8")
 
     def test_resolver_supports_stable_pep440_constraints_and_abi3_wheels(self) -> None:
         self.assertTrue(_dependency_specifier_matches("1.0", ">=1.0.0", "demo"))
@@ -520,6 +550,20 @@ class BackendBundleTests(unittest.TestCase):
         self.assertEqual(report["wheels"][0]["abi_tags"], ["abi3"])
 
     def test_marker_parser_honors_parentheses_aliases_and_boolean_precedence(self) -> None:
+        self.assertTrue(
+            _marker_selected(
+                "demo; implementation_name == 'cpython'",
+                owner="demo",
+                root_extras={},
+            )
+        )
+        self.assertFalse(
+            _marker_selected(
+                "demo; implementation_name == 'pypy'",
+                owner="demo",
+                root_extras={},
+            )
+        )
         self.assertFalse(
             _marker_selected(
                 "brotli; (platform_python_implementation == 'CPython') and extra == 'brotli'",
