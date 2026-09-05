@@ -28,9 +28,10 @@ class BackendBundleWorkflowTests(unittest.TestCase):
             "scripts/model_catalog.py",
             "scripts/runtime_manifest.py",
             "LICENSE",
-            "api/requirements.txt",
+            "api/requirements*.txt",
             "api/tests/test_backend_bundle.py",
             "api/tests/test_backend_bundle_workflow.py",
+            "api/tests/test_python_requirements.py",
         ):
             self.assertIn(f'      - "{path}"', self.source)
         self.assertNotRegex(self.source, r"(?m)^  (pull_request|schedule):")
@@ -42,7 +43,7 @@ class BackendBundleWorkflowTests(unittest.TestCase):
 
     def test_downloads_and_validates_the_complete_locked_graph(self) -> None:
         lock = json.loads(LOCK.read_text(encoding="utf-8"))
-        self.assertEqual(len(lock["wheels"]), 22)
+        self.assertEqual(len(lock["wheels"]), 25)
         for marker in (
             "private-beta/lock.json",
             "private-beta/resolver.json",
@@ -52,7 +53,7 @@ class BackendBundleWorkflowTests(unittest.TestCase):
             "ExpectedSha256",
             "Invoke-WebRequest",
             "JINX_BACKEND_BUNDLE_WHEELHOUSE",
-            "exactly the 22 locked wheels",
+            "exactly the locked wheels",
             "${filename}: $field",
         ):
             self.assertIn(marker, self.source)
@@ -101,6 +102,15 @@ class BackendBundleWorkflowTests(unittest.TestCase):
             self.assertIn(marker, source)
         self.assertNotIn("ollama.exe", self.source)
         self.assertNotIn("comfyui.exe", self.source)
+
+    def test_embedded_python_verifies_catalog_before_publishing(self) -> None:
+        smoke = self.source.split("Extract bundle and smoke-test embedded API handshake", 1)[1]
+        smoke = smoke.split("Publish smoke-tested backend bundle", 1)[0]
+        self.assertIn('& $backendPython -c "from cryptography.hazmat.primitives.asymmetric import ed25519"', smoke)
+        self.assertIn('& $backendPython -m scripts.model_catalog verify', smoke)
+        self.assertIn('--key-id "dev-catalog-2026" --client-version "0.1.0" --development', smoke)
+        self.assertIn('if ($LASTEXITCODE -ne 0) { throw "embedded catalog signature verification failed" }', smoke)
+        self.assertLess(smoke.index("scripts.model_catalog verify"), smoke.index("Start-Process"))
 
 
 if __name__ == "__main__":

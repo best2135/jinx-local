@@ -16,9 +16,10 @@ on:
       - "scripts/model_catalog.py"
       - "scripts/runtime_manifest.py"
       - "LICENSE"
-      - "api/requirements.txt"
+      - "api/requirements*.txt"
       - "api/tests/test_backend_bundle.py"
       - "api/tests/test_backend_bundle_workflow.py"
+      - "api/tests/test_python_requirements.py"
 
 permissions:
   contents: read
@@ -94,11 +95,9 @@ jobs:
           $lock = Get-Content -Raw -LiteralPath "backend-bundle/private-beta/lock.json" | ConvertFrom-Json
           $resolver = Get-Content -Raw -LiteralPath "backend-bundle/private-beta/resolver.json" | ConvertFrom-Json
           $cpython = Get-Content -Raw -LiteralPath "backend-bundle/private-beta/cpython.json" | ConvertFrom-Json
-          if (@($lock.wheels).Count -ne 22) {
-            throw "private-beta backend lock must contain exactly 22 production wheels"
-          }
-          if (@($resolver.wheels).Count -ne 22) {
-            throw "private-beta resolver report must contain exactly 22 production wheels"
+          $lockedWheelCount = @($lock.wheels).Count
+          if ($lockedWheelCount -le 0 -or @($resolver.wheels).Count -ne $lockedWheelCount) {
+            throw "private-beta resolver report must match the locked production wheel count"
           }
           foreach ($field in @("filename", "url", "sha256", "version", "python_tag")) {
             if ([string]$lock.python.$field -cne [string]$cpython.$field) {
@@ -183,8 +182,9 @@ jobs:
             $destination = Join-Path $wheelhouse $filename
             Download-ExactArtifact $wheel.url $filename ([int64]$resolved.size_bytes) $wheel.sha256 $destination
           }
-          if ((Get-ChildItem -LiteralPath $wheelhouse -File).Count -ne 22) {
-            throw "wheelhouse must contain exactly the 22 locked wheels"
+          $lockedWheelCount = @($lock.wheels).Count
+          if ((Get-ChildItem -LiteralPath $wheelhouse -File).Count -ne $lockedWheelCount) {
+            throw "wheelhouse must contain exactly the locked wheels"
           }
 
           [ordered]@{
@@ -266,6 +266,15 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $backendRoot "api\main.py") -PathType Leaf)) {
             throw "verified bundle is missing backend/api/main.py"
           }
+          # Exercise the bundled verifier, not the runner's Python/OpenSSL.
+          # The development catalog is only a test input, never a shipped trust root.
+          & $backendPython -c "from cryptography.hazmat.primitives.asymmetric import ed25519"
+          if ($LASTEXITCODE -ne 0) { throw "embedded Python is missing working Ed25519 support" }
+          & $backendPython -m scripts.model_catalog verify `
+            "$env:GITHUB_WORKSPACE\model-catalog\development\envelope.json" `
+            --public-key "$env:GITHUB_WORKSPACE\model-catalog\development\public-key.pub" `
+            --key-id "dev-catalog-2026" --client-version "0.1.0" --development
+          if ($LASTEXITCODE -ne 0) { throw "embedded catalog signature verification failed" }
           $port = Get-Random -Minimum 18000 -Maximum 18999
           $secret = [Guid]::NewGuid().ToString("N")
           $env:API_SHARED_SECRET = $secret
