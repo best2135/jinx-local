@@ -225,7 +225,7 @@ inline error + outline-button retry.
 mono-label model-name eyebrow; tapping it opens an info sheet explaining the
 model is shared across all devices (surfaced explicitly, not hidden). User
 bubbles right-aligned, `--radius-card` (12px, not full pill — pill radius stays
-reserved for buttons). Assistant bubbles left-aligned, `paper-2` background,
+reserved for buttons). Assistant bubbles left-aligned, `muted` background,
 Inter font (the one documented web one-off, ported as-is). Streaming: bubble
 grows token-by-token, no cursor blink, a static "…" placeholder removed on
 first token. Composer disabled mid-stream (matches the backend's single-turn
@@ -246,49 +246,60 @@ not parity, and isn't part of this spec.
 
 **System Health** — one card per GPU (utilization %, VRAM used/total, temp,
 static fill bars, no animation), a container status list (name + a monochrome
-status dot inside a `paper-2` badge, paired with explicit "HEALTHY"/"DOWN"
+status dot inside a `muted` badge, paired with explicit "HEALTHY"/"DOWN"
 text rather than color alone). No control actions anywhere. Pull-to-refresh
 plus a 5s auto-refresh while the screen is focused (fast enough to feel live,
 not so fast it hammers `nvidia-smi`).
 
 ## Step 3 — Component Tokens & States
 
-The mobile client uses the same semantic neutral tokens as the web app. Keep
-these values aligned with `design.md`/`globals.css`; oklch is converted to sRGB
-for RN's `StyleSheet` (RN has no native `oklch()`). Regenerate this table when
-the web token source changes rather than hand-editing component colors:
+The mobile client uses jinx-web's actual shadcn/ui semantic tokens — same
+names, same values — not an approximate hand-rolled palette. `src/theme.ts`'s
+`light`/`dark` objects are the sRGB conversion of `globals.css`'s oklch tokens
+(OKLab → linear sRGB → gamma-encoded, computed directly from the oklch values,
+not eyeballed). Regenerate the table below the same way if the web token
+source ever drifts, rather than hand-editing component colors:
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| `paper` | `#FFFFFF` | `#2E2E2E` | screen bg |
-| `paper-2` | `#F7F7F7` | `#383838` | card/bubble/badge bg |
-| `ink` | `#383838` | `#F5F5F5` | text, button fill |
-| `ink-2` | `#777777` | `#B8B8B8` | muted text, mono-labels |
-| `accent` | `#58677A` | `#B8C7DA` | focus/link tint only |
-| `accent-ink` | `#425064` | `#C4D3E5` | focus ring, links, status text |
-| `rule` | `#E1E1E1` | `#4E4E4E` | borders |
+| `background` | `#FFFFFF` | `#0A0A0A` | screen bg |
+| `foreground` | `#0A0A0A` | `#FAFAFA` | text, icons |
+| `card` | `#FFFFFF` | `#171717` | raised surface (rarely used directly — see `muted`) |
+| `cardForeground` | `#0A0A0A` | `#FAFAFA` | text on `card` |
+| `primary` | `#171717` | `#E5E5E5` | button fill, selected-state fill/border |
+| `primaryForeground` | `#FAFAFA` | `#171717` | text/icons on `primary` |
+| `secondary` / `muted` / `accent` | `#F5F5F5` | `#262626` | card/bubble/badge/track bg (mobile's actual second surface) |
+| `secondaryForeground` / `mutedForeground` / `accentForeground` | mixed — see `theme.ts` | mixed | muted text, mono-labels |
+| `destructive` | `#E7000B` | `#FF6467` | error text, delete actions, unhealthy status dot |
+| `destructiveForeground` | `#FAFAFA` | `#FAFAFA` | text on a destructive fill |
+| `border` / `input` | `#E5E5E5` | `#FFFFFF1A` / `#FFFFFF26` | borders (dark mode is literal alpha-over-background, not a solid gray) |
+| `ring` | `#A1A1A1` | `#737373` | focus rings |
+| `sidebar` / `sidebarForeground` / `sidebarBorder` | `#FAFAFA` / `#0A0A0A` / `#E5E5E5` | `#171717` / `#FAFAFA` / `#FFFFFF1A` | tab bar chrome — mobile's equivalent of web's `AppRail`, the one other place tokens diverge from plain `background`/`border` |
+| `sidebarPrimary` | `#171717` | `#1447E6` | the one deliberately saturated token in the whole system (dark mode only) |
 
 - **Spacing** (px): 3xs 4 · 2xs 8 · xs 12 · sm 16 · md 24 · lg 32 · xl 48 ·
   2xl 72 · 3xl 112.
 - **Radius**: card 12 · pill 999 (buttons only) · input 8.
-- **Typography**: Geist Sans (display+body, bundled via `expo-font`), Geist
-  Mono for eyebrows/mono-labels (11px, 0.08em tracking, uppercase, `ink-2`),
-  Inter for chat-reply bubbles only — do not extend Inter anywhere else,
-  matching the web app's explicit scoping of it.
-- **Button**: compact neutral primary control — `backgroundColor: ink`, `borderRadius: 999`, ~11×20px padding, `color: paper`, 15px/500. Accent color never fills a button; reserve it for focus, links, and status copy. `.btn--outline`: transparent bg, 1px `rule` border, `ink` text.\n
+- **Typography**: Geist Sans (display+body, loaded via `expo-font` +
+  `@expo-google-fonts/geist`), Geist Mono for eyebrows/mono-labels and chat
+  code spans (11px, 0.08em tracking, uppercase, `mutedForeground`), Inter
+  (`@expo-google-fonts/inter`) for chat-reply bubble text only — do not
+  extend Inter anywhere else, matching the web app's explicit scoping of it.
+- **Button**: compact neutral primary control — `backgroundColor: primary`, `borderRadius: 999`, ~11×20px padding, `color: primaryForeground`, 15px/600. `.btn--outline`: transparent bg, 1px `border`, `foreground` text.
 - **Motion**: 120–180ms, `Easing.bezier(0.16, 1, 0.3, 1)`, opacity/scale only,
   no spring/bounce anywhere, collapse to 0ms when
   `AccessibilityInfo.isReduceMotionEnabled()` is true.
 - **States**: Idle = default. Streaming = in-place token growth, no cursor
-  blink. Generating = solid-fill progress bar + step count, no shimmer. 
+  blink. Generating = solid-fill progress bar + step count, no shimmer.
   Reconnecting = 60% opacity + static "Reconnecting…" label, no spinner.
-  Error = `accent-ink` text + outline retry button — there's no dedicated error
-  hue in this palette, so errors are communicated via copy + `accent-ink`, not
-  a red/color-coded state.
+  Error = `destructive` text + outline retry button, matching web's actual
+  `text-destructive` treatment on delete/error UI (Archive, Settings) — this
+  supersedes an earlier "no dedicated error hue" decision from before mobile
+  had the real token available.
 - **Icons**: `react-native-svg`, `viewBox 0 0 24 24`, explicit `stroke` color
-  prop set to `ink` (RN SVG doesn't inherit CSS `currentColor`), `fill="none"`,
-  1.4–1.6 stroke weight, always monochrome, circular `paper-2` badge
-  background when used as a status/avatar marker.
+  prop set to `foreground` (RN SVG doesn't inherit CSS `currentColor`),
+  `fill="none"`, 1.4–1.6 stroke weight, always monochrome, circular `muted`
+  badge background when used as a status/avatar marker.
 
 ## Implementation status
 

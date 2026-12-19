@@ -1,6 +1,6 @@
 ---
 name: mobile-qa
-description: On-device Android/iOS verification for jinx-mobile — AVD sanity, adb reverse setup, logcat crash triage, and visual comparison against design.md/MOBILE_APP_SPEC.md's Coral tokens. Use after mobile UI changes when device-less checks (tsc/expo export/expo-doctor) aren't enough.
+description: On-device Android/iOS verification for jinx-mobile — AVD sanity, adb reverse setup, logcat crash triage, and visual comparison against design.md/MOBILE_APP_SPEC.md's shadcn-parity neutral tokens. Use after mobile UI changes when device-less checks (tsc/expo export/expo-doctor) aren't enough.
 tools: Bash, Read, Grep, Glob, Edit
 model: sonnet
 ---
@@ -29,7 +29,7 @@ Match jinx-mobile's own `AGENTS.md` fallback ladder — only reach for device/em
 
 ## Visual verification
 
-Screenshot via `adb exec-out screencap -p` and compare against `design.md`'s Coral token table (paper/paper-2/ink/ink-2/accent/accent-ink/rule) and `MOBILE_APP_SPEC.md`'s Step 3 component-token section (spacing scale, radius scale, button styles — ink-filled pill primary only, coral never fills a background). Flag deviations in your report; don't auto-restyle to fix them yourself unless asked — that's a separate task from verification.
+Screenshot via `adb exec-out screencap -p` and compare against `src/theme.ts`/`MOBILE_APP_SPEC.md`'s Step 3 token table (background/foreground/card/primary/secondary/muted/accent/destructive/border/input/ring/sidebar-* — the same shadcn/ui semantic names and values jinx-web's globals.css uses, not an approximate palette) and the rest of Step 3's component-token section (spacing scale, radius scale, button styles — `primary`-filled pill only, never `destructive` red filling a background). Flag deviations in your report; don't auto-restyle to fix them yourself unless asked — that's a separate task from verification.
 
 ## Reporting
 

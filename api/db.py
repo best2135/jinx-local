@@ -339,6 +339,69 @@ def _migration_character_avatars(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "characters", "avatar_updated_at", "TEXT")
 
 
+def _migration_scene_summary(conn: sqlite3.Connection) -> None:
+    # A short, continuously-updated "what's happening right now" paragraph per
+    # session (api/character_memory.py), distinct from characters' durable
+    # memory/lore notes which deliberately exclude transient scene state.
+    _add_column_if_missing(conn, "chat_sessions", "scene_summary", "TEXT")
+
+
+def _migration_visual_reference(conn: sqlite3.Connection) -> None:
+    # One JSON provenance record per session describing whichever image
+    # should seed the *next* scene render — either the character's own
+    # profile picture or a previously generated image (see
+    # api/visual_reference.py). Kept as a single JSON blob (same pattern as
+    # chat_messages.attachment) rather than several columns, since it's
+    # always read/written as one unit and never queried by field.
+    _add_column_if_missing(conn, "chat_sessions", "visual_reference_json", "TEXT")
+
+
+def _migration_chat_generation_controls(conn: sqlite3.Connection) -> None:
+    # Per-conversation inference controls. Existing chats preserve the prior
+    # general-chat behaviour: temperature 0.9 and no explicit output cap.
+    _add_column_if_missing(conn, "chat_sessions", "temperature", "REAL NOT NULL DEFAULT 0.9")
+    _add_column_if_missing(conn, "chat_sessions", "max_output_tokens", "INTEGER NOT NULL DEFAULT -1")
+
+
+def _migration_image_lora_library(conn: sqlite3.Connection) -> None:
+    """Catalog image LoRAs independently from base checkpoints.
+
+    Files remain in ComfyUI's models/loras directory; this table stores only
+    stable logical ids and user-editable metadata. Character defaults are
+    keyed by LoRA training family so switching from SDXL to Flux cannot
+    silently apply an incompatible adapter.
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS image_loras (
+          id TEXT PRIMARY KEY,
+          file_name TEXT NOT NULL UNIQUE,
+          label TEXT NOT NULL,
+          family TEXT NOT NULL DEFAULT 'unconfigured',
+          trigger_words_json TEXT NOT NULL DEFAULT '[]',
+          default_strength REAL NOT NULL DEFAULT 1.0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS character_lora_defaults (
+          character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+          family TEXT NOT NULL,
+          stack_json TEXT NOT NULL DEFAULT '[]',
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (character_id, family)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_image_loras_family_label "
+        "ON image_loras(family, label COLLATE NOCASE)"
+    )
+
+
 _MIGRATIONS = (
     (1, _migration_base),
     (2, _migration_chat_metadata),
@@ -351,6 +414,10 @@ _MIGRATIONS = (
     (9, _migration_chat_internet_access),
     (10, _migration_character_agents),
     (11, _migration_character_avatars),
+    (12, _migration_scene_summary),
+    (13, _migration_visual_reference),
+    (14, _migration_chat_generation_controls),
+    (15, _migration_image_lora_library),
 )
 
 
@@ -761,9 +828,103 @@ def list_workspace_index_files(workspace_id: str) -> list[dict]:
         return [dict(row) for row in rows]
 
 
+# --- image LoRA library ----------------------------------------------------
+
+def sync_image_lora_files(files: list[dict]) -> None:
+    """Register newly discovered ComfyUI LoRA files without overwriting metadata."""
+    now = _now()
+    with _connect() as conn:
+        for item in files:
+            conn.execute(
+                "INSERT OR IGNORE INTO image_loras "
+                "(id, file_name, label, family, trigger_words_json, default_strength, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, '[]', 1.0, ?, ?)",
+                (item["id"], item["file_name"], item["label"], item["family"], now, now),
+            )
+
+
+def list_image_loras() -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, file_name, label, family, trigger_words_json, default_strength, "
+            "created_at, updated_at FROM image_loras ORDER BY label COLLATE NOCASE, id"
+        ).fetchall()
+    result: list[dict] = []
+    for row in rows:
+        item = dict(row)
+        try:
+            triggers = json.loads(item.pop("trigger_words_json"))
+        except (TypeError, ValueError):
+            triggers = []
+        item["trigger_words"] = (
+            [value for value in triggers if isinstance(value, str)]
+            if isinstance(triggers, list)
+            else []
+        )
+        result.append(item)
+    return result
+
+
+def update_image_lora(lora_id: str, fields: dict[str, object]) -> dict | None:
+    allowed = {"label", "family", "trigger_words_json", "default_strength"}
+    unsupported = set(fields).difference(allowed)
+    if unsupported:
+        raise ValueError(f"Unsupported LoRA fields: {sorted(unsupported)}")
+    if not fields:
+        return next((item for item in list_image_loras() if item["id"] == lora_id), None)
+    assignments = ", ".join(f"{field} = ?" for field in fields)
+    with _connect() as conn:
+        cursor = conn.execute(
+            f"UPDATE image_loras SET {assignments}, updated_at = ? WHERE id = ?",
+            (*fields.values(), _now(), lora_id),
+        )
+        if cursor.rowcount == 0:
+            return None
+    return next((item for item in list_image_loras() if item["id"] == lora_id), None)
+
+
+def replace_character_lora_defaults(
+    character_id: str,
+    user_id: str,
+    defaults: dict[str, list[dict]],
+) -> bool:
+    now = _now()
+    with _connect() as conn:
+        if not _character_owned(conn, character_id, user_id):
+            return False
+        conn.execute("DELETE FROM character_lora_defaults WHERE character_id = ?", (character_id,))
+        for family, stack in defaults.items():
+            if not stack:
+                continue
+            conn.execute(
+                "INSERT INTO character_lora_defaults (character_id, family, stack_json, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (character_id, family, json.dumps(stack, separators=(",", ":")), now),
+            )
+        conn.execute("UPDATE characters SET updated_at = ? WHERE id = ?", (now, character_id))
+    return True
+
+
 # --- character agents ------------------------------------------------------
 
-def _character_dict(row: sqlite3.Row) -> dict:
+def _character_lora_defaults(conn: sqlite3.Connection, character_id: str) -> dict[str, list[dict]]:
+    rows = conn.execute(
+        "SELECT family, stack_json FROM character_lora_defaults "
+        "WHERE character_id = ? ORDER BY family",
+        (character_id,),
+    ).fetchall()
+    defaults: dict[str, list[dict]] = {}
+    for row in rows:
+        try:
+            stack = json.loads(row["stack_json"])
+        except (TypeError, ValueError):
+            stack = []
+        if isinstance(stack, list):
+            defaults[row["family"]] = [item for item in stack if isinstance(item, dict)]
+    return defaults
+
+
+def _character_dict(row: sqlite3.Row, conn: sqlite3.Connection | None = None) -> dict:
     character = dict(row)
     character["allow_web_search"] = bool(character["allow_web_search"])
     character["allow_web_fetch"] = bool(character["allow_web_fetch"])
@@ -775,6 +936,9 @@ def _character_dict(row: sqlite3.Row) -> dict:
         [value for value in allowed_urls if isinstance(value, str)]
         if isinstance(allowed_urls, list)
         else []
+    )
+    character["lora_defaults"] = (
+        _character_lora_defaults(conn, character["id"]) if conn is not None else {}
     )
     return character
 
@@ -792,6 +956,7 @@ def create_character(
     allow_web_fetch: bool,
     allowed_mcp_urls: list[str],
     import_source: str | None = None,
+    lora_defaults: dict[str, list[dict]] | None = None,
 ) -> dict:
     character_id = uuid.uuid4().hex
     now = _now()
@@ -819,8 +984,14 @@ def create_character(
                 now,
             ),
         )
+        for family, stack in (lora_defaults or {}).items():
+            conn.execute(
+                "INSERT INTO character_lora_defaults (character_id, family, stack_json, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (character_id, family, json.dumps(stack, separators=(",", ":")), now),
+            )
         row = conn.execute("SELECT * FROM characters WHERE id = ?", (character_id,)).fetchone()
-    return _character_dict(row)
+        return _character_dict(row, conn)
 
 
 def list_characters(user_id: str, include_archived: bool = False) -> list[dict]:
@@ -831,7 +1002,7 @@ def list_characters(user_id: str, include_archived: bool = False) -> list[dict]:
             + "ORDER BY archived_at IS NOT NULL, updated_at DESC, name COLLATE NOCASE",
             (user_id,),
         ).fetchall()
-    return [_character_dict(row) for row in rows]
+        return [_character_dict(row, conn) for row in rows]
 
 
 def get_character(character_id: str, user_id: str) -> dict | None:
@@ -840,7 +1011,7 @@ def get_character(character_id: str, user_id: str) -> dict | None:
             "SELECT * FROM characters WHERE id = ? AND user_id = ?",
             (character_id, user_id),
         ).fetchone()
-    return _character_dict(row) if row is not None else None
+        return _character_dict(row, conn) if row is not None else None
 
 
 def get_character_by_import_source(user_id: str, import_source: str) -> dict | None:
@@ -849,7 +1020,7 @@ def get_character_by_import_source(user_id: str, import_source: str) -> dict | N
             "SELECT * FROM characters WHERE user_id = ? AND import_source = ?",
             (user_id, import_source),
         ).fetchone()
-    return _character_dict(row) if row is not None else None
+        return _character_dict(row, conn) if row is not None else None
 
 
 _CHARACTER_UPDATE_FIELDS = frozenset(
@@ -882,7 +1053,7 @@ def update_character(character_id: str, user_id: str, fields: dict[str, object])
         if cursor.rowcount == 0:
             return None
         row = conn.execute("SELECT * FROM characters WHERE id = ?", (character_id,)).fetchone()
-    return _character_dict(row)
+        return _character_dict(row, conn)
 
 
 def set_character_avatar_updated_at(
@@ -899,7 +1070,7 @@ def set_character_avatar_updated_at(
         if cursor.rowcount == 0:
             return None
         row = conn.execute("SELECT * FROM characters WHERE id = ?", (character_id,)).fetchone()
-    return _character_dict(row)
+        return _character_dict(row, conn)
 
 
 def set_character_archived(character_id: str, user_id: str, archived: bool) -> dict | None:
@@ -912,7 +1083,21 @@ def set_character_archived(character_id: str, user_id: str, archived: bool) -> d
         if cursor.rowcount == 0:
             return None
         row = conn.execute("SELECT * FROM characters WHERE id = ?", (character_id,)).fetchone()
-    return _character_dict(row)
+        return _character_dict(row, conn)
+
+
+def delete_character(character_id: str, user_id: str) -> bool:
+    """Permanently delete one owned character.
+
+    Foreign keys cascade its durable notes and clear the character link on
+    historical chat sessions without deleting any chat messages.
+    """
+    with _connect() as conn:
+        cursor = conn.execute(
+            "DELETE FROM characters WHERE id = ? AND user_id = ?",
+            (character_id, user_id),
+        )
+    return cursor.rowcount > 0
 
 
 def _character_owned(conn: sqlite3.Connection, character_id: str, user_id: str) -> bool:
@@ -1160,6 +1345,7 @@ def list_sessions(
             rows = conn.execute(
                 "SELECT s.id, s.title, s.updated_at, COALESCE(s.model, ?) AS model, "
                 "COALESCE(s.workflow, 'general') AS workflow, s.pinned, s.internet_enabled, "
+                "s.temperature, s.max_output_tokens, "
                 "s.character_id, c.name AS character_name, "
                 "EXISTS(SELECT 1 FROM chat_messages AS lock_m WHERE lock_m.session_id = s.id) AS character_locked "
                 "FROM chat_sessions AS s LEFT JOIN characters AS c ON c.id = s.character_id "
@@ -1174,6 +1360,7 @@ def list_sessions(
             rows = conn.execute(
                 "SELECT s.id, s.title, s.updated_at, COALESCE(s.model, ?) AS model, "
                 "COALESCE(s.workflow, 'general') AS workflow, s.pinned, s.internet_enabled, "
+                "s.temperature, s.max_output_tokens, "
                 "s.character_id, c.name AS character_name, "
                 "EXISTS(SELECT 1 FROM chat_messages AS lock_m WHERE lock_m.session_id = s.id) AS character_locked "
                 "FROM chat_sessions AS s LEFT JOIN characters AS c ON c.id = s.character_id "
@@ -1202,7 +1389,8 @@ def get_session(session_id: str, user_id: str, fallback_model: str | None = None
         row = conn.execute(
             "SELECT s.id, s.title, s.updated_at, COALESCE(s.model, ?) AS model, "
             "COALESCE(s.workflow, 'general') AS workflow, s.pinned, s.internet_enabled, "
-            "s.character_id, c.name AS character_name, "
+            "s.temperature, s.max_output_tokens, "
+            "s.character_id, c.name AS character_name, s.scene_summary, s.visual_reference_json, "
             "EXISTS(SELECT 1 FROM chat_messages AS lock_m WHERE lock_m.session_id = s.id) AS character_locked "
             "FROM chat_sessions AS s LEFT JOIN characters AS c ON c.id = s.character_id "
             "WHERE s.id = ? AND s.user_id = ?",
@@ -1216,6 +1404,7 @@ def get_session(session_id: str, user_id: str, fallback_model: str | None = None
     if session["internet_enabled"] is not None:
         session["internet_enabled"] = bool(session["internet_enabled"])
     session["snippet"] = None
+    session["visual_reference"] = _decode_attachment(session.pop("visual_reference_json"))
     return session
 
 
@@ -1224,6 +1413,41 @@ def update_session_model(session_id: str, user_id: str, model: str) -> bool:
         cur = conn.execute(
             "UPDATE chat_sessions SET model = ? WHERE id = ? AND user_id = ?",
             (model, session_id, user_id),
+        )
+    return cur.rowcount > 0
+
+
+def update_scene_summary(session_id: str, user_id: str, summary: str) -> bool:
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE chat_sessions SET scene_summary = ? WHERE id = ? AND user_id = ?",
+            (summary, session_id, user_id),
+        )
+    return cur.rowcount > 0
+
+
+def get_visual_reference(session_id: str, user_id: str) -> dict | None:
+    """The chat's current "what image should seed the next scene" pointer —
+    see api/visual_reference.py. Returns None for an unknown session/owner or
+    a session with no reference set yet (a brand-new chat with nothing
+    generated), not just a JSON decode failure."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT visual_reference_json FROM chat_sessions WHERE id = ? AND user_id = ?",
+            (session_id, user_id),
+        ).fetchone()
+    return _decode_attachment(row["visual_reference_json"]) if row else None
+
+
+def set_visual_reference(session_id: str, user_id: str, reference: dict) -> bool:
+    """Only ever called after a successful generation — a failed one must
+    leave the previous reference (if any) untouched, so there is no
+    corresponding "clear" function; callers simply don't call this on
+    failure."""
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE chat_sessions SET visual_reference_json = ? WHERE id = ? AND user_id = ?",
+            (json.dumps(reference, separators=(",", ":")), session_id, user_id),
         )
     return cur.rowcount > 0
 
@@ -1268,6 +1492,8 @@ def update_session_metadata(
     workflow: str | None = None,
     internet_enabled: bool | None = None,
     update_internet: bool = False,
+    temperature: float | None = None,
+    max_output_tokens: int | None = None,
 ) -> bool:
     assignments: list[str] = []
     values: list[object] = []
@@ -1291,6 +1517,16 @@ def update_session_metadata(
     if update_internet:
         assignments.append("internet_enabled = ?")
         values.append(None if internet_enabled is None else (1 if internet_enabled else 0))
+    if temperature is not None:
+        if not 0.0 <= temperature <= 2.0:
+            raise ValueError("temperature must be between 0 and 2")
+        assignments.append("temperature = ?")
+        values.append(temperature)
+    if max_output_tokens is not None:
+        if max_output_tokens != -1 and not 64 <= max_output_tokens <= 4096:
+            raise ValueError("max output tokens must be -1 or between 64 and 4096")
+        assignments.append("max_output_tokens = ?")
+        values.append(max_output_tokens)
     if not assignments:
         return False
 
@@ -1404,12 +1640,18 @@ def branch_session(
     """
     with _connect() as conn:
         source = conn.execute(
-            "SELECT id, user_id, title, model, workflow, internet_enabled, character_id "
+            "SELECT id, user_id, title, model, workflow, internet_enabled, temperature, "
+            "max_output_tokens, character_id, scene_summary "
             "FROM chat_sessions WHERE id = ? AND user_id = ?",
             (session_id, user_id),
         ).fetchone()
         if source is None:
             return None
+        # A summary reflecting the full original conversation may describe
+        # turns past a partial cut point, so only carry it forward on a full
+        # branch — a partial one regenerates its own summary within a turn or
+        # two from the copied messages that remain.
+        branch_scene_summary = source["scene_summary"] if message_index is None else None
 
         rows = conn.execute(
             "SELECT role, message, attachment, created_at FROM chat_messages WHERE session_id = ? ORDER BY id ASC",
@@ -1428,10 +1670,41 @@ def branch_session(
             if source["character_id"] is not None
             else None
         )
+        # Re-derived from the copied messages rather than copying the source's
+        # current visual_reference_json verbatim — that pointer may already
+        # describe an image generated *after* a partial branch's cut point.
+        # Scanning the (already-sliced) copied rows for the last generated
+        # image is correct for both a partial branch and a full one (which is
+        # just the case where every row is copied). No match at all — a
+        # branch taken before any image existed — leaves the column NULL, so
+        # the runtime resolver in api/visual_reference.py falls back to the
+        # character portrait exactly as a brand-new chat would.
+        branch_visual_reference = None
+        for row in reversed(rows):
+            if row["role"] != "CHATBOT":
+                continue
+            attachment = _decode_attachment(row["attachment"])
+            if attachment is None or attachment.get("kind") != "image" or not attachment.get("generation_id"):
+                continue
+            branch_visual_reference = json.dumps(
+                {
+                    "type": "generated_image",
+                    "generation_id": attachment["generation_id"],
+                    "model": attachment.get("model"),
+                    "method": attachment.get("source") or "chat_visual",
+                    "character_id": source["character_id"],
+                    "session_id": new_id,
+                    "created_at": now,
+                },
+                separators=(",", ":"),
+            )
+            break
         conn.execute(
             "INSERT INTO chat_sessions "
-            "(id, user_id, title, model, workflow, internet_enabled, character_id, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(id, user_id, title, model, workflow, internet_enabled, temperature, max_output_tokens, "
+            "character_id, scene_summary, "
+            "visual_reference_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 new_id,
                 user_id,
@@ -1439,7 +1712,11 @@ def branch_session(
                 effective_model,
                 source["workflow"] or "general",
                 source["internet_enabled"],
+                source["temperature"],
+                source["max_output_tokens"],
                 source["character_id"],
+                branch_scene_summary,
+                branch_visual_reference,
                 now,
                 now,
             ),
@@ -1466,6 +1743,8 @@ def branch_session(
         "internet_enabled": (
             bool(source["internet_enabled"]) if source["internet_enabled"] is not None else None
         ),
+        "temperature": source["temperature"],
+        "max_output_tokens": source["max_output_tokens"],
         "character_id": source["character_id"],
         "character_name": character_name_row["name"] if character_name_row is not None else None,
         "character_locked": bool(rows),
@@ -1522,6 +1801,15 @@ def get_generation(gen_id: str, user_id: str) -> dict | None:
         row = conn.execute(
             f"SELECT {_GENERATION_FIELDS}, file_name FROM generations WHERE id = ? AND user_id = ?",
             (gen_id, user_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def get_generation_by_job(job_id: str, user_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            f"SELECT {_GENERATION_FIELDS}, file_name FROM generations WHERE job_id = ? AND user_id = ?",
+            (job_id, user_id),
         ).fetchone()
     return dict(row) if row else None
 

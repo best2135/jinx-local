@@ -1,22 +1,26 @@
 "use client";
 
-import { useMemo, ViewTransition } from "react";
+import { useEffect, useMemo, ViewTransition } from "react";
 import { useRouter } from "next/navigation";
 import { ImageIcon } from "lucide-react";
 
 import { IMAGE_RESOLUTIONS, useGeneration } from "@/components/GenerationProvider";
 import { ModelPicker } from "@/components/ModelPicker";
+import { LoraStackPicker } from "@/components/LoraStackPicker";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import type { ModelInfo } from "@/lib/api";
+import type { ImageLoraInfo, ModelInfo } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 interface ImageClientProps {
   models: ModelInfo[];
   modelLoadError: string | null;
   preferredModelKey: string;
+  loraCatalog: ImageLoraInfo[];
+  maxLoraStackSize: number;
 }
 
 type Stage = "idle" | "queued" | "generating" | "error" | "cancelled" | "ready";
@@ -25,15 +29,21 @@ function formatResolution(value: string) {
   return value === "auto" ? "auto resolution" : value.replace("x", " × ");
 }
 
-export function ImageClient({ models, modelLoadError, preferredModelKey }: ImageClientProps) {
+export function ImageClient({ models, modelLoadError, preferredModelKey, loraCatalog, maxLoraStackSize }: ImageClientProps) {
   const router = useRouter();
   const {
     prompt,
     setPrompt,
+    negativePrompt,
+    setNegativePrompt,
     model,
     setModel,
     resolution,
     setResolution,
+    enhance,
+    setEnhance,
+    loras,
+    setLoras,
     pending,
     error,
     warning,
@@ -45,6 +55,14 @@ export function ImageClient({ models, modelLoadError, preferredModelKey }: Image
   } = useGeneration().image;
   const video = useGeneration().video;
   const hasSelectedInstalledModel = models.some((item) => item.installed && item.key === model);
+
+  useEffect(() => {
+    const compatibleIds = new Set(
+      loraCatalog.filter((item) => item.compatible_model_keys.includes(model)).map((item) => item.id),
+    );
+    const compatible = loras.filter((item) => compatibleIds.has(item.id));
+    if (compatible.length !== loras.length) setLoras(compatible);
+  }, [loraCatalog, loras, model, setLoras]);
 
   // A fresh `result` object arrives once per completed generation, so this
   // recomputes exactly on completion rather than every render.
@@ -125,6 +143,23 @@ export function ImageClient({ models, modelLoadError, preferredModelKey }: Image
             />
           </div>
 
+          <div>
+            <label htmlFor="image-negative-prompt" className="mb-1.5 block font-mono text-xs uppercase tracking-wide text-muted-foreground">
+              Negative Prompt (Optional)
+            </label>
+            <Textarea
+              id="image-negative-prompt"
+              name="negative_prompt"
+              value={negativePrompt}
+              onChange={(event) => setNegativePrompt(event.target.value)}
+              rows={2}
+              placeholder="blurry, low quality, bad anatomy, artifacts…"
+              autoComplete="off"
+              className="min-h-20 text-xs"
+            />
+          </div>
+
+
           <div className="grid grid-cols-2 gap-3">
             <div className="col-span-2">
               <label className="mb-1.5 block font-mono text-xs uppercase tracking-wide text-muted-foreground">
@@ -159,6 +194,30 @@ export function ImageClient({ models, modelLoadError, preferredModelKey }: Image
             </div>
             {/* Future settings (seed, steps, sampler, guidance, aspect ratio) tile into
                 this same grid as additional col-span-1 cells. */}
+          </div>
+
+          <label className="flex items-center justify-between gap-4 rounded-lg border px-3 py-3 text-sm">
+            <span>
+              <span className="block font-medium">Enhance prompt</span>
+              <span className="block text-xs text-muted-foreground">
+                Rewrites your prompt with the local model before rendering. Turn off to send it exactly as written.
+              </span>
+            </span>
+            <Switch checked={enhance} onCheckedChange={setEnhance} aria-label="Enhance prompt before generating" />
+          </label>
+
+          <div className="space-y-2 rounded-lg border p-3">
+            <div>
+              <p className="text-sm font-medium">LoRA stack</p>
+              <p className="text-xs text-muted-foreground">Optional character, style, or concept adapters for this render.</p>
+            </div>
+            <LoraStackPicker
+              catalog={loraCatalog}
+              modelKey={model}
+              value={loras}
+              onChange={setLoras}
+              maxStackSize={maxLoraStackSize}
+            />
           </div>
 
           <div className="flex flex-col gap-2 pt-1">

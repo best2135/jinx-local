@@ -52,6 +52,8 @@ async def update_session_metadata(
     workflow: str | None = None,
     internet_enabled: bool | None = None,
     update_internet: bool = False,
+    temperature: float | None = None,
+    max_output_tokens: int | None = None,
 ) -> bool:
     return await asyncio.to_thread(
         db.update_session_metadata,
@@ -62,6 +64,8 @@ async def update_session_metadata(
         workflow=workflow,
         internet_enabled=internet_enabled,
         update_internet=update_internet,
+        temperature=temperature,
+        max_output_tokens=max_output_tokens,
     )
 
 
@@ -71,12 +75,26 @@ async def get_messages(session_id: str, user_id: str) -> list[dict] | None:
     return await asyncio.to_thread(db.get_messages, session_id, user_id)
 
 
-async def recent_turns(session_id: str) -> list[dict]:
-    """Last HISTORY_SENT_TO_MODEL turns for this session, in the {"role","message"}
-    shape llm.py expects — excludes whatever the caller is about to append as the
-    latest turn.
+async def recent_turns(session_id: str, limit: int | None = None) -> list[dict]:
+    """Last ``limit`` (default HISTORY_SENT_TO_MODEL) turns for this session, in
+    the {"role","message"} shape llm.py expects — excludes whatever the caller
+    is about to append as the latest turn. Character sessions pass a larger
+    limit (api.config.CHARACTER_HISTORY_SENT_TO_MODEL) since roleplay needs
+    more raw continuity than plain chat.
     """
-    return await asyncio.to_thread(db.recent_turns, session_id, HISTORY_SENT_TO_MODEL)
+    return await asyncio.to_thread(db.recent_turns, session_id, limit or HISTORY_SENT_TO_MODEL)
+
+
+async def update_scene_summary(session_id: str, user_id: str, summary: str) -> bool:
+    return await asyncio.to_thread(db.update_scene_summary, session_id, user_id, summary)
+
+
+async def get_visual_reference(session_id: str, user_id: str) -> dict | None:
+    return await asyncio.to_thread(db.get_visual_reference, session_id, user_id)
+
+
+async def set_visual_reference(session_id: str, user_id: str, reference: dict) -> bool:
+    return await asyncio.to_thread(db.set_visual_reference, session_id, user_id, reference)
 
 
 async def append_turn(session_id: str, role: str, message: str, attachment: dict | None = None):

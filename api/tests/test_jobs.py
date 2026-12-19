@@ -28,8 +28,8 @@ class DurableJobTests(unittest.TestCase):
         finally:
             conn.close()
 
-        self.assertEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
-        self.assertEqual(user_version, 11)
+        self.assertEqual(versions, list(range(1, len(db._MIGRATIONS) + 1)))
+        self.assertEqual(user_version, len(db._MIGRATIONS))
 
     def test_job_updates_are_persisted_and_owner_scoped(self):
         job_id = db.create_job("local", "video", "wan22")

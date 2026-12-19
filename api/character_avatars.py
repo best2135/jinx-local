@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 
@@ -88,7 +88,7 @@ def save_avatar(
     try:
         avatar.save(temporary, format="WEBP", quality=88, method=4)
         temporary.replace(destination)
-        version = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        version = datetime.now(UTC).isoformat(timespec="microseconds")
         updated = db.set_character_avatar_updated_at(character_id, user_id, version)
         if updated is None:
             destination.unlink(missing_ok=True)
@@ -105,3 +105,8 @@ def delete_avatar(character_id: str, user_id: str) -> dict | None:
         raise ValueError("restore this character before changing its profile picture")
     _avatar_path(character_id).unlink(missing_ok=True)
     return db.set_character_avatar_updated_at(character_id, user_id, None)
+
+
+def delete_avatar_file(character_id: str) -> None:
+    """Remove avatar bytes after an owner-scoped character deletion."""
+    _avatar_path(character_id).unlink(missing_ok=True)

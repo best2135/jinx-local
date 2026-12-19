@@ -10,6 +10,7 @@ import { ModelPicker } from "@/components/ModelPicker";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import type { ModelInfo } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -63,12 +64,16 @@ export function VideoClient({ models, modelLoadError, preferredModelKey }: Video
   const {
     prompt,
     setPrompt,
+    negativePrompt,
+    setNegativePrompt,
     model,
     setModel,
     sourceImageBase64,
     setSourceImage,
     numClips,
     setNumClips,
+    enhance,
+    setEnhance,
     submitting,
     error,
     warning,
@@ -198,6 +203,22 @@ export function VideoClient({ models, modelLoadError, preferredModelKey }: Video
             />
           </div>
 
+          <div>
+            <label htmlFor="video-negative-prompt" className="mb-1.5 block font-mono text-xs uppercase tracking-wide text-muted-foreground">
+              Negative Prompt (Optional)
+            </label>
+            <Textarea
+              id="video-negative-prompt"
+              name="negative_prompt"
+              value={negativePrompt}
+              onChange={(event) => setNegativePrompt(event.target.value)}
+              rows={2}
+              placeholder="blurry, distorted, jitter, static, low quality…"
+              autoComplete="off"
+              className="min-h-20 text-xs"
+            />
+          </div>
+
           <div className="flex flex-col gap-1.5">
             <label className="flex items-center gap-2.5 text-sm font-medium">
               <Checkbox checked={joinClips} onCheckedChange={(checked) => setJoinClips(checked === true)} />
@@ -252,6 +273,16 @@ export function VideoClient({ models, modelLoadError, preferredModelKey }: Video
               />
             </div>
           )}
+
+          <label className="flex items-center justify-between gap-4 rounded-lg border px-3 py-3 text-sm">
+            <span>
+              <span className="block font-medium">Enhance prompt</span>
+              <span className="block text-xs text-muted-foreground">
+                Rewrites your prompt with the local model before rendering. Turn off to send it exactly as written.
+              </span>
+            </span>
+            <Switch checked={enhance} onCheckedChange={setEnhance} aria-label="Enhance prompt before generating" />
+          </label>
 
           <div className="flex flex-col gap-2 pt-1">
             <Button

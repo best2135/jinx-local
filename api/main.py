@@ -35,6 +35,7 @@ from api import (
     code_assistant,
     db,
     git_service,
+    image_loras,
     image_models,
     job_states,
     language_services,
@@ -45,6 +46,7 @@ from api import (
     system_health,
     terminal_sessions,
     video_models,
+    visual_reference,
     workflows,
     workspace_fs,
     workspace_index,
@@ -56,6 +58,7 @@ from api.chat_visuals import (
     extract_image_prompt,
     scene_generation_prompt,
 )
+from api.config import CHARACTER_HISTORY_SENT_TO_MODEL
 from api.image_intent import route_image_intent
 from api.image_models import MODEL_CHOICES
 from api.llm import (
@@ -68,6 +71,7 @@ from api.llm import (
     stream_local,
 )
 from api.providers import comfyui
+from api.video_intent import route_video_intent
 
 PAIRING_CODE_TTL_SECONDS = 300
 
@@ -92,6 +96,13 @@ def _require_internal_secret(secret: str | None):
         raise HTTPException(status_code=401, detail="missing or invalid internal secret")
 
 
+def _history_limit_for(session: dict) -> int | None:
+    """Character roleplay needs more raw continuity than plain chat — see
+    api.config.CHARACTER_HISTORY_SENT_TO_MODEL. None keeps chat_store's
+    default (HISTORY_SENT_TO_MODEL) for non-character sessions."""
+    return CHARACTER_HISTORY_SENT_TO_MODEL if session.get("character_id") else None
+
+
 class ChatImageInput(BaseModel):
     data_base64: str
     name: str = "image"
@@ -106,7 +117,8 @@ class ChatRequest(BaseModel):
     context: str | None = None
     allow_image_generation: bool = False
     image_model: str | None = None
-    image_mode: Literal["auto", "chat", "image_generate", "image_edit"] = "auto"
+    video_model: str | None = None
+    image_mode: Literal["auto", "chat", "image_generate", "image_edit", "video_generate"] = "auto"
     attachments: list[ChatImageInput] = Field(default_factory=list)
 
 
@@ -122,6 +134,15 @@ class ChatAttachment(BaseModel):
     prompt: str
     model: str
     mode: str = "text-to-image"
+    # Generation method — becomes the reference's "method" provenance field
+    # if this image later becomes the chat's latest visual reference, and is
+    # how a branch (see db.branch_session) reconstructs that provenance from
+    # copied messages alone. One of "chat_scene" (Generate scene button),
+    # "chat_visual" (roleplay/chat visuals auto-directive), or
+    # "chat_direct_generate"/"chat_direct_edit" (explicit in-chat request).
+    source: str = "chat_visual"
+    reference_status: str | None = None
+    reference_message: str | None = None
 
 
 class ChatInputImage(BaseModel):
@@ -141,6 +162,14 @@ class ChatImageResponse(BaseModel):
     model: str
     image_base64: str
     mode: Literal["text-to-image", "image-to-image"] = "text-to-image"
+    reference_status: str | None = None
+    reference_message: str | None = None
+
+
+class ChatVideoResponse(BaseModel):
+    generation_id: str
+    prompt: str
+    model: str
 
 
 class ChatResponse(BaseModel):
@@ -148,12 +177,20 @@ class ChatResponse(BaseModel):
     backend: str
     model: str
     image: ChatImageResponse | None = None
+    video: ChatVideoResponse | None = None
     image_error: str | None = None
+    video_error: str | None = None
     title: str | None = None
-    mode: Literal["chat", "image_generate", "image_edit"] = "chat"
+    mode: Literal["chat", "image_generate", "image_edit", "video_generate"] = "chat"
     character_id: str | None = None
     character_name: str | None = None
     memory_changed: bool = False
+
+
+class LoraSelectionInput(BaseModel):
+    id: str
+    strength: float | None = None
+    region: str = "global"
 
 
 class ImageRequest(BaseModel):
@@ -162,6 +199,34 @@ class ImageRequest(BaseModel):
     model: str = "juggernaut"
     width: int | None = None
     height: int | None = None
+    enhance: bool = True
+    negative_prompt: str | None = None
+    loras: list[LoraSelectionInput] = Field(default_factory=list, max_length=4)
+
+
+
+class ImageLoraInfo(BaseModel):
+    id: str
+    label: str
+    family: str
+    trigger_words: list[str] = Field(default_factory=list)
+    default_strength: float = 1.0
+    installed: bool = False
+    compatible_model_keys: list[str] = Field(default_factory=list)
+    created_at: str
+    updated_at: str
+
+
+class ImageLoraListResponse(BaseModel):
+    loras: list[ImageLoraInfo]
+    max_stack_size: int = image_loras.MAX_STACK_SIZE
+
+
+class ImageLoraUpdateRequest(BaseModel):
+    label: str
+    family: str
+    trigger_words: list[str] = Field(default_factory=list)
+    default_strength: float = 1.0
 
 
 class ImageJobResponse(BaseModel):
@@ -181,6 +246,7 @@ class ModelInfo(BaseModel):
     label: str
     hint: str | None = None
     type: str | None = None
+    lora_family: str | None = None
     installed: bool = False
     size_gb: float | None = None
     license: str | None = None
@@ -225,6 +291,8 @@ class VideoRequest(BaseModel):
     user_id: str
     model: str = video_models.DEFAULT_MODEL
     source_image_base64: str | None = None
+    enhance: bool = True
+    negative_prompt: str | None = None
 
 
 class VideoJobResponse(BaseModel):
@@ -260,6 +328,9 @@ class VideoChainRequest(BaseModel):
     num_clips: int = 4
     source_image_base64: str | None = None
     model: str | None = None
+    enhance: bool = True
+    negative_prompt: str | None = None
+
 
 
 class SessionCreateRequest(BaseModel):
@@ -278,6 +349,8 @@ class SessionCreateResponse(BaseModel):
     character_id: str | None = None
     character_name: str | None = None
     character_locked: bool = False
+    temperature: float = 0.9
+    max_output_tokens: int = -1
 
 
 class SessionInfo(BaseModel):
@@ -292,6 +365,8 @@ class SessionInfo(BaseModel):
     character_id: str | None = None
     character_name: str | None = None
     character_locked: bool = False
+    temperature: float = 0.9
+    max_output_tokens: int = -1
 
 
 class SessionUpdateRequest(BaseModel):
@@ -304,6 +379,8 @@ class SessionUpdateRequest(BaseModel):
     update_internet: bool = False
     character_id: str | None = None
     update_character: bool = False
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_output_tokens: int | None = None
 
 
 class SessionBranchRequest(BaseModel):
@@ -330,6 +407,8 @@ class MessagesResponse(BaseModel):
     character_id: str | None = None
     character_name: str | None = None
     character_locked: bool = False
+    temperature: float = 0.9
+    max_output_tokens: int = -1
 
 
 class McpServerConfig(BaseModel):
@@ -393,6 +472,7 @@ class CharacterCreateRequest(BaseModel):
     allow_web_search: bool = False
     allow_web_fetch: bool = False
     allowed_mcp_urls: list[str] = Field(default_factory=list)
+    lora_defaults: dict[str, list[LoraSelectionInput]] = Field(default_factory=dict)
 
 
 class CharacterUpdateRequest(BaseModel):
@@ -407,6 +487,7 @@ class CharacterUpdateRequest(BaseModel):
     allow_web_search: bool | None = None
     allow_web_fetch: bool | None = None
     allowed_mcp_urls: list[str] | None = None
+    lora_defaults: dict[str, list[LoraSelectionInput]] | None = None
 
 
 class CharacterInfo(BaseModel):
@@ -421,6 +502,7 @@ class CharacterInfo(BaseModel):
     allow_web_search: bool = False
     allow_web_fetch: bool = False
     allowed_mcp_urls: list[str] = Field(default_factory=list)
+    lora_defaults: dict[str, list[LoraSelectionInput]] = Field(default_factory=dict)
     import_source: str | None = None
     avatar_updated_at: str | None = None
     archived_at: str | None = None
@@ -801,6 +883,25 @@ async def _route_workflow_model(workflow: str, fallback_model: str) -> str | Non
     return workflows.choose_model(workflow, installed, fallback_model)
 
 
+def _response_length_instruction(max_output_tokens: int) -> str:
+    """Turn a hard generation cap into an earlier, natural writing target."""
+    targets = {
+        320: "about 120 words or fewer",
+        800: "about 450 words or fewer",
+        1600: "about 900 words or fewer",
+    }
+    target = targets.get(max_output_tokens)
+    if target is None:
+        return ""
+    return (
+        "Response-length requirement: Write a complete, polished answer of "
+        f"{target}. Conclude naturally before the output limit. Never end mid-sentence, "
+        "mid-list, or inside a code block. If everything cannot fit, give the most useful "
+        "complete portion and briefly state what remains instead of beginning material that "
+        "would be cut off."
+    )
+
+
 async def _prepare_workflow_prompt(
     session: dict,
     settings: dict,
@@ -820,6 +921,11 @@ async def _prepare_workflow_prompt(
     # flattened into the base prompt before LangGraph saw it, which made
     # relevance selection impossible.
     base_prompt = settings_store.render_system_prompt(settings["name"], settings["system_prompt"])
+    length_instruction = _response_length_instruction(
+        int(session.get("max_output_tokens", -1))
+    )
+    if length_instruction:
+        base_prompt = f"{base_prompt}\n\n{length_instruction}"
     if not workflows.enabled():
         # The experimental workflow layer is opt-in. In the default mode,
         # context, workflow instructions, LangChain prompt composition, and
@@ -906,6 +1012,7 @@ async def _character_turn_inputs(
         "model": model,
         "model_warning": model_warning,
         "character_context": character_context,
+        "scene_summary": session.get("scene_summary"),
         "application_guidance": settings_store.render_system_prompt(
             settings["name"], settings["system_prompt"]
         ),
@@ -939,6 +1046,43 @@ async def _select_installed_image_model(candidate: str | None, *, require_edit: 
             None,
         )
     return installed[0] if installed else None
+
+
+async def _select_installed_video_model(candidate: str | None) -> str | None:
+    """Return an installed text-to-video model for a direct chat request."""
+
+    requested = (candidate or "").strip()
+    try:
+        models = await asyncio.to_thread(models_download.list_models, "video")
+    except Exception as exc:
+        print(f"[api/chat] video model registry unavailable: {exc}")
+        return None
+    installed = [model["key"] for model in models if model.get("installed")]
+
+    def supports_text_to_video(key: str) -> bool:
+        return "text_to_video" in video_models.MODEL_CHOICES.get(key, {}).get("capabilities", [])
+
+    if requested:
+        return requested if requested in installed and supports_text_to_video(requested) else None
+    return next((key for key in installed if supports_text_to_video(key)), None)
+
+
+async def _await_video_job(job_id: str, user_id: str) -> dict:
+    """Wait for a direct chat video and return its archived generation row."""
+
+    for _ in range(3600):
+        job = await asyncio.to_thread(video_models.get_job_status, job_id, user_id)
+        if job is None:
+            raise RuntimeError("video job disappeared")
+        if job["status"] == "done":
+            generation = await asyncio.to_thread(db.get_generation_by_job, job_id, user_id)
+            if generation is None:
+                raise RuntimeError("video finished without an archive entry")
+            return generation
+        if job["status"] in job_states.TERMINAL_STATUSES:
+            raise RuntimeError(job.get("error") or f"video generation {job['status']}")
+        await asyncio.sleep(0.5)
+    raise TimeoutError("video generation timed out")
 
 
 _MAX_CHAT_IMAGE_BYTES = 12 * 1024 * 1024
@@ -1034,9 +1178,77 @@ async def _render_chat_image(
     source_bytes: bytes | None = None,
     parent_id: str | None = None,
     source_metadata: list[dict] | None = None,
+    prompt_kind: str = "image",
+    operation: str = "chat_visual",
+    use_visual_reference: bool = False,
+    character: dict | None = None,
+    character_id: str | None = None,
 ) -> tuple[ChatImageResponse, ChatAttachment]:
+    """`prompt_kind="image_scene"` marks `prompt` as an already-authored,
+    context-accurate roleplay scene description (the model's own
+    <image_prompt> directive, or the deterministic quick-scene brief) rather
+    than a short idea to elaborate — see prompt_enhancer.py's "image_scene"
+    system prompt for why that distinction matters. Only relevant to the
+    text-to-image path; a direct user edit request always elaborates.
+
+    `use_visual_reference=True` (the scene-authoring call sites — the
+    roleplay/chat visuals directive and the quick-scene button) resolves the
+    chat's saved visual reference — the character portrait, or its own latest
+    generated image, whichever is more recent, see api/visual_reference.py —
+    and generates through the local image-to-image workflow when a usable
+    one exists, falling back to plain text-to-image otherwise. `character`
+    (the full record, needed to read its portrait) is required for this mode
+    to actually use a portrait, but resolution still degrades safely without
+    it. Every mode updates the chat's stored reference to this image on
+    success, regardless of `use_visual_reference` — a direct request or edit
+    still becomes the new reference — but never on failure, which leaves
+    whatever reference already existed untouched. `character_id` overrides
+    the character recorded in that provenance update when the caller has an
+    id but not (or doesn't need) the full character record."""
     generation_id = uuid.uuid4().hex
-    if mode == "image-to-image":
+    reference_status: str | None = None
+    reference_message: str | None = None
+    if character is None and character_id:
+        character = await character_store.get_character(character_id, user_id)
+    resolved_defaults = await asyncio.to_thread(
+        image_loras.character_stack, character, model, MODEL_CHOICES
+    )
+    lora_defaults = [
+        {"id": item.id, "strength": item.strength_model} for item in resolved_defaults
+    ]
+
+    if use_visual_reference:
+        stored_reference = await chat_store.get_visual_reference(session_id, user_id) if session_id else None
+        resolved = visual_reference.resolve_reference(user_id, character, stored_reference)
+        model_supports_reference = image_models.supports_reference(model)
+        if resolved.image_bytes and not model_supports_reference:
+            # A reference exists (portrait or prior scene) but the selected
+            # model has no image_to_image capability in api/models/image.json
+            # — don't report resolved.status/message here, it would claim a
+            # portrait/prior-image reference is being used when start_scene_job
+            # is about to silently fall back to plain text-to-image.
+            reference_status = "model_unsupported"
+            reference_message = visual_reference.STATUS_MESSAGES["model_unsupported"]
+        else:
+            reference_status, reference_message = resolved.status, resolved.message
+        # Mirrors start_scene_job's own routing decision so the reported mode
+        # (attachment/response/archive params) matches which workflow it
+        # actually used, rather than the text-to-image default no scene
+        # caller overrides.
+        mode = "image-to-image" if (resolved.image_bytes and model_supports_reference) else "text-to-image"
+        job_id = await asyncio.to_thread(
+            image_models.start_scene_job,
+            prompt,
+            user_id,
+            model,
+            resolved.image_bytes,
+            gen_id=generation_id,
+            session_id=session_id,
+            operation=operation,
+            params_extra={"mode": mode, "reference_status": resolved.status},
+            loras=lora_defaults,
+        )
+    elif mode == "image-to-image":
         if source_bytes is None:
             raise ValueError("an image is required for editing")
         job_id = await asyncio.to_thread(
@@ -1049,6 +1261,8 @@ async def _render_chat_image(
             session_id,
             source_metadata,
             generation_id,
+            operation=operation,
+            loras=lora_defaults,
         )
     else:
         job_id = await asyncio.to_thread(
@@ -1058,17 +1272,44 @@ async def _render_chat_image(
             model,
             gen_id=generation_id,
             session_id=session_id,
-            operation="chat_image",
+            operation=operation,
             params_extra={"mode": "text-to-image"},
+            enhancer_kind=prompt_kind,
+            loras=lora_defaults,
         )
     data = await _await_image_job(job_id, user_id)
-    attachment = ChatAttachment(kind="image", generation_id=generation_id, prompt=prompt, model=model, mode=mode)
+
+    if session_id:
+        await chat_store.set_visual_reference(
+            session_id,
+            user_id,
+            visual_reference.reference_after_success(
+                session_id=session_id,
+                character_id=character_id or (character["id"] if character else None),
+                generation_id=generation_id,
+                model=model,
+                method=operation,
+            ),
+        )
+
+    attachment = ChatAttachment(
+        kind="image",
+        generation_id=generation_id,
+        prompt=prompt,
+        model=model,
+        mode=mode,
+        source=operation,
+        reference_status=reference_status,
+        reference_message=reference_message,
+    )
     response = ChatImageResponse(
         generation_id=generation_id,
         prompt=prompt,
         model=model,
         image_base64=base64.b64encode(data).decode("ascii"),
         mode=mode,
+        reference_status=reference_status,
+        reference_message=reference_message,
     )
     return response, attachment
 
@@ -1076,6 +1317,7 @@ async def _render_chat_image(
 async def _persist_character_reply(
     *,
     req: ChatRequest,
+    character: dict,
     history: list[dict],
     message: str,
     raw_reply: str,
@@ -1097,7 +1339,14 @@ async def _persist_character_reply(
         else:
             try:
                 image_response, image_attachment = await _render_chat_image(
-                    req.user_id, image_prompt, image_model, req.session_id
+                    req.user_id,
+                    image_prompt,
+                    image_model,
+                    req.session_id,
+                    prompt_kind="image_scene",
+                    operation="chat_visual",
+                    use_visual_reference=True,
+                    character=character,
                 )
             except TimeoutError:
                 image_error = "The local image render timed out; the character reply was saved without an image."
@@ -1135,9 +1384,10 @@ async def _extract_character_metadata(
     reply: str,
     chat_model: str,
     is_first_turn: bool,
+    previous_scene_summary: str | None = None,
 ) -> tuple[str | None, bool]:
     try:
-        title, memory_changed = await character_memory.extract_title_and_memory(
+        title, memory_changed, scene_summary = await character_memory.extract_title_and_memory(
             user_id=req.user_id,
             session_id=req.session_id,
             character=character,
@@ -1145,9 +1395,12 @@ async def _extract_character_metadata(
             assistant_reply=reply,
             model=chat_model,
             first_turn=is_first_turn,
+            previous_scene_summary=previous_scene_summary,
         )
         if title:
             await chat_store.update_session_metadata(req.session_id, req.user_id, title=title)
+        if scene_summary:
+            await chat_store.update_scene_summary(req.session_id, req.user_id, scene_summary)
         return title, memory_changed
     except Exception as exc:
         print(f"[api/character-memory] metadata persistence skipped: {type(exc).__name__}")
@@ -1193,6 +1446,8 @@ async def _handle_direct_image_chat(
                 source_bytes=source_bytes,
                 parent_id=(sources[0][1].get("source_generation_id") if sources else None),
                 source_metadata=[metadata for _, metadata in sources] or None,
+                operation="chat_direct_edit" if intent == "image_edit" else "chat_direct_generate",
+                character_id=session.get("character_id"),
             )
             visible_reply = "I created that image." if intent == "image_generate" else "I edited the image."
         except TimeoutError:
@@ -1231,6 +1486,78 @@ async def _handle_direct_image_chat(
         image_error=image_error,
         title=title,
         mode=intent,
+    )
+
+
+async def _handle_direct_video_chat(
+    req: ChatRequest,
+    session: dict,
+    settings: dict,
+    history: list[dict],
+) -> ChatResponse:
+    """Generate and persist a video for an unambiguous in-chat request."""
+
+    chat_model = str(session.get("model") or settings["chat_model"])
+    video_model = await _select_installed_video_model(req.video_model or settings.get("video_model"))
+    video_response = None
+    video_attachment = None
+    video_error = None
+
+    if video_model is None:
+        video_error = "No installed text-to-video model is available. Download one in Settings to create videos."
+        visible_reply = video_error
+    else:
+        try:
+            job_id = await asyncio.to_thread(
+                video_models.start_job,
+                req.message.strip(),
+                req.user_id,
+                video_model,
+            )
+            generation = await _await_video_job(job_id, req.user_id)
+            video_response = ChatVideoResponse(
+                generation_id=str(generation["id"]),
+                prompt=str(generation["prompt"]),
+                model=str(generation["model"]),
+            )
+            video_attachment = ChatAttachment(
+                kind="video",
+                generation_id=video_response.generation_id,
+                prompt=video_response.prompt,
+                model=video_response.model,
+                source="chat_direct_generate",
+            )
+            visible_reply = "I created that video."
+        except TimeoutError:
+            video_error = "The local video render timed out."
+            visible_reply = video_error
+        except Exception as exc:
+            print(f"[api/chat] direct video render failed: {exc}")
+            video_error = "The local video model could not render that request."
+            visible_reply = video_error
+
+    await chat_store.append_turn(req.session_id, "USER", req.message.strip())
+    await chat_store.append_turn(
+        req.session_id,
+        "CHATBOT",
+        visible_reply,
+        video_attachment.model_dump() if video_attachment else None,
+    )
+
+    title = None
+    if not history:
+        title = await asyncio.to_thread(generate_title, req.message.strip(), visible_reply, chat_model)
+        if title:
+            await chat_store.update_session_metadata(req.session_id, req.user_id, title=title)
+
+    return ChatResponse(
+        reply=visible_reply,
+        backend=f"local:video:{video_model or 'unavailable'}",
+        model=chat_model,
+        video=video_response,
+        video_error=video_error,
+        title=title,
+        mode="video_generate",
     )
 
 
@@ -1693,6 +2020,37 @@ async def image_models_list(x_internal_secret: str | None = Header(default=None)
     return ModelListResponse(models=[ModelInfo(**m) for m in models])
 
 
+@app.get("/image/loras", response_model=ImageLoraListResponse)
+async def image_lora_list(x_internal_secret: str | None = Header(default=None)):
+    _require_internal_secret(x_internal_secret)
+    loras = await asyncio.to_thread(image_loras.list_loras, MODEL_CHOICES)
+    return ImageLoraListResponse(loras=[ImageLoraInfo(**item) for item in loras])
+
+
+@app.patch("/image/loras/{lora_id}", response_model=ImageLoraInfo)
+async def image_lora_update(
+    lora_id: str,
+    req: ImageLoraUpdateRequest,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    try:
+        item = await asyncio.to_thread(
+            image_loras.update_lora,
+            lora_id,
+            label=req.label,
+            family=req.family,
+            trigger_words=req.trigger_words,
+            default_strength=req.default_strength,
+            model_choices=MODEL_CHOICES,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if item is None:
+        raise HTTPException(status_code=404, detail="unknown LoRA")
+    return ImageLoraInfo(**item)
+
+
 @app.get("/video", response_model=ModelListResponse)
 async def video_models_list(x_internal_secret: str | None = Header(default=None)):
     _require_internal_secret(x_internal_secret)
@@ -1984,6 +2342,18 @@ async def restore_character(
     return CharacterInfo(**character)
 
 
+@app.delete("/characters/{character_id}")
+async def delete_character(
+    character_id: str,
+    user_id: str,
+    x_internal_secret: str | None = Header(default=None),
+):
+    _require_internal_secret(x_internal_secret)
+    if not await character_store.delete_character(character_id, user_id):
+        raise HTTPException(status_code=404, detail="unknown character")
+    return {"ok": True}
+
+
 @app.get("/characters/{character_id}/notes", response_model=CharacterNotesResponse)
 async def list_character_notes(
     character_id: str,
@@ -2113,6 +2483,8 @@ async def get_chat_session_messages(
         character_id=session.get("character_id"),
         character_name=session.get("character_name"),
         character_locked=session.get("character_locked", False),
+        temperature=session.get("temperature", 0.9),
+        max_output_tokens=session.get("max_output_tokens", -1),
     )
 
 
@@ -2135,13 +2507,18 @@ async def update_chat_session(
         and req.workflow is None
         and not req.update_internet
         and not req.update_character
+        and req.temperature is None
+        and req.max_output_tokens is None
     ):
         raise HTTPException(status_code=400, detail="at least one session field is required")
 
     if req.update_character:
         if any(
             value is not None
-            for value in (req.model, req.title, req.pinned, req.workflow)
+            for value in (
+                req.model, req.title, req.pinned, req.workflow,
+                req.temperature, req.max_output_tokens,
+            )
         ) or req.update_internet:
             raise HTTPException(
                 status_code=400,
@@ -2174,6 +2551,14 @@ async def update_chat_session(
         if len(title) > 120:
             raise HTTPException(status_code=400, detail="title must be 120 characters or fewer")
 
+    if req.max_output_tokens is not None and (
+        req.max_output_tokens != -1 and not 64 <= req.max_output_tokens <= 4096
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="max output tokens must be -1 or between 64 and 4096",
+        )
+
     if req.model is not None:
         model_tag = req.model.strip()
         if not model_tag:
@@ -2195,7 +2580,14 @@ async def update_chat_session(
                 if not await chat_store.update_session_model(session_id, req.user_id, routed_model):
                     raise HTTPException(status_code=404, detail="unknown session")
 
-    if title is not None or req.pinned is not None or workflow is not None or req.update_internet:
+    if (
+        title is not None
+        or req.pinned is not None
+        or workflow is not None
+        or req.update_internet
+        or req.temperature is not None
+        or req.max_output_tokens is not None
+    ):
         updated = await chat_store.update_session_metadata(
             session_id,
             req.user_id,
@@ -2204,6 +2596,8 @@ async def update_chat_session(
             workflow=workflow,
             internet_enabled=req.internet_enabled,
             update_internet=req.update_internet,
+            temperature=req.temperature,
+            max_output_tokens=req.max_output_tokens,
         )
         if not updated:
             raise HTTPException(status_code=404, detail="unknown session")
@@ -2314,7 +2708,7 @@ async def generate_chat_scene(
     session = await chat_store.get_session(req.session_id, req.user_id)
     if session is None:
         raise HTTPException(status_code=404, detail="unknown session")
-    history = await chat_store.recent_turns(req.session_id)
+    history = await chat_store.recent_turns(req.session_id, limit=_history_limit_for(session))
     if not any(str(turn.get("message") or "").strip() for turn in history):
         raise HTTPException(
             status_code=409,
@@ -2328,6 +2722,7 @@ async def generate_chat_scene(
         )
 
     character = None
+    character_context = None
     if session.get("character_id"):
         character = await character_store.get_character(
             str(session["character_id"]), req.user_id
@@ -2337,13 +2732,24 @@ async def generate_chat_scene(
                 status_code=409,
                 detail="the assigned character is no longer available",
             )
-    prompt = scene_generation_prompt(history, character)
+        latest_message = next(
+            (str(turn.get("message") or "") for turn in reversed(history) if str(turn.get("message") or "").strip()),
+            "",
+        )
+        character_context = await character_store.compile_character_context(character, latest_message)
+    prompt = scene_generation_prompt(
+        history, character, character_context=character_context, scene_summary=session.get("scene_summary")
+    )
     try:
         image_response, image_attachment = await _render_chat_image(
             req.user_id,
             prompt,
             image_model,
             req.session_id,
+            prompt_kind="image_scene",
+            operation="chat_scene",
+            use_visual_reference=True,
+            character=character,
         )
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail="The local image render timed out.") from exc
@@ -2386,14 +2792,17 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
         raise HTTPException(status_code=404, detail="unknown session")
 
     history, settings = await asyncio.gather(
-        chat_store.recent_turns(req.session_id),
+        chat_store.recent_turns(req.session_id, limit=_history_limit_for(session)),
         settings_store.get_assistant_settings(),
     )
     sources, input_attachment = await _prepare_chat_attachments(req.attachments, req.user_id)
+    video_intent = route_video_intent(message, explicit=req.image_mode == "video_generate")
+    if video_intent.generate and not sources:
+        return await _handle_direct_video_chat(req, session, settings, history)
     intent = route_image_intent(
         message,
         has_attachments=bool(sources),
-        explicit_mode=req.image_mode,
+        explicit_mode=req.image_mode if req.image_mode != "video_generate" else "chat",
     )
     if intent.route in ("image_generate", "image_edit"):
         return await _handle_direct_image_chat(
@@ -2421,6 +2830,12 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
                 evidence=turn["evidence"],
                 external_facts_unverified=turn["external_facts_unverified"],
                 image_instruction=IMAGE_TOOL_INSTRUCTIONS if req.allow_image_generation else "",
+                scene_summary=turn["scene_summary"],
+                temperature=session.get("temperature", 0.9),
+                max_output_tokens=session.get("max_output_tokens", -1),
+                response_length_instruction=_response_length_instruction(
+                    int(session.get("max_output_tokens", -1))
+                ),
             )
         except ToolRouterUnavailableError as exc:
             print(f"[api/character] tool router unavailable: {exc}")
@@ -2443,6 +2858,7 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
             print(f"[api/character] tool warning: {warning}")
         persisted = await _persist_character_reply(
             req=req,
+            character=turn["character"],
             history=history,
             message=message,
             raw_reply=raw_reply,
@@ -2456,6 +2872,7 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
             reply=persisted["reply"],
             chat_model=turn["model"],
             is_first_turn=persisted["is_first_turn"],
+            previous_scene_summary=turn["scene_summary"],
         )
         return ChatResponse(
             reply=persisted["reply"],
@@ -2486,12 +2903,24 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
                 chat_model,
                 settings.get("mcp_servers", []),
                 settings.get("tool_router_model", settings_store.DEFAULT_TOOL_ROUTER_MODEL),
+                temperature=session.get("temperature", 0.9),
+                max_output_tokens=session.get("max_output_tokens", -1),
             )
             for warning in tool_warnings:
                 print(f"[api/chat] {warning}")
             reply = reply.strip()
         else:
-            reply = (await asyncio.to_thread(_call_local, history, message, system_prompt, chat_model)).strip()
+            reply = (
+                await asyncio.to_thread(
+                    _call_local,
+                    history,
+                    message,
+                    system_prompt,
+                    chat_model,
+                    temperature=session.get("temperature", 0.9),
+                    max_output_tokens=session.get("max_output_tokens", -1),
+                )
+            ).strip()
     except ToolRouterUnavailableError as e:
         print(f"[api/chat] tool router unavailable: {e}")
         raise HTTPException(
@@ -2516,7 +2945,13 @@ async def chat(req: ChatRequest, x_internal_secret: str | None = Header(default=
         else:
             try:
                 image_response, image_attachment = await _render_chat_image(
-                    req.user_id, image_prompt, image_model, req.session_id
+                    req.user_id,
+                    image_prompt,
+                    image_model,
+                    req.session_id,
+                    prompt_kind="image_scene",
+                    operation="chat_visual",
+                    use_visual_reference=True,
                 )
             except TimeoutError:
                 image_error = "The local image render timed out; the roleplay reply was saved without an image."
@@ -2570,17 +3005,29 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
         raise HTTPException(status_code=404, detail="unknown session")
 
     history, settings = await asyncio.gather(
-        chat_store.recent_turns(req.session_id),
+        chat_store.recent_turns(req.session_id, limit=_history_limit_for(session)),
         settings_store.get_assistant_settings(),
     )
     sources, input_attachment = await _prepare_chat_attachments(req.attachments, req.user_id)
+    video_intent = route_video_intent(message, explicit=req.image_mode == "video_generate")
+    if video_intent.generate and not sources:
+        async def direct_video_stream():
+            yield f"data: {json.dumps({'status': 'Generating video…'})}\n\n"
+            try:
+                result = await _handle_direct_video_chat(req, session, settings, history)
+                yield f"data: {json.dumps({'done': True, **result.model_dump()})}\n\n"
+            except HTTPException as exc:
+                yield f"data: {json.dumps({'error': str(exc.detail)})}\n\n"
+
+        return StreamingResponse(direct_video_stream(), media_type="text/event-stream")
     intent = route_image_intent(
         message,
         has_attachments=bool(sources),
-        explicit_mode=req.image_mode,
+        explicit_mode=req.image_mode if req.image_mode != "video_generate" else "chat",
     )
     if intent.route in ("image_generate", "image_edit"):
         async def direct_stream():
+            yield f"data: {json.dumps({'status': 'Generating image…' if intent.route == 'image_generate' else 'Editing image…'})}\n\n"
             try:
                 result = await _handle_direct_image_chat(
                     req, session, settings, history, intent.route, sources, input_attachment
@@ -2659,6 +3106,12 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
                     evidence=turn["evidence"],
                     external_facts_unverified=turn["external_facts_unverified"],
                     image_instruction=IMAGE_TOOL_INSTRUCTIONS if req.allow_image_generation else "",
+                    scene_summary=turn["scene_summary"],
+                    temperature=session.get("temperature", 0.9),
+                    max_output_tokens=session.get("max_output_tokens", -1),
+                    response_length_instruction=_response_length_instruction(
+                        int(session.get("max_output_tokens", -1))
+                    ),
                     on_token=receive_token,
                 )
             )
@@ -2687,6 +3140,7 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
                 yield f"data: {json.dumps({'status': 'Finishing the character reply…'})}\n\n"
             persisted = await _persist_character_reply(
                 req=req,
+                character=turn["character"],
                 history=history,
                 message=message,
                 raw_reply=raw_reply,
@@ -2720,6 +3174,7 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
                 reply=persisted["reply"],
                 chat_model=turn["model"],
                 is_first_turn=persisted["is_first_turn"],
+                previous_scene_summary=turn["scene_summary"],
             )
             done_payload = {
                 **response_payload,
@@ -2756,6 +3211,8 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
                     settings.get("mcp_servers", []),
                     settings.get("tool_router_model", settings_store.DEFAULT_TOOL_ROUTER_MODEL),
                     report_status,
+                    temperature=session.get("temperature", 0.9),
+                    max_output_tokens=session.get("max_output_tokens", -1),
                 )
             )
             try:
@@ -2806,7 +3263,14 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
 
         def produce():
             try:
-                for piece in stream_local(history, message, system_prompt, chat_model):
+                for piece in stream_local(
+                    history,
+                    message,
+                    system_prompt,
+                    chat_model,
+                    temperature=session.get("temperature", 0.9),
+                    max_output_tokens=session.get("max_output_tokens", -1),
+                ):
                     chunks.put(piece)
             except Exception as e:
                 chunks.put(RuntimeError(str(e)))
@@ -2843,7 +3307,13 @@ async def chat_stream(req: ChatRequest, x_internal_secret: str | None = Header(d
             else:
                 try:
                     image_response, image_attachment = await _render_chat_image(
-                        req.user_id, image_prompt, image_model, req.session_id
+                        req.user_id,
+                        image_prompt,
+                        image_model,
+                        req.session_id,
+                        prompt_kind="image_scene",
+                        operation="chat_visual",
+                        use_visual_reference=True,
                     )
                 except TimeoutError:
                     image_error = "The local image render timed out; the roleplay reply was saved without an image."
@@ -2896,10 +3366,23 @@ async def image(req: ImageRequest, x_internal_secret: str | None = Header(defaul
     if req.model not in MODEL_CHOICES:
         raise HTTPException(status_code=400, detail=f"unknown model, choose one of {list(MODEL_CHOICES)}")
 
-    job_id, warning = await asyncio.gather(
-        asyncio.to_thread(image_models.start_job, prompt, req.user_id, req.model, req.width, req.height),
-        _vram_warning("image", req.model),
-    )
+    try:
+        job_id, warning = await asyncio.gather(
+            asyncio.to_thread(
+                image_models.start_job,
+                prompt,
+                req.user_id,
+                req.model,
+                req.width,
+                req.height,
+                enhance=req.enhance,
+                loras=[item.model_dump() for item in req.loras],
+                negative_prompt=req.negative_prompt,
+            ),
+            _vram_warning("image", req.model),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return ImageJobResponse(job_id=job_id, warning=warning)
 
 
@@ -2978,7 +3461,10 @@ async def video(req: VideoRequest, x_internal_secret: str | None = Header(defaul
     start_image_bytes = _decode_source_image(req.source_image_base64)
 
     job_id, warning = await asyncio.gather(
-        asyncio.to_thread(video_models.start_job, prompt, req.user_id, req.model, start_image_bytes),
+        asyncio.to_thread(
+            video_models.start_job, prompt, req.user_id, req.model, start_image_bytes, enhance=req.enhance,
+            negative_prompt=req.negative_prompt,
+        ),
         _vram_warning("video", req.model),
     )
     return VideoJobResponse(job_id=job_id, warning=warning)
@@ -3011,11 +3497,13 @@ async def video_chain(req: VideoChainRequest, x_internal_secret: str | None = He
 
     job_id, warning = await asyncio.gather(
         asyncio.to_thread(
-            video_models.start_chain_job, prompt, req.user_id, num_clips, start_image_bytes, t2v_key, i2v_key
+            video_models.start_chain_job, prompt, req.user_id, num_clips, start_image_bytes, t2v_key, i2v_key,
+            enhance=req.enhance, negative_prompt=req.negative_prompt,
         ),
         _vram_warning("video", i2v_key),
     )
     return VideoJobResponse(job_id=job_id, warning=warning)
+
 
 
 @app.get("/video/status/{job_id}", response_model=VideoStatusResponse)

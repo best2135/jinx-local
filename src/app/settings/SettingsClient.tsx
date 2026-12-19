@@ -11,6 +11,7 @@ import { InstalledModelPicker } from "@/components/InstalledModelPicker";
 import { ProgressBar } from "@/components/ProgressBar";
 import { SettingsSystemPanel } from "@/components/SettingsSystemPanel";
 import { CharacterSettings } from "./CharacterSettings";
+import { LoraLibrarySettings } from "./LoraLibrarySettings";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,7 +22,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import type { CharacterInfo, McpServerConfig, ModelInfo, ModelKind } from "@/lib/api";
+import type { CharacterInfo, ImageLoraInfo, McpServerConfig, ModelInfo, ModelKind } from "@/lib/api";
 
 interface DeviceInfo {
   id: string;
@@ -626,6 +627,7 @@ export function SettingsClient({
   settingsAvailable,
   imageModels,
   imageModelsAvailable,
+  imageLoras,
   videoModels,
   videoModelsAvailable,
   initialCharacters,
@@ -647,6 +649,7 @@ export function SettingsClient({
   settingsAvailable: boolean;
   imageModels: ModelInfo[];
   imageModelsAvailable: boolean;
+  imageLoras: ImageLoraInfo[];
   videoModels: ModelInfo[];
   videoModelsAvailable: boolean;
   initialCharacters: CharacterInfo[];
@@ -1219,6 +1222,8 @@ export function SettingsClient({
               )}
             </div>
 
+            <LoraLibrarySettings initialLoras={imageLoras} />
+
             <div className="mt-10">
               <div className="flex flex-wrap items-end justify-between gap-3 border-b pb-3">
                 <div>
@@ -1278,6 +1283,8 @@ export function SettingsClient({
                 initialDefaultCharacterId={initialDefaultCharacterId}
                 charactersAvailable={charactersAvailable}
                 installedChatModels={installedChatModels}
+                imageModels={imageModels}
+                imageLoras={imageLoras}
                 mcpServers={mcpServers}
                 assistantName={name}
               />

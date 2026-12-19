@@ -68,6 +68,14 @@ class VideoJobParamsTests(unittest.TestCase):
         self.assertEqual(generations[0]["job_id"], job_id)
         self.assertEqual(json.loads(generations[0]["params_json"]), {"seed": 7, "steps": 20})
 
+    def test_workflow_honors_custom_negative_prompt(self):
+        graph, params = video_models._workflow(
+            "a cat", seed=123, model_key=video_models.DEFAULT_MODEL, negative_prompt="jittery, low quality"
+        )
+        self.assertEqual(graph["8"]["inputs"]["text"], "jittery, low quality")
+        self.assertEqual(params["negative_prompt"], "jittery, low quality")
+
 
 if __name__ == "__main__":
     unittest.main()
+

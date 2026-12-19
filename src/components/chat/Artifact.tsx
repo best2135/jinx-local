@@ -3,7 +3,7 @@ import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 interface ArtifactProps {
-  kind: "image";
+  kind: "image" | "video";
   src: string;
   alt: string;
   model: string;
@@ -14,18 +14,20 @@ interface ArtifactProps {
 
 /**
  * Reusable generated-media presentation: preview, then a metadata line
- * (model · time), then actions — the shape every artifact kind (image now,
- * video later) should render into. `kind` is a union of one today so a
- * future video artifact can add a case without reshaping this component.
+ * (model · time), then actions — shared by image and video results.
  */
-export function Artifact({ src, alt, model, time, prompt, generationId }: ArtifactProps) {
+export function Artifact({ kind, src, alt, model, time, prompt, generationId }: ArtifactProps) {
   const archiveHref = `/api/archive/${encodeURIComponent(generationId)}/file`;
 
   return (
     <figure className="max-w-[38rem] space-y-2">
       <div className="overflow-hidden rounded-xl border bg-muted">
-        {/* eslint-disable-next-line @next/next/no-img-element -- archive files and local base64 results are already optimized assets */}
-        <img src={src} alt={alt} loading="lazy" className="block max-h-[30rem] w-full object-cover" />
+        {kind === "image" ? (
+          // eslint-disable-next-line @next/next/no-img-element -- archive files and local base64 results are already optimized assets
+          <img src={src} alt={alt} loading="lazy" className="block max-h-[30rem] w-full object-contain" />
+        ) : (
+          <video src={src} aria-label={alt} controls playsInline className="block max-h-[30rem] w-full object-contain" />
+        )}
       </div>
       <figcaption className="space-y-1">
         <div className="flex items-center justify-between gap-3">
@@ -33,7 +35,7 @@ export function Artifact({ src, alt, model, time, prompt, generationId }: Artifa
             {model} · {time}
           </p>
           <Button asChild variant="outline" size="sm">
-            <a href={archiveHref} download={`jinx-image-${model}-${generationId}.png`}>
+            <a href={archiveHref} download={`jinx-${kind}-${model}-${generationId}.${kind === "image" ? "png" : "mp4"}`}>
               <Download className="size-3.5" />
               <span>download</span>
             </a>

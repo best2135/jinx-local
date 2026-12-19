@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import {
   createCharacterNote,
   deleteCharacterAvatar,
+  deleteCharacter,
   deleteCharacterNote,
   fetchCharacterAvatar,
   importBrowserCharacterContext,
@@ -179,6 +180,9 @@ export async function DELETE(request: Request, context: RouteContext) {
   try {
     if (path.length === 2 && path[1] === "avatar") {
       return NextResponse.json(await deleteCharacterAvatar(path[0], LOCAL_USER_ID));
+    }
+    if (path.length === 1) {
+      return NextResponse.json(await deleteCharacter(path[0], LOCAL_USER_ID));
     }
     if (path.length !== 3 || path[1] !== "notes") return badRoute();
     return NextResponse.json(await deleteCharacterNote(path[0], path[2], LOCAL_USER_ID));

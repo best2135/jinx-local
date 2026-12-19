@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { connection } from "next/server";
 
-import { getAssistantSettings, getImageModels } from "@/lib/api";
+import { getAssistantSettings, getImageLoras, getImageModels } from "@/lib/api";
 
 import { ImageClient } from "./ImageClient";
 
@@ -12,13 +12,14 @@ export const metadata: Metadata = {
 export default async function ImagePage() {
   await connection();
 
-  const [modelResult, settings] = await Promise.all([
+  const [modelResult, loraResult, settings] = await Promise.all([
     getImageModels()
       .then(({ models }) => ({ models, modelLoadError: null }))
       .catch(() => ({
         models: [],
         modelLoadError: "The local image model service could not be reached. Check the API service, then reload.",
       })),
+    getImageLoras().catch(() => ({ loras: [], max_stack_size: 4 })),
     getAssistantSettings().catch(() => null),
   ]);
 
@@ -28,6 +29,8 @@ export default async function ImagePage() {
         models={modelResult.models}
         modelLoadError={modelResult.modelLoadError}
         preferredModelKey={settings?.image_model ?? ""}
+        loraCatalog={loraResult.loras}
+        maxLoraStackSize={loraResult.max_stack_size}
       />
     </div>
   );

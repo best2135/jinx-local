@@ -49,6 +49,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     workflow?: unknown;
     internetEnabled?: unknown;
     characterId?: unknown;
+    temperature?: unknown;
+    maxOutputTokens?: unknown;
   };
   if (body.model !== undefined && typeof body.model !== "string") {
     return NextResponse.json({ error: "model must be a string" }, { status: 400 });
@@ -67,6 +69,20 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   }
   if (body.characterId !== undefined && body.characterId !== null && typeof body.characterId !== "string") {
     return NextResponse.json({ error: "characterId must be a string or null" }, { status: 400 });
+  }
+  if (
+    body.temperature !== undefined &&
+    (typeof body.temperature !== "number" || !Number.isFinite(body.temperature) || body.temperature < 0 || body.temperature > 2)
+  ) {
+    return NextResponse.json({ error: "temperature must be between 0 and 2" }, { status: 400 });
+  }
+  if (
+    body.maxOutputTokens !== undefined &&
+    (typeof body.maxOutputTokens !== "number" ||
+      !Number.isInteger(body.maxOutputTokens) ||
+      (body.maxOutputTokens !== -1 && (body.maxOutputTokens < 64 || body.maxOutputTokens > 4096)))
+  ) {
+    return NextResponse.json({ error: "maxOutputTokens must be -1 or between 64 and 4096" }, { status: 400 });
   }
 
   const model = typeof body.model === "string" ? body.model.trim() : undefined;
@@ -91,6 +107,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     workflow === undefined &&
     body.internetEnabled === undefined &&
     body.characterId === undefined
+    && body.temperature === undefined
+    && body.maxOutputTokens === undefined
   ) {
     return NextResponse.json({ error: "at least one session field is required" }, { status: 400 });
   }
@@ -112,6 +130,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
             update_character: true,
           }
         : {}),
+      ...(typeof body.temperature === "number" ? { temperature: body.temperature } : {}),
+      ...(typeof body.maxOutputTokens === "number" ? { max_output_tokens: body.maxOutputTokens } : {}),
     });
     return NextResponse.json(result);
   } catch (err) {

@@ -221,6 +221,7 @@ def list_models(kind: str) -> list[dict]:
                 "label": profile["label"],
                 "hint": profile.get("hint"),
                 "type": profile.get("type"),
+                "lora_family": profile.get("lora_family"),
                 "installed": is_installed(kind, key),
                 "size_gb": install.get("size_gb"),
                 "license": install.get("license"),

@@ -94,6 +94,25 @@ class EnhancePromptTests(unittest.TestCase):
         self.assertIn("image", prompt_enhancer._SYSTEM_PROMPTS)
         self.assertIn("video", prompt_enhancer._SYSTEM_PROMPTS)
 
+    @patch("api.prompt_enhancer._call_local", return_value="enhanced")
+    def test_image_scene_kind_uses_its_own_stricter_system_prompt(self, mock_call):
+        # A chat-visuals-authored <image_prompt> directive is already a
+        # complete, context-accurate scene description — it must not be run
+        # through the generic "image" prompt, which explicitly invites
+        # filling in implicit detail (the source of the "random scene" bug).
+        prompt_enhancer.enhance_prompt("a cat", "image_scene", "juggernaut")
+
+        system_prompt = mock_call.call_args[0][2]
+        self.assertEqual(system_prompt, prompt_enhancer._SYSTEM_PROMPTS["image_scene"])
+        self.assertNotEqual(system_prompt, prompt_enhancer._SYSTEM_PROMPTS["image"])
+
+    @patch("api.prompt_enhancer._call_local", return_value="enhanced")
+    def test_image_scene_kind_also_gets_the_nsfw_swap(self, mock_call):
+        prompt_enhancer.enhance_prompt("a cat", "image_scene", "wai_nsfw_illustrious")
+
+        system_prompt = mock_call.call_args[0][2]
+        self.assertEqual(system_prompt, prompt_enhancer._SYSTEM_PROMPTS["image_scene_nsfw"])
+
     def test_every_system_prompt_instructs_preserving_named_characters(self):
         # A named character/person must survive the rewrite verbatim instead
         # of being genericized (e.g. "Mikasa Ackerman" -> "a woman") — every

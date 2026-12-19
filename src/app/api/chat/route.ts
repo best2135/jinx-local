@@ -9,7 +9,7 @@ export async function POST(request: Request) {
   const denied = await requireDeviceOrLocal(request);
   if (denied) return denied;
 
-  const { message, sessionId, context, allowImageGeneration, imageModel, imageMode, attachments } = await request.json();
+  const { message, sessionId, context, allowImageGeneration, imageModel, videoModel, imageMode, attachments } = await request.json();
   if (typeof message !== "string" || !message.trim()) {
     return NextResponse.json({ error: "empty message" }, { status: 400 });
   }
@@ -25,9 +25,12 @@ export async function POST(request: Request) {
   if (imageModel !== undefined && (typeof imageModel !== "string" || imageModel.length > 160)) {
     return NextResponse.json({ error: "imageModel must be a short string" }, { status: 400 });
   }
+  if (videoModel !== undefined && (typeof videoModel !== "string" || videoModel.length > 160)) {
+    return NextResponse.json({ error: "videoModel must be a short string" }, { status: 400 });
+  }
   if (
     imageMode !== undefined &&
-    !["auto", "chat", "image_generate", "image_edit"].includes(imageMode)
+    !["auto", "chat", "image_generate", "image_edit", "video_generate"].includes(imageMode)
   ) {
     return NextResponse.json({ error: "imageMode is invalid" }, { status: 400 });
   }
@@ -54,6 +57,7 @@ export async function POST(request: Request) {
     const result = await sendChatMessage(LOCAL_USER_ID, sessionId, message.trim(), context?.slice(0, 8000), {
       allowImageGeneration,
       imageModel: imageModel?.trim() || undefined,
+      videoModel: videoModel?.trim() || undefined,
       imageMode,
       attachments,
     });
